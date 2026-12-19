@@ -1,0 +1,52 @@
+# Private working notes, benchmark data, host facts. Never commit.
+.local/
+
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.token
+plex_token*
+.claude/settings.local.json
+
+# Runtime data: databases, indexes, caches, rendered media
+/data/
+/cache/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.log
+/media/
+/thumbs/
+/exports/
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Other toolchains
+node_modules/
+target/
+
+# Editors and operating systems
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+desktop.ini
