@@ -1,6 +1,7 @@
 """The saved gallery: things the user chose to keep. Files live under `<data>/saved/` and are never evicted."""
 from __future__ import annotations
 
+import io
 import json
 import shutil
 import sqlite3
@@ -25,10 +26,10 @@ def _inside(cfg: Config, rel: str) -> Path:
     return path
 
 
-def _thumbnail(source: Path, target: Path) -> bool:
+def _thumbnail(source: bytes | Path, target: Path) -> bool:
     """Write a small JPEG of the first frame. False when Pillow cannot read the file (an MP4)."""
     try:
-        with Image.open(source) as img:
+        with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as img:
             img.seek(0)
             thumb = img.convert("RGB")
     except OSError:
@@ -45,8 +46,12 @@ def _row(row: sqlite3.Row) -> dict:
 
 
 def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id: int | None, params: dict,
-         data: bytes | Path, mime: str) -> int:
-    """Store a result and its thumbnail; returns the new id. MP4 clips get no thumbnail (Pillow cannot read them)."""
+         data: bytes | Path, mime: str, thumb: bytes | Path | None = None) -> int:
+    """Store a result and its thumbnail; returns the new id.
+
+    Pillow cannot read an MP4, so a clip passes `thumb` (a poster frame, bytes or a file); without it an MP4 gets
+    no thumbnail. For image types `thumb` is optional: the first frame of the saved file is used by default.
+    """
     ext = EXTENSIONS.get(mime)
     if ext is None:
         raise ValueError(f"unsupported mime type: {mime}")
@@ -64,7 +69,7 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
             else:
                 shutil.copyfile(data, target)
             thumb_name = f"{saved_id}.thumb.jpg"
-            thumb = thumb_name if _thumbnail(target, cfg.saved_dir / thumb_name) else None
+            thumb = thumb_name if _thumbnail(target if thumb is None else thumb, cfg.saved_dir / thumb_name) else None
         except BaseException:
             target.unlink(missing_ok=True)
             (cfg.saved_dir / f"{saved_id}.thumb.jpg").unlink(missing_ok=True)

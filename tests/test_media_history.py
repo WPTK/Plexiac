@@ -74,6 +74,20 @@ def test_mp4_has_no_thumbnail_but_is_saved(con, cfg) -> None:
     assert [p.name for p in cfg.saved_dir.iterdir()] == [path.name]
 
 
+@pytest.mark.parametrize("as_file", [False, True])
+def test_mp4_takes_a_poster_frame_as_its_thumbnail(con, cfg, tmp_path, as_file) -> None:
+    poster = jpeg((800, 450))
+    thumb = tmp_path / "poster.jpg" if as_file else poster
+    if as_file:
+        thumb.write_bytes(poster)
+    sid = history.save(con, cfg, kind="clip", title="v", item_id=None, params={}, data=b"\x00\x00\x00\x18ftypmp42",
+                       mime="video/mp4", thumb=thumb)
+    entry, path = history.get(con, cfg, sid)
+    assert path.suffix == ".mp4"
+    with Image.open(cfg.saved_dir / entry["thumb_path"]) as img:
+        assert max(img.size) == 320
+
+
 def test_files_live_only_under_saved_dir(con, cfg) -> None:
     history.save(con, cfg, kind="meme", title="../../evil", item_id=None, params={}, data=jpeg(), mime="image/jpeg")
     for p in cfg.data_dir.rglob("*"):
