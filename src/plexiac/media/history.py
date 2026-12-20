@@ -94,6 +94,14 @@ def get(con: sqlite3.Connection, cfg: Config, saved_id: int) -> tuple[dict, Path
     return _row(row), _inside(cfg, row["path"])
 
 
+def thumb(con: sqlite3.Connection, cfg: Config, saved_id: int) -> Path | None:
+    """The thumbnail file of an entry, or None when it has none. Raises KeyError when there is no such entry."""
+    row = con.execute("SELECT thumb_path FROM saved WHERE id = ?", (saved_id,)).fetchone()
+    if row is None:
+        raise KeyError(saved_id)
+    return _inside(cfg, row["thumb_path"]) if row["thumb_path"] else None
+
+
 def delete(con: sqlite3.Connection, cfg: Config, saved_id: int) -> bool:
     """Remove the row and both files. False when there was no such entry."""
     row = con.execute("SELECT path, thumb_path FROM saved WHERE id = ?", (saved_id,)).fetchone()

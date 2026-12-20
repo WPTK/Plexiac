@@ -19,6 +19,7 @@ dependencies = [
     "pysubs2>=1.7",
     "charset-normalizer>=3.3",
     "pillow>=11.0",
+    "python-multipart>=0.0.9",
 ]
 
 [project.optional-dependencies]

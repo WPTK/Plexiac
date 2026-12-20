@@ -25,7 +25,6 @@ import tempfile
 import threading
 import time
 from collections import defaultdict
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -33,7 +32,8 @@ import psutil
 
 from plexiac import db, settings
 from plexiac.config import Config
-from plexiac.media import clip, frames, probe
+from plexiac.config import load as load_config
+from plexiac.media import clip, frames, paths, probe
 from plexiac.media.cache import DiskCache
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import Runner
@@ -112,7 +112,8 @@ def make_lavfi_sources(root: Path, seconds: int) -> dict[str, dict]:
     for name, (source, codec_args, codec, hdr, interlaced) in specs.items():
         path = root / f"{name}.mkv"
         _ffmpeg("-f", "lavfi", "-i", source, "-t", str(seconds), *codec_args, str(path))
-        out[name] = {"file": str(path), "video_codec": codec, "hdr": hdr, "interlaced": interlaced}
+        out[name] = {"file": str(path), "video_codec": codec, "hdr": hdr,
+                     "scan_type": "interlaced" if interlaced else "progressive"}
     return out
 
 
@@ -128,42 +129,21 @@ def build_lavfi_context(scratch: Path, seconds: int, runner: Runner) -> list[Tar
                     "VALUES (?, ?, 1, 'movie', ?, ?, ?, ?)",
                     (i, str(i), name, seconds * 1000, media["hdr"], json.dumps(media)))
     con.close()
-    ctx = make_context(scratch, db_path, runner, lambda row: Path(json.loads(row["media"])["file"]))
+    ctx = make_context(scratch, db_path, runner)
     return [Target(ctx, i) for i in range(1, len(sources) + 1)]
 
 
-def mapped_resolver(db_path: Path, media_root: Path) -> Callable[[sqlite3.Row], Path | None]:
-    """Item row -> local file: the Plex path with the configured prefix mapping applied."""
-    con = db.connect(db_path)
-    try:
-        mappings = settings.get(con, "path_mappings")
-    finally:
-        con.close()
-
-    def resolve(row: sqlite3.Row) -> Path | None:
-        file = json.loads(row["media"]).get("file")
-        if not file:
-            return None
-        for plex_prefix, local_prefix in mappings:
-            if file.startswith(plex_prefix):
-                return Path(local_prefix + file[len(plex_prefix):])
-        path = Path(file)
-        if path.is_file():
-            return path
-        candidate = media_root / file.lstrip("/\\")
-        return candidate if candidate.is_file() else None
-
-    return resolve
-
-
-def make_context(scratch: Path, db_path: Path, runner: Runner, resolve) -> MediaContext:
-    """Renders and the cache go to `scratch`; only the index database is read from the real location."""
-    cfg = Config(data_dir=scratch, media_root=scratch, host="127.0.0.1", port=1, plex_url=None, plex_token=None)
+def make_context(scratch: Path, db_path: Path, runner: Runner, media_root: Path | None = None) -> MediaContext:
+    """Renders and the cache go to `scratch`; only the index database is read from the real location.
+    Item files are found the way the app finds them (`media/paths.py`)."""
+    cfg = Config(data_dir=scratch, media_root=media_root or scratch, host="127.0.0.1", port=1, plex_url=None,
+                 plex_token=None)
 
     def connect() -> sqlite3.Connection:
         return db.connect(db_path)
 
-    return MediaContext(cfg, connect, runner, DiskCache(connect, scratch / "cache", 10**10), resolve)
+    return MediaContext(cfg, connect, runner, DiskCache(connect, scratch / "cache", 10**10),
+                        paths.resolver(cfg, connect))
 
 
 def pick_items(db_path: Path, count: int) -> list[int]:
@@ -176,9 +156,9 @@ def pick_items(db_path: Path, count: int) -> list[int]:
     groups: dict[tuple, list[int]] = defaultdict(list)
     for row in rows:
         media = json.loads(row["media"])
-        codec = media.get("video_codec") or media.get("codec") or "?"
-        scan = media.get("scan_type") or media.get("interlaced") or "?"
-        groups[(codec, row["hdr"], str(scan).lower() in ("interlaced", "true", "1"))].append(row["id"])
+        codec = media.get("video_codec") or "?"
+        scan = media.get("scan_type") or "?"
+        groups[(codec, row["hdr"], str(scan).lower() == "interlaced")].append(row["id"])
     chosen: list[int] = []
     queues = [list(ids) for ids in groups.values()]
     while len(chosen) < count and any(queues):
@@ -344,8 +324,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             db_path = args.data_dir / "plexiac.db"
             ids = [int(x) for x in args.items.split(",")] if args.items else pick_items(db_path, args.auto)
-            media_root = Path(settings_media_root(db_path))
-            ctx = make_context(scratch, db_path, runner, mapped_resolver(db_path, media_root))
+            ctx = make_context(scratch, db_path, runner, load_config().media_root)
             targets = [Target(ctx, i) for i in ids]
         rows = asyncio.run(run(targets))
         groups = summarise(rows)
@@ -355,10 +334,6 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
-
-
-def settings_media_root(db_path: Path) -> str:
-    return "/media"        # shortcut: the media root only matters for unmapped paths; mappings normally cover it
 
 
 if __name__ == "__main__":

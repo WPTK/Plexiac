@@ -118,22 +118,29 @@ async def still(ctx: MediaContext, item_id: int, t_ms: int, *, height: int | Non
     return await _still(ctx, await _plan(ctx, item_id), t_ms, height, accurate, cancel)
 
 
+def strip_times(f: MediaFacts, center_ms: int, span_ms: int, count: int) -> list[int]:
+    """The `count` timestamps of a preview strip, evenly spaced over `span_ms` around `center_ms`, in time order.
+
+    The window slides rather than shrinks when it would pass either end of the file.
+    """
+    if count < 1:
+        raise ValueError("count must be at least 1")
+    last = _clamp(f, f.duration_ms)
+    if count == 1:
+        return [_clamp(f, center_ms)]
+    span = min(span_ms, last)
+    start = min(max(0, center_ms - span // 2), last - span)
+    return [round(start + i * span / (count - 1)) for i in range(count)]
+
+
 async def strip(ctx: MediaContext, item_id: int, center_ms: int, *, span_ms: int = 20000, count: int = 9,
                 height: int = 180, cancel: asyncio.Event | None = None) -> list[FrameResult]:
     """`count` keyframe previews evenly spaced over `span_ms` around a moment, in time order.
 
     The window slides rather than shrinks when it would pass either end of the file.
     """
-    if count < 1:
-        raise ValueError("count must be at least 1")
     plan = await _plan(ctx, item_id)
-    last = _clamp(plan.facts, plan.facts.duration_ms)
-    if count == 1:
-        times = [_clamp(plan.facts, center_ms)]
-    else:
-        span = min(span_ms, last)
-        start = min(max(0, center_ms - span // 2), last - span)
-        times = [round(start + i * span / (count - 1)) for i in range(count)]
+    times = strip_times(plan.facts, center_ms, span_ms, count)
     async with asyncio.TaskGroup() as group:       # one failure or cancellation stops the rest
         tasks = [group.create_task(_still(ctx, plan, t, height, False, cancel)) for t in times]
     return [task.result() for task in tasks]

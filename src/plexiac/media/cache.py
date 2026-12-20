@@ -108,6 +108,28 @@ class DiskCache:
             con.close()
         return {"bytes": size, "entries": count, "cap": self.cap_bytes}
 
+    def clear(self) -> int:
+        """Delete every cached file and row. Returns how many entries were removed; saved items are elsewhere."""
+        con = self._connect()
+        try:
+            rows = con.execute("SELECT key, path FROM cache_entry").fetchall()
+            for row in rows:
+                (self.directory / row["path"]).unlink(missing_ok=True)
+            con.execute("DELETE FROM cache_entry")
+        finally:
+            con.close()
+        return len(rows)
+
+    def entries(self, limit: int = 200) -> list[dict]:
+        """The most recently used entries, newest first, without file names."""
+        con = self._connect()
+        try:
+            rows = con.execute("SELECT key, kind, bytes, created_at, last_used FROM cache_entry "
+                               "ORDER BY last_used DESC LIMIT ?", (limit,)).fetchall()
+        finally:
+            con.close()
+        return [dict(r) for r in rows]
+
     def reconcile(self) -> None:
         """At startup: drop rows whose file is gone and delete files (and leftover temp files) that have no row."""
         con = self._connect()

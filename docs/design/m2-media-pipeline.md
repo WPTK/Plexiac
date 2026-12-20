@@ -206,13 +206,44 @@ def delete(con, cfg, saved_id: int) -> bool
 Files live under `<data>/saved/` and are never evicted. A small JPEG thumbnail is written for each entry. Pillow cannot read an MP4, so a clip passes
 `thumb` (the poster frame from `render_clip`, as bytes or a file); other types may pass one too.
 
-## Web API (added to `web/api.py`)
+## Web API (`web/api_media.py`, wired by `web/media_wiring.py`)
 
-`GET /api/frame?item=&t=&h=&accurate=`, `GET /api/strip?item=&t=&span=&count=`, `POST /api/meme` (item, t,
-boxes, style -> image), `POST /api/strip` (panels -> image), `POST /api/clip` (item, start, end, format, preset,
-boxes -> file), `GET/POST/DELETE /api/saved`, `GET /api/saved/{id}/file`. Each handler passes a cancel event
-that is set when the client disconnects, so an abandoned request stops its FFmpeg process. `Busy` -> 429 with
-`Retry-After`. Responses carry `Cache-Control: private, max-age=...` and an `ETag` from the cache key.
+Routes live in their own router, included by `web/app.py`. `start_media(app, cfg)` builds the runner (`ffmpeg_workers`),
+the disk cache (`cache_cap_mb`, `<data>/cache`) and the `MediaContext` (`app.state.media`), reconciles the cache and
+starts the Dolby Vision 5 self-test as a background task (the flag is false until it answers). `stop_media(app)` cancels
+running requests and the self-test and waits for their FFmpeg processes to exit. Item files come from
+`media/paths.py` (`resolve`): the `file` key of the item's media JSON, translated by the path mappings, which must stay
+inside the media root or a mapped folder.
+
+Errors are JSON `{"error": "<plain sentence>"}` and never contain a path or a command line: 404 no such item or the
+file is missing, 409 the file is outside the folders Plexiac may read, 422 validation (names the field, for example
+`The value for 'boxes.0.text' is not valid: ...`), 429 busy (`Retry-After: 2`), 502 FFmpeg failed, 504 timeout, 499 the
+client went away. Every route that can start FFmpeg watches `request.is_disconnected()` and sets the cancel event, so
+an abandoned request stops its process (a run shared with another request keeps going until every waiter has left).
+
+| Route | Request | Response |
+|---|---|---|
+| `GET /api/frame` | `item`, `t` (ms), `h` (90 to 1080, default `still_height`), `accurate` (default true) | JPEG. `ETag` (cache key), `Cache-Control: private, max-age=86400`, `X-Plexiac-Approximate-Colour: 1` when set; `If-None-Match` gives 304 |
+| `GET /api/strip` | `item`, `t`, `span` (1000 to 120000, default 20000), `count` (1 to 24, default 9), `h` (default 180) | JSON `[{"t": ms, "url": "/api/frame?item=..&t=..&h=..&accurate=false"}]`; nothing is rendered here |
+| `POST /api/meme` | `{item, t, boxes[], style, height?}` | JPEG |
+| `POST /api/strip` | `{panels: [{item, t, boxes[]}] (2 to 4), style, width? (240 to 1440, default 720)}` | JPEG |
+| `POST /api/clip` | `{item, start, end, format: mp4\|webp\|gif, preset: discord\|universal\|small\|full, boxes[], style}` | the file; `Content-Type` by format, `Content-Disposition: inline` with a name like `Show S01E02 Title 00m12s.mp4`, `X-Plexiac-Attempts`, `X-Plexiac-Over-Budget` (0 or 1), `X-Plexiac-Approximate-Colour` |
+| `GET /api/saved` | `limit` (1 to 200, default 60), `before` (id) | `{items: [entry], next_before: id\|null}` |
+| `POST /api/saved` | multipart: `file`, `kind` (meme\|strip\|clip), `title?`, `item?`, `params?` (JSON object); or JSON `{from: "meme"\|"strip"\|"clip", title?, ...the render body}` | 201 entry |
+| `GET /api/saved/{id}` | | entry |
+| `GET /api/saved/{id}/file`, `/thumb` | | the file (`nosniff`), the JPEG thumbnail (404 when none) |
+| `DELETE /api/saved/{id}` | | 204 |
+| `GET /api/cache` | | `{usage: {bytes, entries, cap}, entries: [{key, kind, bytes, created_at, last_used}], runner: {running, waiting, completed, failed, cancelled}}` |
+| `POST /api/cache/clear` | | `{removed: n}`; saved items are untouched |
+| `GET /api/media/limits` | | `{presets: [{name, budget_bytes, width, fps}], clip_max_s: {gif, webp, mp4}, still_height, frame_height: {min, max}, max_boxes, max_text, strip_panels: {min, max}, upload_limit_bytes, runner: {workers, queue_limit}, dv5_placebo}` |
+
+Box: `{text (at most 300 characters), position: top\|bottom\|custom, x, y (0 to 1), size (0.3 to 3), align: left\|center\|right}`;
+at most 6 per image. Style: `{font: anton\|noto, fill, stroke ("#rrggbb"), stroke_ratio (0 to 0.2), uppercase, max_width (0.3 to 1)}`,
+all optional. A clip longer than `clip_max_s` for its format is a 422 that names the cap. Entry:
+`{id, kind, item, title, params, mime, bytes, created_at, file_url, thumb_url|null}`. Uploads are limited to 64 MB
+and to the mimes `history.save` accepts (413 and 415 otherwise); image uploads must decode. Saving from JSON renders
+(or reads the cache) on the server and stores the result, with the clip's poster frame as its thumbnail.
+Pillow composition and file writes run in worker threads; database access uses short per-call connections.
 
 ## `bench/media_bench.py`
 
