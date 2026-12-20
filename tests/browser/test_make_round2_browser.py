@@ -188,6 +188,37 @@ def test_cancel_says_the_clip_below_is_the_earlier_one_and_shows_it_above_the_ba
     page.guard.problems.clear()      # the aborted request is the point of this test
 
 
+def test_keep_saves_the_clip_on_screen_not_what_the_form_says_now(page_phone, app_url):
+    """After a render the form can change (here a second render is started and cancelled); Keep is for the clip shown."""
+    page = page_phone
+    calls = {"n": 0}
+
+    def route(r):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            r.continue_()
+
+    page.route("**/api/clip", route)
+    page.goto(app_url + f"/make/clip?item={ITEM}&start=2000&end=3000")
+    settle(page)
+    page.locator(".seg label:has(input[value='gif'])").click()
+    page.locator("#preset").select_option("small")
+    page.locator("#make-clip").click()
+    page.locator("#result").wait_for(state="visible", timeout=120_000)
+    page.locator(".seg label:has(input[value='mp4'])").click()
+    page.locator("#preset").select_option("full")
+    page.locator("#make-clip").click()
+    page.locator("#cancel-clip").wait_for(state="visible")
+    page.locator("#cancel-clip").click()
+    expect(page.locator("#make-notice")).to_contain_text("earlier")
+    with page.expect_request(lambda q: q.url.endswith("/api/saved") and q.method == "POST") as sent:
+        page.locator("[data-output] [data-act='keep']").click()
+    kept = sent.value.post_data_json
+    assert (kept["format"], kept["preset"]) == ("gif", "small"), kept
+    expect(page.locator("[data-output]")).to_contain_text("Kept")
+    page.guard.problems.clear()      # the aborted request is part of the steps
+
+
 def test_the_keyboard_hint_shows_only_where_there_is_a_keyboard(page_phone, page_wide, app_url):
     page_phone.goto(app_url + f"/make/clip?item={ITEM}&start=2000&end=3000")
     page_wide.goto(app_url + f"/make/clip?item={ITEM}&start=2000&end=3000")

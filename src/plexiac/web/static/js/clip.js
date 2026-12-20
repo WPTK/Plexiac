@@ -277,7 +277,7 @@ async function makeClip() {
   if (check.over) { showNotice("This clip is too long", check.message, "warn"); return; }
   controller = new AbortController();
   const mine = controller;
-  const requested = { format: format(), preset: preset() };
+  const requested = body();        // what this render is made from: the result keeps it, the form may move on
   showNotice("");
   setRunning(true);
   announce("Making the clip");
@@ -285,7 +285,7 @@ async function makeClip() {
     let response;
     try {
       response = await fetch(`${base}api/clip`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body()), signal: mine.signal,
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(requested), signal: mine.signal,
       });
     } catch (error) {
       if (mine.signal.aborted) throw Object.assign(new Error("Cancelled"), { aborted: true });
@@ -321,14 +321,14 @@ const bar = initOutputBar(document.querySelector("[data-output]"), {
   fileName: safeFileName(fileStem(item.title, start), "mp4"),
   mime: "video/mp4",
   animated: true,
-  linkUrl: () => `${base}scene/${item.id}?t=${start}`,
-  keepBody: () => ({ from: "clip", ...body(), title: item.title }),
+  linkUrl: () => `${base}scene/${item.id}?t=${result?.made.start ?? start}`,
+  keepBody: () => ({ from: "clip", ...result.made, title: item.title }),     // the clip on screen, not the form
 });
 
 function showResult(blob, requested, facts) {
   if (result) URL.revokeObjectURL(result.url);
   const type = blob.type || MIME[requested.format];
-  result = { blob, url: URL.createObjectURL(blob), format: requested.format };
+  result = { blob, url: URL.createObjectURL(blob), format: requested.format, made: requested };
   const media = $("result-media");
   media.replaceChildren();
   let element;
@@ -347,7 +347,7 @@ function showResult(blob, requested, facts) {
   element.src = result.url;
   media.append(element);
   const budget = presets.get(requested.preset)?.budget_bytes;
-  const bits = [formatBytes(blob.size), formatLength(end - start), requested.format.toUpperCase()];
+  const bits = [formatBytes(blob.size), formatLength(requested.end - requested.start), requested.format.toUpperCase()];
   if (facts.attempts > 1) bits.push(`${facts.attempts} tries to fit the size`);
   $("result-facts").textContent = bits.join("  ·  ");
   $("result-notes").replaceChildren();
@@ -357,7 +357,7 @@ function showResult(blob, requested, facts) {
   }
   if (facts.approximate) note("info", "Colours are approximate", "This video uses a colour format that cannot be matched exactly, so the colours may look a little off.");
   $("result").hidden = false;
-  bar.update({ fileName: safeFileName(fileStem(item.title, start), requested.format), mime: type, animated: true });
+  bar.update({ fileName: safeFileName(fileStem(item.title, requested.start), requested.format), mime: type, animated: true });
   bar.prepare(blob);
   announce(`The clip is ready, ${formatBytes(blob.size)}`);
   element.scrollIntoView?.({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
