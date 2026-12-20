@@ -45,9 +45,11 @@ def _read_plan(ctx: MediaContext, f: MediaFacts, crop: str | None) -> _Plan:
         con.close()
 
 
-async def _plan(ctx: MediaContext, item_id: int) -> _Plan:
+async def _plan(ctx: MediaContext, item_id: int, accurate: bool = True) -> _Plan:
+    """Accurate output waits for black-bar detection. A preview never does: it uses the stored answer, or no crop and
+    starts detection in the background, so a first thumbnail is not held up for seconds."""
     f = await probe.facts(ctx, item_id)
-    crop = await probe.crop(ctx, item_id)
+    crop = await (probe.crop if accurate else probe.stored_crop)(ctx, item_id)
     return await asyncio.to_thread(_read_plan, ctx, f, crop)
 
 
@@ -118,7 +120,7 @@ async def still(ctx: MediaContext, item_id: int, t_ms: int, *, height: int | Non
 
     With `hold`, the cached file is pinned (kept from eviction) until the caller releases the holder.
     """
-    return await _still(ctx, await _plan(ctx, item_id), t_ms, height, accurate, cancel, hold)
+    return await _still(ctx, await _plan(ctx, item_id, accurate), t_ms, height, accurate, cancel, hold)
 
 
 def strip_times(f: MediaFacts, center_ms: int, span_ms: int, count: int) -> list[int]:
@@ -143,7 +145,7 @@ async def strip(ctx: MediaContext, item_id: int, center_ms: int, *, span_ms: int
 
     The window slides rather than shrinks when it would pass either end of the file.
     """
-    plan = await _plan(ctx, item_id)
+    plan = await _plan(ctx, item_id, accurate=False)
     times = strip_times(plan.facts, center_ms, span_ms, count)
     async with asyncio.TaskGroup() as group:       # one failure or cancellation stops the rest
         tasks = [group.create_task(_still(ctx, plan, t, height, False, cancel, hold)) for t in times]

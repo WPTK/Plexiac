@@ -88,7 +88,8 @@ where the format allows, JPEG `draft`). A 13000 x 13000 PNG of 0.6 MB is refused
 
 ```python
 async def facts(ctx: MediaContext, item_id: int) -> MediaFacts         # cached in the probe table by fingerprint
-async def crop(ctx: MediaContext, item_id: int) -> str | None           # "w:h:x:y" or None, cached
+async def crop(ctx: MediaContext, item_id: int) -> str | None           # "w:h:x:y" or None, cached; waits for detection
+async def stored_crop(ctx: MediaContext, item_id: int) -> str | None    # for previews: the stored answer, never waits
 ```
 
 - Both take the `MediaContext`, which carries `resolve_path` (item row -> local file, or None when unmapped); they open
@@ -100,11 +101,22 @@ async def crop(ctx: MediaContext, item_id: int) -> str | None           # "w:h:x
   profiles by their base layer (`DV-HDR10`, `DV-HLG`, `DV-SDR`), read from the signalled transfer and
   compatibility id, not assumed.
 - `interlaced`: field order `tt`, `bb`, `tb` or `bt`. Unknown counts as progressive.
-- Crop detection: four 2-second samples at 20, 40, 60 and 80 percent of the runtime with
-  `cropdetect=limit=24:round=2:reset=0`; accept only when at least three agree and at least 4 percent of the
-  height would go. Otherwise no crop. Honour the `auto_crop` setting.
+- Crop detection: eight single keyframes, one FFmpeg run each, at 1/9 to 8/9 of the runtime (`-skip_frame nokey`,
+  `-noaccurate_seek` so a long keyframe interval leaves no position without a frame, input `-ss`, input `-t 12` as the bound, `-frames:v 1`, `cropdetect=limit=24:round=2:skip=0`), so at most eight
+  frames are decoded however long the file. A frame whose rectangle is thinner than a quarter of the picture is a dark
+  scene and is ignored. The answer is the bounding box of the remaining rectangles (bright content never lies outside
+  the true picture, a dark scene shows only part of it) and counts when at least three frames show that box within
+  four pixels and it removes at least 4 percent of the height or of the width (letterbox or pillarbox). Otherwise no
+  crop. Honour the `auto_crop` setting. There is one detector, no fallback.
 - `probe.crop` stores `''` when detection ran and found nothing to crop; `NULL` means not checked yet. A new file
-  fingerprint resets both.
+  fingerprint resets both. A sample that could not run (an FFmpeg error or a timeout) is not a vote for "no bars":
+  detection raises, `crop` returns None for this request and stores nothing, so the next request tries again.
+- **Previews never wait for detection.** `frames.still(..., accurate=False)` and `frames.strip` call `stored_crop`: the
+  stored answer, or no crop at once plus a request to `ctx.crops` (`media/background.py`, `BackgroundCrops`). That
+  runs one detection at a time, one flight per item through `ctx.flights`, drops a request when the FFmpeg queue has
+  waiters (the next preview asks again), and is cancelled by `stop_media`. Accurate stills, strips of accurate
+  panels, memes and clips still call `crop` and wait (it is cheap now), because they are what people share. The cache
+  key includes the crop, so a preview rendered after detection is a new entry.
 
 ## `media/chains.py` : pure functions that build FFmpeg arguments
 

@@ -74,6 +74,7 @@ async def start_media(app: Any, cfg: Config) -> None:
 
 async def stop_media(app: Any) -> None:
     """Cancel running requests and the self-test, and wait until every FFmpeg process they started is gone."""
+    await app.state.media.crops.close()
     tasks = [app.state.media_selftest, *app.state.media_tasks]
     for task in tasks:
         task.cancel()
