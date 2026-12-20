@@ -256,3 +256,40 @@ def test_an_empty_table_is_reloaded_on_the_spot(rig):
     rig.tick()
     assert rig.search().total_items == 1
     assert rig.searcher.wait_reload(0)           # nothing was left to a background reload
+
+
+def test_a_match_made_before_a_swap_is_not_kept_after_it(rig, monkeypatch):
+    """A search that read the index before a change, and finishes after the table was swapped, must not put its
+    match back into the cache the swap just emptied: the next identical search would be answered without the new
+    item for as long as the entry lived."""
+    rig.film("A")
+    rig.film("B")
+    assert rig.search().total_items == 2
+    rig.film("warm-up")                           # empty the cache through one ordinary swap
+    rig.tick()
+    rig.search()
+    assert rig.searcher.wait_reload(WAIT)
+    computed, release, first = threading.Event(), threading.Event(), [True]
+    original = SqliteTextIndex.match_phrase
+
+    def held(self, *args, **kwargs):
+        out = original(self, *args, **kwargs)
+        if first[0]:                              # only the first call: it has read the index, then it is held
+            first[0] = False
+            computed.set()
+            assert release.wait(WAIT), "the test never released the held search"
+        return out
+    monkeypatch.setattr(SqliteTextIndex, "match_phrase", held)
+    t, out = rig.search_in_thread()
+    assert computed.wait(WAIT)
+    try:
+        rig.film("C")                             # the index changes while that search is in flight
+        rig.tick()
+        rig.search()                              # starts the reload
+        assert rig.searcher.wait_reload(WAIT)     # swapped: the cache was emptied
+    finally:
+        release.set()
+        t.join(WAIT)
+    assert not t.is_alive() and out[0].total_items == 3     # A, B and warm-up: what that search read
+    rig.tick()
+    assert rig.search().total_items == 4          # not the held search's stale match

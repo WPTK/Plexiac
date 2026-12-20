@@ -70,6 +70,7 @@ class Searcher:
         self._generation = -1
         self._facets: ItemFacets | None = None
         self._cache: OrderedDict[tuple, _Match] = OrderedDict()
+        self._epoch = 0                         # counts the times the cache was dropped (under _lock)
         self._speller: Speller | None = None
         self._speller_generation = -1
         self._reloading = False                 # a background facet reload is queued or running (under _lock)
@@ -114,12 +115,12 @@ class Searcher:
             changed = generation != self._generation
             if self._facets is None or (changed and (self._connections is None or len(self._facets) == 0)):
                 self._facets = ItemFacets.load(self.con)
-                self._cache.clear()
+                self._drop_matches()
                 self._generation = generation
             elif changed and not self._reloading:
                 self._reloading = True
                 self._reload_idle.clear()
-                if self._reload_thread is None:
+                if self._reload_thread is None or not self._reload_thread.is_alive():
                     self._reload_thread = threading.Thread(target=self._reload_loop, name="facet-reload", daemon=True)
                     self._reload_thread.start()
                 self._reload_wake.set()
@@ -141,7 +142,7 @@ class Searcher:
             else:
                 with self._lock:
                     self._facets = facets
-                    self._cache.clear()
+                    self._drop_matches()
                     self._generation = generation
             finally:
                 with self._lock:
@@ -151,6 +152,27 @@ class Searcher:
     def wait_reload(self, timeout: float) -> bool:
         """Wait until no background reload is queued or running; False on timeout."""
         return self._reload_idle.wait(timeout)
+
+    def _drop_matches(self) -> None:
+        """Forget every cached match. Call with `_lock` held."""
+        self._cache.clear()
+        self._epoch += 1
+
+    def _cached(self, key: tuple, compute: Callable[[], _Match]) -> _Match:
+        """The cached match for `key`, or a new one. A match is kept only when the cache was not dropped while it
+        was being computed: one made from the index as it was before a swap must not outlive the swap."""
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+            epoch = self._epoch
+        match = compute()
+        with self._lock:
+            if epoch == self._epoch:
+                self._cache[key] = match
+                if len(self._cache) > CACHE_SIZE:
+                    self._cache.popitem(last=False)
+        return match
 
     def _get_speller(self) -> Speller:
         with self._lock:
@@ -165,16 +187,7 @@ class Searcher:
         engine call."""
         # The vocabulary generation is part of the key: a "no correction found" outcome must not outlive a refresh.
         key = (tuple(words), prefix, near_distance, vocab_generation(self.con), exact)
-        with self._lock:
-            if key in self._cache:
-                self._cache.move_to_end(key)
-                return self._cache[key]
-        match = self._match(words, prefix, near_distance, exact)
-        with self._lock:
-            self._cache[key] = match
-            if len(self._cache) > CACHE_SIZE:
-                self._cache.popitem(last=False)
-        return match
+        return self._cached(key, lambda: self._match(words, prefix, near_distance, exact))
 
     def _match(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False) -> _Match:
         ids, counts = self.engine.match_phrase(words, prefix)
@@ -289,15 +302,7 @@ class Searcher:
         fixed, changes = found
         fixed = fixed + words[len(doubted):]
         key = ("suggest", tuple(fixed), prefix, vocab_generation(self.con))
-        with self._lock:
-            cached = self._cache.get(key)
-        if cached is None:
-            ids, counts = self.engine.match_phrase(fixed, prefix)
-            cached = _Match("exact", fixed, ids, counts, prefix)
-            with self._lock:
-                self._cache[key] = cached
-                if len(self._cache) > CACHE_SIZE:
-                    self._cache.popitem(last=False)
+        cached = self._cached(key, lambda: _Match("exact", fixed, *self.engine.match_phrase(fixed, prefix), prefix))
         rows = facets.rows(cached.ids)
         rows = rows[rows >= 0]
         n = int(np.count_nonzero(mask[rows])) if mask is not None else len(rows)
