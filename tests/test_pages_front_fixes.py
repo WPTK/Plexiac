@@ -22,15 +22,52 @@ async def test_the_history_snapshot_cache_is_off(site):
     assert '"historyCacheSize":0' in html and '"refreshOnHistoryMiss":true' in html
 
 
-async def test_typing_replaces_the_address_and_a_submit_or_filter_change_pushes_one(site):
+SETTLED = {**RESULTS, "Plexiac-Entry": "settled"}   # the current history entry is a search the person settled on
+OPEN = {**RESULTS, "Plexiac-Entry": "open"}         # the current entry was made by typing and is still being edited
+ENTER = {"Plexiac-Submit": "1"}
+SHIPS = "/search?q=ships"
+
+
+def _where(response):
+    """("push" | "replace", address) from the history header the server chose, or ("none", "")."""
+    for header, how in (("hx-push-url", "push"), ("hx-replace-url", "replace")):
+        if header in response.headers:
+            assert ("hx-replace-url" if how == "push" else "hx-push-url") not in response.headers
+            return how, response.headers[header]
+    return "none", ""
+
+
+async def test_the_first_typed_change_after_a_settled_entry_pushes_and_the_rest_replace(site):
+    first = await site.get("/search", params={"q": "ship", "prefix": "1"}, headers={**SETTLED, "HX-Current-URL": "http://x/"})
+    assert _where(first)[0] == "push" and _where(first)[1].endswith("/search?q=ship")
+    more_typing = await site.get("/search", params={"q": "ships", "prefix": "1"}, headers=OPEN)
+    assert _where(more_typing)[0] == "replace" and _where(more_typing)[1].endswith(SHIPS)
+
+
+async def test_enter_settles_the_entry_it_is_on_and_adds_none(site):
+    typed = await site.get("/search", params={"q": "ships"}, headers={**OPEN, **ENTER})
+    assert _where(typed)[0] == "replace" and _where(typed)[1].endswith(SHIPS)
+
+
+async def test_enter_on_a_settled_page_pushes_only_when_the_search_differs(site):
+    other = await site.get("/search", params={"q": "ships"}, headers={**SETTLED, **ENTER, "HX-Current-URL": "http://x/"})
+    assert _where(other)[0] == "push"
+    same = await site.get("/search", params={"q": "ships"},
+                          headers={**SETTLED, **ENTER, "HX-Current-URL": "http://x/search?q=ships"})
+    assert _where(same)[0] == "replace"
+    blank = await site.get("/search", headers={**SETTLED, **ENTER, "HX-Current-URL": "http://x/"})
+    assert _where(blank)[0] == "replace"
+
+
+async def test_a_filter_or_chip_change_pushes_whatever_state_the_entry_is_in(site):
+    for state in (SETTLED, OPEN):
+        chip = await site.get("/search", params=[("q", "ships"), ("f.kind", "episode")], headers=state)
+        assert _where(chip)[0] == "push" and _where(chip)[1].endswith("/search?q=ships&f.kind=episode")
+
+
+async def test_a_request_without_the_history_state_is_treated_as_settled(site):
     typing = await site.get("/search", params={"q": "ship", "prefix": "1"}, headers=HX)
-    assert typing.headers["hx-replace-url"].endswith("/search?q=ship") and "hx-push-url" not in typing.headers
-    submitted = await site.get("/search", params={"q": "ships"}, headers=HX)
-    assert submitted.headers["hx-push-url"].endswith("/search?q=ships") and "hx-replace-url" not in submitted.headers
-    # a chip's link carries the remaining filter and no prefix; removing one pushes an entry like any other submit
-    chip_removed = await site.get("/search", params=[("q", "ships"), ("f.kind", "episode")], headers=HX)
-    assert chip_removed.headers["hx-push-url"].endswith("/search?q=ships&f.kind=episode")
-    assert "hx-replace-url" not in chip_removed.headers
+    assert _where(typing)[0] == "push"
 
 
 async def test_more_results_put_the_page_number_in_the_address(site, monkeypatch):
