@@ -77,7 +77,7 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
         raise KeyError(f"no library {library_id}")
     prefer_sdh = settings.get(con, "prefer_sdh")
     existing = {r["rating_key"]: r for r in con.execute(
-        "SELECT id, rating_key, sub_fingerprint, " + ", ".join(_META) + " FROM item WHERE library_id = ?", (library_id,))}
+        "SELECT id, rating_key, sub_fingerprint, indexed_at, " + ", ".join(_META) + " FROM item WHERE library_id = ?", (library_id,))}
     stats = SyncStats()
     seen: set[str] = set()
     async for item in client.items(lib["plex_key"], "episode" if lib["kind"] == "show" else "movie"):
@@ -103,6 +103,10 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
                 con.execute("UPDATE item SET " + ", ".join(f"{c} = ?" for c in _META) + " WHERE id = ?", (*values, item_id))
                 stats.changed += 1
             if redecide:
+                if row is not None and row["indexed_at"] is not None:
+                    # The old text belongs to a track that is gone or changed: out of search in this transaction.
+                    engine = engine if engine is not None else _default_engine(con)
+                    remove(con, engine, item_id)
                 _decide(con, item_id, item, choice, fingerprint)
             settings.bump_generation(con)
     gone_rows = [r for k, r in existing.items() if k not in seen and not r["gone"]]
