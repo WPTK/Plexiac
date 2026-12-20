@@ -59,11 +59,18 @@ def _scrub(text: str, args: list[str]) -> str:
 
 
 def _process_kwargs(low_priority: bool) -> dict:
-    if not low_priority:
-        return {}
-    if sys.platform == "win32":
+    """Spawn arguments. Windows lowers the priority at creation; elsewhere `_lower_priority` does it after the spawn,
+    because `preexec_fn` runs between fork and exec and is unsafe in a process with threads."""
+    if low_priority and sys.platform == "win32":
         return {"creationflags": WINDOWS_BELOW_NORMAL}
-    return {"preexec_fn": lambda: os.nice(10)}
+    return {}
+
+
+def _lower_priority(pid: int) -> None:
+    """Niceness 10 for a running child on POSIX; a failure is ignored (the render is just not deprioritised)."""
+    if sys.platform != "win32":
+        with contextlib.suppress(OSError, AttributeError):
+            os.setpriority(os.PRIO_PROCESS, pid, 10)
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:
@@ -204,6 +211,8 @@ class Runner:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
             stderr=subprocess.PIPE, **_process_kwargs(low_priority))
+        if low_priority:
+            _lower_priority(proc.pid)
         if on_start is not None:
             with contextlib.suppress(Exception):      # a faulty observer must not fail the render
                 on_start(proc.pid)

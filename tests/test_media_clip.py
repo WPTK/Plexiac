@@ -466,7 +466,8 @@ class TestRender:
         assert ffmpeg_children() == []
         assert tmp_files(ctx) == []
 
-    async def test_timeout_cleans_up(self, tmp_path, sources) -> None:
+    async def test_timeout_cleans_up(self, tmp_path, sources, monkeypatch) -> None:
+        monkeypatch.setitem(settings.BOUNDS, "clip_timeout_s", (0.1, 600))      # the real floor is 10 s
         ctx, item = make_ctx(tmp_path, sources["big"])
         await probe.facts(ctx, item)
         set_setting(ctx, "clip_timeout_s", 0.3)

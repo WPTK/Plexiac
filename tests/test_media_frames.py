@@ -19,6 +19,7 @@ from plexiac.media import chains, frames, probe
 from plexiac.media.cache import DiskCache
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import Cancelled, FFmpegError, Runner
+from plexiac.models import MediaFacts
 
 pytestmark = [pytest.mark.ffmpeg, pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")]
 
@@ -282,7 +283,7 @@ async def test_strip_returns_the_requested_count_of_previews(tmp_path, sources) 
 def recorded_times(monkeypatch):
     times: list[int] = []
 
-    async def fake(ctx, plan, t_ms, height, accurate, cancel):
+    async def fake(ctx, plan, t_ms, height, accurate, cancel, hold=None):
         times.append(t_ms)
         assert accurate is False and height == 180
         return frames.FrameResult(Path("x.jpg"), 1, 1)
@@ -339,3 +340,67 @@ async def test_stepping_one_frame_at_a_time_never_skips_a_frame(tmp_path, source
         t = await frames.step(ctx, item, t, 1)
         first_frame_at_or_after = -(-t * 24 // 1001)                              # ceil(t * fps / 1000)
         assert first_frame_at_or_after == expected
+
+
+# --- review fixes: dolby vision last resort, single flight, pins ------------------------------------------------
+
+class FailingToneMapRunner(Runner):
+    """A source whose transfer is not signalled: the plain tone-map chain (zscale) cannot work."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.attempts: list[str] = []
+
+    async def run(self, args, **kwargs):
+        if any("libplacebo" in a for a in args):
+            self.attempts.append("placebo")
+            raise FFmpegError(1, "no Vulkan device", [])
+        if any("zscale" in a for a in args):
+            self.attempts.append("plain")
+            raise FFmpegError(1, "no path between colorspaces", [])
+        self.attempts.append("none")
+        return await super().run(args, **kwargs)
+
+
+def test_dv5_attempt_ladder() -> None:
+    assert chains.render_modes("DV5", True) == ["placebo", "plain", "none"]
+    assert chains.render_modes("DV5", False) == ["plain", "none"]
+    assert chains.render_modes("HDR10", True) == ["plain"]
+    assert chains.render_modes("SDR", False) == ["plain"]
+
+
+def test_no_tonemap_leaves_the_tone_map_out_of_the_command() -> None:
+    f = MediaFacts(path="/m/a.mkv", duration_ms=60000, width=1920, height=1080, fps=24.0, codec="hevc",
+                   interlaced=False, sar=1.0, hdr="DV5", fingerprint="fp")
+    plain = chains.still_cmd(f, 1000, "o.jpg", height=360, crop=None)
+    bare = chains.still_cmd(f, 1000, "o.jpg", height=360, crop=None, no_tonemap=True)
+    assert "zscale=t=linear" in plain[plain.index("-vf") + 1]
+    assert "zscale=t=linear" not in bare[bare.index("-vf") + 1] and "tonemap" not in bare[bare.index("-vf") + 1]
+
+
+async def test_dv5_with_an_unsignalled_transfer_ends_with_no_tone_mapping_and_says_so(tmp_path, sources) -> None:
+    runner = FailingToneMapRunner(workers=2)
+    ctx, item = make_ctx(tmp_path, sources["h264"], runner=runner, dv5_placebo=True)
+    await facts_of(ctx, item)
+    mark_as(ctx, item, "DV5")
+    result = await frames.still(ctx, item, 1000, height=100)
+    assert result.approximate_colour is True and result.path.is_file()
+    assert runner.attempts == ["placebo", "plain", "none"]
+
+
+async def test_concurrent_identical_stills_each_get_the_same_file(tmp_path, sources) -> None:
+    ctx, item = make_ctx(tmp_path, sources["h264"])
+    results = await asyncio.gather(*(frames.still(ctx, item, 2000, height=100) for _ in range(4)))
+    assert len({r.path for r in results}) == 1 and results[0].path.is_file()
+    assert [p for p in ctx.tmp_dir.rglob("*") if p.is_file()] == []
+
+
+async def test_a_pinned_still_survives_a_tight_cap_until_released(tmp_path, sources) -> None:
+    ctx, item = make_ctx(tmp_path, sources["h264"], cap=1)           # every put wants to evict everything else
+    hold = ctx.cache.holder()
+    first = await frames.still(ctx, item, 1000, height=100, hold=hold)
+    await frames.still(ctx, item, 3000, height=100)                  # a second render evicts what it may
+    assert first.path.is_file()                                      # but not the pinned one
+    hold.release()
+    await frames.still(ctx, item, 5000, height=100)
+    assert not first.path.is_file()

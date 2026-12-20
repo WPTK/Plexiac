@@ -12,6 +12,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from plexiac.assets import font_path
+from plexiac.media.imagesafe import load_rgb
 from plexiac.models import CaptionBox, CaptionStyle
 
 BASE_SIZE = 0.09          # default font size as a fraction of the image height
@@ -125,8 +126,7 @@ def caption_layer(size: tuple[int, int], boxes: list[CaptionBox], style: Caption
 
 def open_image(source: bytes | Path) -> Image.Image:
     """Decode an image from bytes or a file into RGB, fully loaded so the file can be closed."""
-    with Image.open(io.BytesIO(source) if isinstance(source, bytes) else source) as img:
-        return img.convert("RGB")
+    return load_rgb(source)
 
 
 def encode(img: Image.Image, fmt: str) -> bytes:

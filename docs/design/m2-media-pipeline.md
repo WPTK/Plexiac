@@ -36,15 +36,51 @@ class Runner:
 
 - A **semaphore** of `workers` (setting `ffmpeg_workers`) bounds concurrent processes. More than `queue_limit`
   waiting raises `Busy` (the API turns it into HTTP 429).
-- **Single flight:** two calls with the same `key` share one process and one result.
+- **Single flight (per process):** two calls with the same `key` share one process and one result. Renders no longer
+  use this: they are single-flighted as a whole (see `media/flight.py`), and only the crop-detection samples and
+  probes pass a `key`.
 - **Cancellation:** when `cancel` is set, or the awaiting task is cancelled, or the timeout passes, the process
   gets `terminate()`, then `kill()` after two seconds. A cancelled shared run is only stopped when every waiter
   has gone.
 - **A timeout is an `FFmpegError` with `returncode == -1`**, so callers that fall back on failure need one `except`.
 - `on_start(pid)` is called once the process exists (for the caller that started a shared run). The benchmark uses
   it to sample the process's memory; nothing else needs it.
-- Always pass `-nostdin -hide_banner -loglevel error`. `low_priority` runs the process at reduced priority
-  where the platform allows it.
+- Always pass `-nostdin -hide_banner -loglevel error`. `low_priority` runs the process at reduced priority:
+  the Windows creation flag, or `os.setpriority(PRIO_PROCESS, pid, 10)` right after the spawn on POSIX (a failure
+  is ignored). There is no `preexec_fn`: it runs between fork and exec and is unsafe in a process with threads.
+
+## `media/flight.py` : one render per cache key
+
+```python
+class Flights:
+    async def run(self, key: str, work: Callable[[], Awaitable[T]], cancel: asyncio.Event | None = None) -> T
+    def active(self) -> int
+```
+
+`MediaContext.flights` holds one. `frames` and `clip` run the WHOLE render for a cache key through it (cache check,
+every FFmpeg attempt, the size loop, the cache put and, for clips, the poster). The first caller starts the work in
+a task; later callers for the same key await the same result or the same error. A caller whose `cancel` event fires
+(or whose task is cancelled) leaves alone; the work goes on while another caller still waits, and when the last one
+leaves the work is cancelled and `run` returns only after it has stopped. The work gets its own private scratch
+directory (`ctx.scratch()`, a `mkdtemp` under `<data>/tmp`), removed when it ends, so two renders can never share or
+delete each other's files. Removed with this: the shared per-key scratch directory (`frames._workdir`) and the
+per-run runner keys the renders passed. The probe still runs before the key exists (the key contains the file's
+fingerprint); concurrent probes share their runs inside `probe`.
+
+## `media/knobs.py` : media settings as the media code reads them
+
+Every media setting is read through `knobs.get(con, name)`, which clamps to the bounds `settings.validate`
+enforces (`ffmpeg_workers` 1-8, `ffmpeg_threads` 1-16, `still_timeout_s` 5-120, `clip_timeout_s` 10-600,
+`cache_cap_mb` 100-200000, `still_height` 90-1080, `saved_cap_mb` 50-200000, `tonemap` one of `chains.CURVES`,
+`clip_max_s` exactly gif, webp and mp4 each 1-60, `auto_crop` a bool) and falls back to the default when the stored
+value is the wrong kind. A bad value left by an older database can therefore neither stop start-up nor lift a cap.
+
+## `media/imagesafe.py` : images that did not come from our own FFmpeg run
+
+`open_image_safely(source)` reads the header first and refuses (`ImageTooLarge`, a `ValueError`) above 40 megapixels
+or 16384 pixels on a side before any pixel is decoded; Pillow's decompression-bomb warning is an error here.
+Uploads, saved thumbnails and every caption, meme and strip input go through it (`load_rgb` decodes at reduced size
+where the format allows, JPEG `draft`). A 13000 x 13000 PNG of 0.6 MB is refused with no measurable memory growth.
 
 ## `media/probe.py` : facts about a file
 
@@ -105,10 +141,19 @@ class DiskCache:
     def key(self, *parts) -> str                                   # sha256 of the JSON of parts
     def get(self, key: str) -> Path | None                         # touches last_used
     def put(self, key: str, kind: str, data: bytes | Path, suffix: str) -> Path   # temp file, then atomic rename
-    def evict(self) -> int                                         # least recently used first, until under the cap
+    def evict(self, keep: str | None = None) -> int                # least recently used first, until under the cap
+    def pin(self, key) -> bool; def unpin(self, key); def pinned(self, *keys)   # context manager; KeyError if gone
+    def holder(self) -> Pins                                       # pins taken for one request; release() lets go
     def usage(self) -> dict                                        # bytes, entries, cap
     def reconcile(self) -> None                                    # at startup: drop rows without files and files without rows
 ```
+
+**Pins.** A pinned entry is skipped by `evict` and `clear`, so a file being sent or copied cannot vanish (or, on
+Windows, raise on delete). `frames.still(..., hold=h)` and `clip.render_clip(..., hold=h)` pin what they return, after
+the flight, and retry the render (at most three times) if an eviction won the race. Routes hold the pins until the
+response is finished: `PinnedFileResponse` releases them after the file has been sent, byte responses release in a
+`finally`, and save-from-cache holds them across the copy. `evict` and `clear` catch `OSError` per file and carry on;
+a file that cannot be deleted keeps its row for the next try. Pins are in memory only.
 
 The cap is the `cache_cap_mb` setting. `put` calls `evict` when the total passes the cap. Keys include the
 file fingerprint, so a replaced media file never serves stale frames.
@@ -129,6 +174,9 @@ to the media). Stills are JPEG (quality 2-3) at
 `still_height` by default; previews use keyframe seek and a small height. `t_ms` is clamped to the duration.
 A render whose colours are approximate (Dolby Vision profile 5 without the placebo path) is cached under a name
 ending `.approx.jpg`, so a cache hit still reports `approximate_colour`.
+A Dolby Vision profile 5 render tries the Vulkan path (when available), then the plain tone-map chain, then, as a
+last resort for sources whose transfer is not signalled, no tone mapping at all (`chains.render_modes`); the last two
+are marked `approximate_colour`. Cache, probe-table and image work run in worker threads, never on the event loop.
 The item's subtitle offset is the caller's business; frames take real file times.
 
 ## `media/caption.py` and `media/strip.py` : one text renderer (Pillow)
@@ -203,14 +251,19 @@ def get(con, cfg, saved_id: int) -> tuple[dict, Path]
 def delete(con, cfg, saved_id: int) -> bool
 ```
 
-Files live under `<data>/saved/` and are never evicted. A small JPEG thumbnail is written for each entry. Pillow cannot read an MP4, so a clip passes
+Files live under `<data>/saved/` and are never evicted. A small JPEG thumbnail is written for each entry.
+The copy and the thumbnail are made under temporary names before the write transaction opens; the transaction holds
+only the cap check, the row insert and two renames, and the files are removed if it fails. The gallery has a total cap,
+`saved_cap_mb` (default 2000, 50 to 200000): past it `save` raises `GalleryFull` and the API answers 507 ("The saved
+gallery is full. Delete something or raise the limit in Settings."). `history.usage(con)` is `{bytes, entries, cap}`. Pillow cannot read an MP4, so a clip passes
 `thumb` (the poster frame from `render_clip`, as bytes or a file); other types may pass one too.
 
 ## Web API (`web/api_media.py`, wired by `web/media_wiring.py`)
 
 Routes live in their own router, included by `web/app.py`. `start_media(app, cfg)` builds the runner (`ffmpeg_workers`),
 the disk cache (`cache_cap_mb`, `<data>/cache`) and the `MediaContext` (`app.state.media`), reconciles the cache and
-starts the Dolby Vision 5 self-test as a background task (the flag is false until it answers). `stop_media(app)` cancels
+empties `<data>/tmp` (scratch left by a crash; only that folder, links are removed, never followed) before the first
+request, and starts the Dolby Vision 5 self-test as a background task (the flag is false until it answers). `stop_media(app)` cancels
 running requests and the self-test and waits for their FFmpeg processes to exit. Item files come from
 `media/paths.py` (`resolve`): the `file` key of the item's media JSON, translated by the path mappings, which must stay
 inside the media root or a mapped folder.
@@ -233,15 +286,19 @@ an abandoned request stops its process (a run shared with another request keeps 
 | `GET /api/saved/{id}` | | entry |
 | `GET /api/saved/{id}/file`, `/thumb` | | the file (`nosniff`), the JPEG thumbnail (404 when none) |
 | `DELETE /api/saved/{id}` | | 204 |
-| `GET /api/cache` | | `{usage: {bytes, entries, cap}, entries: [{key, kind, bytes, created_at, last_used}], runner: {running, waiting, completed, failed, cancelled}}` |
+| `GET /api/cache` | | `{usage: {bytes, entries, cap}, entries: [{key, kind, bytes, created_at, last_used}], runner: {running, waiting, completed, failed, cancelled}, saved: {bytes, entries, cap}}` |
 | `POST /api/cache/clear` | | `{removed: n}`; saved items are untouched |
-| `GET /api/media/limits` | | `{presets: [{name, budget_bytes, width, fps}], clip_max_s: {gif, webp, mp4}, still_height, frame_height: {min, max}, max_boxes, max_text, strip_panels: {min, max}, upload_limit_bytes, runner: {workers, queue_limit}, dv5_placebo}` |
+| `GET /api/media/limits` | | `{presets: [{name, budget_bytes, width, fps}], clip_max_s: {gif, webp, mp4}, still_height, saved: {bytes, entries, cap}, frame_height: {min, max}, max_boxes, max_text, strip_panels: {min, max}, upload_limit_bytes, runner: {workers, queue_limit}, dv5_placebo}` |
 
 Box: `{text (at most 300 characters), position: top\|bottom\|custom, x, y (0 to 1), size (0.3 to 3), align: left\|center\|right}`;
 at most 6 per image. Style: `{font: anton\|noto, fill, stroke ("#rrggbb"), stroke_ratio (0 to 0.2), uppercase, max_width (0.3 to 1)}`,
 all optional. A clip longer than `clip_max_s` for its format is a 422 that names the cap. Entry:
 `{id, kind, item, title, params, mime, bytes, created_at, file_url, thumb_url|null}`. Uploads are limited to 64 MB
-and to the mimes `history.save` accepts (413 and 415 otherwise); image uploads must decode. Saving from JSON renders
+and to the mimes `history.save` accepts (413 and 415 otherwise); image uploads must decode and may not exceed 40
+megapixels (422). The limit is enforced while reading: the body is wrapped in a running byte counter and parsed from
+that bounded stream (one file part, at most 8 small fields), so a chunked upload with no `Content-Length` is cut off
+at 64 MB plus about 1 MB of framing (413) instead of being spooled to disk; a `Content-Length` that is not a plain
+number is a 400, and a second file part or too many fields is a 422. A full gallery is a 507. Saving from JSON renders
 (or reads the cache) on the server and stores the result, with the clip's poster frame as its thumbnail.
 Pillow composition and file writes run in worker threads; database access uses short per-call connections.
 

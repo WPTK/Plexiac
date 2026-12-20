@@ -6,8 +6,35 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Security
+
+- Uploads to the saved gallery are bounded while they are read, not only by the `Content-Length` header: a chunked
+  upload is cut off at 64 MB, a malformed `Content-Length` is a 400, and only one file and a few small fields are
+  accepted.
+- Every image that did not come from our own FFmpeg run is checked by its header before it is decoded and refused
+  above 40 megapixels, so a small file with a huge canvas can no longer use gigabytes of memory.
+- Media settings have bounds (`ffmpeg_workers`, `ffmpeg_threads`, `still_timeout_s`, `clip_timeout_s`,
+  `cache_cap_mb`, `still_height`, `tonemap`, `clip_max_s`, `saved_cap_mb`) that `PUT /api/settings` enforces, and the
+  media code clamps what it reads, so a stored bad value cannot lift a cap or stop start-up.
+
+### Fixed
+
+- Two identical clip or still requests at the same time no longer delete each other's scratch files (HTTP 500): the
+  whole render now runs once per cache key, with one private scratch directory, and a request that goes away leaves
+  the render running while another still waits.
+- A cached file being sent or copied is pinned, so a concurrent render cannot evict it between the cache write and the
+  response (500, or a delete error on Windows).
+- The event loop no longer waits for cache, probe-table, caption or file work, and saving to the gallery no longer
+  holds the database writer while it copies a file or makes a thumbnail.
+- Scratch directories left by a crash are removed at start-up.
+- FFmpeg priority on Linux is lowered after the process starts, not with `preexec_fn` (unsafe with threads).
+- A Dolby Vision profile 5 source without a signalled transfer falls back to a render with no tone mapping, marked
+  as approximate, instead of failing.
+
 ### Added
 
+- A cap on the saved gallery (`saved_cap_mb`, default 2000 MB; 507 when full), with usage in `GET /api/cache` and
+  `GET /api/media/limits` as `saved: {bytes, entries, cap}`.
 - Project skeleton: licence, contribution guide, issue and pull request templates.
 - Media pipeline (M2): frame-accurate stills and keyframe previews cut on demand from the original files, with
   deinterlacing, black-bar removal, square pixels and HDR tone mapping; captions drawn with bundled fonts; multi-panel

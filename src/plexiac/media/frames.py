@@ -2,16 +2,13 @@
 from __future__ import annotations
 
 import asyncio
-import shutil
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from PIL import Image
 
-from plexiac import settings
-from plexiac.media import chains, probe
+from plexiac.media import chains, knobs, probe
+from plexiac.media.cache import Pins
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import FFmpegError
 from plexiac.models import MediaFacts
@@ -19,7 +16,7 @@ from plexiac.models import MediaFacts
 APPROX_SUFFIX = ".approx.jpg"       # the cached file's name records that the colours are approximate
 PLACEBO_TIMEOUT_FACTOR = 3          # the software Vulkan path is slow; give it longer before falling back
 
-_workdir_users: dict[Path, int] = {}
+PIN_TRIES = 3                       # a pin can lose the race with an eviction; render again at most this often
 
 
 @dataclass(frozen=True)
@@ -41,30 +38,19 @@ class _Plan:
     timeout_s: float
 
 
-@contextmanager
-def _workdir(base: Path, name: str) -> Iterator[Path]:
-    """A scratch directory shared by identical concurrent requests; the last one out removes it."""
-    path = base / name
-    path.mkdir(parents=True, exist_ok=True)
-    _workdir_users[path] = _workdir_users.get(path, 0) + 1
+def _read_plan(ctx: MediaContext, f: MediaFacts, crop: str | None) -> _Plan:
+    con = ctx.connect()
     try:
-        yield path
+        return _Plan(f, crop, knobs.get(con, "still_height"), knobs.get(con, "tonemap"),
+                     knobs.get(con, "ffmpeg_threads"), knobs.get(con, "still_timeout_s"))
     finally:
-        _workdir_users[path] -= 1
-        if not _workdir_users[path]:
-            del _workdir_users[path]
-            shutil.rmtree(path, ignore_errors=True)
+        con.close()
 
 
 async def _plan(ctx: MediaContext, item_id: int) -> _Plan:
     f = await probe.facts(ctx, item_id)
     crop = await probe.crop(ctx, item_id)
-    con = ctx.connect()
-    try:
-        return _Plan(f, crop, settings.get(con, "still_height"), settings.get(con, "tonemap"),
-                     settings.get(con, "ffmpeg_threads"), settings.get(con, "still_timeout_s"))
-    finally:
-        con.close()
+    return await asyncio.to_thread(_read_plan, ctx, f, crop)
 
 
 def _clamp(f: MediaFacts, t_ms: int) -> int:
@@ -78,44 +64,57 @@ def _result(path: Path) -> FrameResult:
     return FrameResult(path, width, height, path.name.endswith(APPROX_SUFFIX))
 
 
+async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: int, accurate: bool,
+                   placebo: bool) -> Path:
+    """The whole render for one cache key: runs once however many callers wait for it. Returns the cached file."""
+    hit = await asyncio.to_thread(ctx.cache.get, key)
+    if hit is not None:
+        return hit
+    f = plan.facts
+    with ctx.scratch() as work:
+        out = work / "frame.jpg"
+        modes = chains.render_modes(f.hdr, placebo)
+        for i, mode in enumerate(modes):
+            out.unlink(missing_ok=True)
+            args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=accurate,
+                                    tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
+                                    no_tonemap=mode == "none")
+            timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
+            try:
+                await ctx.runner.run(args, timeout_s=timeout)
+            except FFmpegError:
+                if i < len(modes) - 1:
+                    continue            # any failure of a special path: retry with the next, plainer chain
+                raise
+            break
+        if not out.is_file():
+            raise FFmpegError(0, "FFmpeg wrote no frame", [])
+        approximate = f.hdr == "DV5" and mode != "placebo"
+        return await asyncio.to_thread(ctx.cache.put, key, "still" if accurate else "preview", out,
+                                       APPROX_SUFFIX if approximate else ".jpg")
+
+
 async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, accurate: bool,
-                 cancel: asyncio.Event | None) -> FrameResult:
+                 cancel: asyncio.Event | None, hold: Pins | None = None) -> FrameResult:
     f = plan.facts
     t_ms = _clamp(f, t_ms)
     height = height or plan.still_height
     placebo = f.hdr == "DV5" and ctx.dv5_placebo
     key = ctx.cache.key("frame-v1", f.fingerprint, t_ms, height, plan.crop, accurate, plan.tonemap, placebo)
-    hit = ctx.cache.get(key)
-    if hit is not None:
-        return _result(hit)
-    with _workdir(ctx.tmp_dir, key[:24]) as work:
-        out = work / "frame.jpg"
-        approximate = f.hdr == "DV5"
-        for use_placebo in ([True, False] if placebo else [False]):
-            out.unlink(missing_ok=True)
-            args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=accurate,
-                                    tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=use_placebo)
-            timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if use_placebo else 1)
-            try:
-                await ctx.runner.run(args, timeout_s=timeout, cancel=cancel, key=f"{key}:{use_placebo}")
-            except FFmpegError:
-                if use_placebo:
-                    continue            # any failure of the special path: retry with the plain chain
-                raise
-            approximate = f.hdr == "DV5" and not use_placebo
-            break
-        done = ctx.cache.get(key)       # an identical request that shared the run may have stored it already
-        if done is None:
-            if not out.is_file():
-                raise FFmpegError(0, "FFmpeg wrote no frame", [])
-            done = ctx.cache.put(key, "still" if accurate else "preview", out, APPROX_SUFFIX if approximate else ".jpg")
-    return _result(done)
+    for _ in range(PIN_TRIES):
+        done = await ctx.flights.run(key, lambda: _produce(ctx, plan, key, t_ms, height, accurate, placebo), cancel)
+        if hold is None or await hold.add(key):
+            return await asyncio.to_thread(_result, done)
+    raise FFmpegError(0, "the cached frame kept disappearing", [])      # evicted again and again: a cap far too small
 
 
 async def still(ctx: MediaContext, item_id: int, t_ms: int, *, height: int | None = None, accurate: bool = True,
-                cancel: asyncio.Event | None = None) -> FrameResult:
-    """One JPEG at `t_ms` (real file time), `height` high (default `still_height`), never scaled up."""
-    return await _still(ctx, await _plan(ctx, item_id), t_ms, height, accurate, cancel)
+                cancel: asyncio.Event | None = None, hold: Pins | None = None) -> FrameResult:
+    """One JPEG at `t_ms` (real file time), `height` high (default `still_height`), never scaled up.
+
+    With `hold`, the cached file is pinned (kept from eviction) until the caller releases the holder.
+    """
+    return await _still(ctx, await _plan(ctx, item_id), t_ms, height, accurate, cancel, hold)
 
 
 def strip_times(f: MediaFacts, center_ms: int, span_ms: int, count: int) -> list[int]:
@@ -134,7 +133,8 @@ def strip_times(f: MediaFacts, center_ms: int, span_ms: int, count: int) -> list
 
 
 async def strip(ctx: MediaContext, item_id: int, center_ms: int, *, span_ms: int = 20000, count: int = 9,
-                height: int = 180, cancel: asyncio.Event | None = None) -> list[FrameResult]:
+                height: int = 180, cancel: asyncio.Event | None = None,
+                hold: Pins | None = None) -> list[FrameResult]:
     """`count` keyframe previews evenly spaced over `span_ms` around a moment, in time order.
 
     The window slides rather than shrinks when it would pass either end of the file.
@@ -142,7 +142,7 @@ async def strip(ctx: MediaContext, item_id: int, center_ms: int, *, span_ms: int
     plan = await _plan(ctx, item_id)
     times = strip_times(plan.facts, center_ms, span_ms, count)
     async with asyncio.TaskGroup() as group:       # one failure or cancellation stops the rest
-        tasks = [group.create_task(_still(ctx, plan, t, height, False, cancel)) for t in times]
+        tasks = [group.create_task(_still(ctx, plan, t, height, False, cancel, hold)) for t in times]
     return [task.result() for task in tasks]
 
 
