@@ -495,7 +495,7 @@ async def test_coverage_of_all_libraries_skips_a_library_that_is_turned_off(site
 
 # ---- settings ----------------------------------------------------------------------------------------------------
 
-async def test_settings_holds_five_things_each_with_its_current_value(site):
+async def test_settings_holds_six_things_each_with_its_current_value(site):
     from plexiac.plex import connection
     from plexiac.web.themes import THEMES
     con = site.app.state.con
@@ -504,9 +504,9 @@ async def test_settings_holds_five_things_each_with_its_current_value(site):
     connection.save(con, "http://192.0.2.10:32400", SERVER, {"name": "My Server", "version": "1.2.3"})
     html = clean(await site.get("/settings"))
     page_ok(html)
-    for name in ("Plex", "Libraries", "Reading subtitles", "Storage", "Look"):
+    for name in ("Plex", "Libraries", "Reading subtitles", "Storage", "Look", "Web address"):
         assert f">{name}</h2>" in html
-    assert html.count("<h2") == 5
+    assert html.count("<h2") == 6
     assert "My Server" in html and ">Change</button>" in html
     assert html.count('role="switch"') == 2 and html.count(" checked") == 2
     assert re.search(r'id="pace-normal"[^>]*aria-pressed="true"', html)

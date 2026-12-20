@@ -170,7 +170,7 @@ def test_settings_counts_and_words(page_phone, app_url):
     page = page_phone
     page.goto(app_url + "/settings")
     assert page.locator(".btn.main").count() == 0
-    assert page.locator("h2").count() == 5
+    assert page.locator("h2").count() == 6
     assert len(THEMES) == page.locator(".sw").count() == 24
     for box in page.locator("button, a.btn").all():
         if box.is_visible():
