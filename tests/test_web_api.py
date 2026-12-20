@@ -254,5 +254,5 @@ def test_database_is_created_by_the_lifespan(cfg):
     with TestClient(app) as c:
         assert c.get("/healthz").status_code == 200
     con = db.connect(cfg.db_path)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert con.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     con.close()
