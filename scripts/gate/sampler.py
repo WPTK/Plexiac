@@ -1,0 +1,99 @@
+"""Memory sampler. Runs INSIDE the product container (started with `docker exec`), every 100 ms.
+
+One JSON line per sample on stdout, and the same lines in /tmp/gate-samples.jsonl:
+  ts        wall clock seconds
+  ffmpeg    resident set size in KiB of every ffmpeg and ffprobe process (a list, empty when none)
+  app_kb    resident set size in KiB of the app process (0 when it is gone)
+  cur, peak container cgroup memory.current / memory.peak in bytes (null when the file is missing)
+  oom_kill  the oom_kill counter from memory.events (null when missing)
+Plain standard library, reads /proc only.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+
+CG = "/sys/fs/cgroup"
+OUT = "/tmp/gate-samples.jsonl"
+
+
+def _int(path: str) -> int | None:
+    try:
+        with open(path, encoding="ascii") as f:
+            return int(f.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _oom_kill() -> int | None:
+    try:
+        with open(f"{CG}/memory.events", encoding="ascii") as f:
+            for line in f:
+                key, _, value = line.partition(" ")
+                if key == "oom_kill":
+                    return int(value)
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def _rss_kb(pid: str) -> int:
+    try:
+        with open(f"/proc/{pid}/status", encoding="ascii", errors="replace") as f:
+            for line in f:
+                if line.startswith("VmRSS:"):
+                    return int(line.split()[1])
+    except (OSError, ValueError):
+        pass
+    return 0
+
+
+def sample() -> dict:
+    ffmpeg: list[int] = []
+    app = 0
+    me = str(os.getpid())
+    for pid in os.listdir("/proc"):
+        if not pid.isdigit() or pid == me:
+            continue
+        try:
+            with open(f"/proc/{pid}/comm", encoding="ascii", errors="replace") as f:
+                comm = f.read().strip()
+        except OSError:
+            continue
+        if comm in ("ffmpeg", "ffprobe"):
+            kb = _rss_kb(pid)
+            if kb:
+                ffmpeg.append(kb)
+        elif comm.startswith("python") or comm == "plexiac":
+            try:
+                with open(f"/proc/{pid}/cmdline", "rb") as f:
+                    cmd = f.read().replace(b"\0", b" ").decode(errors="replace")
+            except OSError:
+                continue
+            if "plexiac" in cmd and "serve" in cmd:
+                app = max(app, _rss_kb(pid))
+    return {"ts": time.time(), "ffmpeg": ffmpeg, "app_kb": app, "cur": _int(f"{CG}/memory.current"),
+            "peak": _int(f"{CG}/memory.peak"), "oom_kill": _oom_kill()}
+
+
+def main() -> int:
+    interval = 0.1
+    nxt = time.monotonic()
+    with open(OUT, "w", encoding="utf-8") as log:
+        while True:
+            line = json.dumps(sample(), separators=(",", ":"))
+            log.write(line + "\n")
+            log.flush()
+            try:
+                sys.stdout.write(line + "\n")
+                sys.stdout.flush()
+            except (BrokenPipeError, OSError):
+                return 0
+            nxt += interval
+            time.sleep(max(0.0, nxt - time.monotonic()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

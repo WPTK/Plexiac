@@ -16,6 +16,20 @@ plus a "Maintenance" section for upkeep that users do not see.
 - A data folder the process cannot use (missing parent, a file in its place, not writable, almost no free space) now
   prints one sentence that names the folder, the user id and the fix, and exits with code 78, instead of a traceback.
 
+### Fixed (media)
+
+- FFmpeg work is admitted by estimated memory instead of a flat process count: each job states its peak (from the
+  frame size, bit depth, decoder threads, tone mapping and job kind) and starts when it fits a 1.1 GB budget, so
+  three 2160p renders no longer run together while three 1080p ones still do. Large jobs wait in line without being
+  starved, and a job larger than the budget runs alone. 2160p sources decode with 2 threads, which uses about a third
+  less memory.
+
+### Security (media)
+
+- Every FFmpeg and ffprobe input is limited to local files and pipes and to the container formats a library uses, so
+  a playlist, concat script or other file that only pretends to be a video cannot make FFmpeg open an address or
+  another file. Embedded subtitle extraction uses the same command prefix.
+
 ### Fixed (web interface)
 
 - Back and Forward no longer break the search page: the history snapshot cache is off, so each step loads the address

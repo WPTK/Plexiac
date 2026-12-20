@@ -7,7 +7,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from plexiac.media import chains, knobs, probe
+from plexiac.media import admission, chains, knobs, probe
 from plexiac.media.cache import Pins
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import FFmpegError
@@ -40,7 +40,7 @@ def _read_plan(ctx: MediaContext, f: MediaFacts, crop: str | None) -> _Plan:
     con = ctx.connect()
     try:
         return _Plan(f, crop, knobs.get(con, "still_height"), knobs.get(con, "tonemap"),
-                     knobs.get(con, "ffmpeg_threads"), knobs.get(con, "still_timeout_s"))
+                     admission.decoder_threads(f, knobs.get(con, "ffmpeg_threads")), knobs.get(con, "still_timeout_s"))
     finally:
         con.close()
 
@@ -81,7 +81,8 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                                     no_tonemap=mode == "none")
             timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
             try:
-                await ctx.runner.run(args, timeout_s=timeout)
+                weight = admission.estimate_mb(f, kind="still", threads=plan.threads, out_height=height)
+                await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout)
             except FFmpegError:
                 if i < len(modes) - 1:
                     continue            # any failure of a special path: retry with the next, plainer chain

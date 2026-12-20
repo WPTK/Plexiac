@@ -1,4 +1,4 @@
-"""The only place that starts FFmpeg: worker limit, queue limit, single flight, timeout and cancellation."""
+"""The only place that starts FFmpeg: memory-weighted admission, queue limit, single flight, timeout and cancellation."""
 from __future__ import annotations
 
 import asyncio
@@ -11,12 +11,53 @@ import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
+from plexiac.media.admission import DEFAULT_BUDGET_MB, PROBE_MB, Admission
+
 TAIL_BYTES = 2048
 KILL_GRACE_S = 2.0
 WINDOWS_BELOW_NORMAL = 0x00004000
 
 _FFMPEG_PREFIX = ["-nostdin", "-hide_banner", "-loglevel", "error"]
 _FFPROBE_PREFIX = ["-hide_banner", "-loglevel", "error"]   # ffprobe has no -nostdin
+
+# What an input may make FFmpeg open. Both are per-input options (FFmpeg 7.1 resets them after each `-i`), so `guard`
+# puts them before every input, never once at the front.
+#  -protocol_whitelist: a media file reaches the network or another file only through a protocol. Local files and
+#    pipes are all the app reads; this refuses http, tcp, data, subfile, concat: and the rest for every nested open
+#    (HLS and DASH segments, playlist entries) as well as the input itself.
+#  -format_whitelist: names the demuxers the input may use, whatever its extension or content says. Containers that
+#    reference other files (HLS, DASH, concat scripts, image sequences, SDP) are not on the list, so a playlist
+#    renamed `.mkv` is refused outright. The mov family's external data references are off by default (`enable_drefs`).
+PROTOCOLS = "file,pipe"
+MEDIA_FORMATS = "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpegts,mpeg,avi,asf,ogg,flv,mpegvideo,h264,hevc"
+IMAGE_FORMATS = "image2,png_pipe"       # the palette and the caption overlay
+SYNTHETIC_FORMATS = "lavfi"             # start-up self-test source
+
+
+def guard(args: list[str]) -> list[str]:
+    """`args` with the protocol and demuxer whitelists in front of every `-i`. The only place they are added."""
+    out: list[str] = []
+    for i, arg in enumerate(args):
+        if arg == "-i" and i + 1 < len(args):
+            forced = args[i - 1] if i >= 2 and args[i - 2] == "-f" else ""
+            if forced == "lavfi":
+                formats = SYNTHETIC_FORMATS
+            elif args[i + 1].lower().endswith(".png"):
+                formats = IMAGE_FORMATS
+            else:
+                formats = MEDIA_FORMATS
+            out += ["-protocol_whitelist", PROTOCOLS, "-format_whitelist", formats]
+        out.append(arg)
+    return out
+
+
+def ffmpeg_argv(binary: str, args: list[str]) -> list[str]:
+    """The full FFmpeg command line: the one function every FFmpeg start goes through."""
+    return [binary, *_FFMPEG_PREFIX, *guard(args)]
+
+
+def ffprobe_argv(binary: str, args: list[str]) -> list[str]:
+    return [binary, *_FFPROBE_PREFIX, *guard(args)]
 
 
 class Cancelled(Exception):
@@ -97,40 +138,46 @@ class _Flight:
 
 
 class Runner:
-    def __init__(self, workers: int, queue_limit: int = 24, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe"):
+    def __init__(self, workers: int, queue_limit: int = 24, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe",
+                 budget_mb: int = DEFAULT_BUDGET_MB):
+        """`workers` is the most processes at once (CPU); `budget_mb` is the memory they may use together."""
         if workers < 1:
             raise ValueError("workers must be at least 1")
         self.workers = workers
         self.queue_limit = queue_limit
         self.ffmpeg = ffmpeg
         self.ffprobe = ffprobe
-        self._sem = asyncio.Semaphore(workers)
+        self.admission = Admission(budget_mb, workers)
         self._flights: dict[str, _Flight] = {}
         self._pending = 0     # started runs that have not got a worker yet
         self._running = 0
         self._counts = {"completed": 0, "failed": 0, "cancelled": 0}
 
     def stats(self) -> dict:
-        return {"running": self._running, "waiting": self._pending, **self._counts}
+        return {"running": self._running, "waiting": self._pending, "memory_mb": self.admission.used_mb,
+                **self._counts}
 
-    async def run(self, args: list[str], *, timeout_s: float, cancel: asyncio.Event | None = None,
+    async def run(self, args: list[str], *, weight_mb: int, timeout_s: float, cancel: asyncio.Event | None = None,
                   key: str | None = None, capture_stdout: bool = False, low_priority: bool = True,
                   on_start: Callable[[int], None] | None = None) -> bytes:
         """Run ffmpeg with `args`. Returns stdout when asked for, else b"".
 
+        `weight_mb` is the job's estimated peak (`admission.estimate_mb`); the job starts when it fits the budget.
+
         `on_start(pid)` is called once the process exists (only for the caller that started a shared run);
         the benchmark uses it to sample the process's memory.
         """
-        return await self._submit(self.ffmpeg, _FFMPEG_PREFIX, args, timeout_s, cancel, key, capture_stdout, low_priority,
-                                  on_start)
+        return await self._submit(ffmpeg_argv(self.ffmpeg, args), args, weight_mb, timeout_s, cancel, key,
+                                  capture_stdout, low_priority, on_start)
 
     async def probe_json(self, args: list[str], *, timeout_s: float = 15) -> dict:
         """Run ffprobe with JSON output and return the parsed document."""
-        out = await self._submit(self.ffprobe, _FFPROBE_PREFIX, ["-of", "json", *args], timeout_s, None, None, True, True,
-                                 None)
+        probe_args = ["-of", "json", *args]
+        out = await self._submit(ffprobe_argv(self.ffprobe, probe_args), probe_args, PROBE_MB, timeout_s, None, None,
+                                 True, True, None)
         return json.loads(out)
 
-    async def _submit(self, binary: str, prefix: list[str], args: list[str], timeout_s: float,
+    async def _submit(self, cmd: list[str], args: list[str], weight_mb: int, timeout_s: float,
                       cancel: asyncio.Event | None, key: str | None, capture_stdout: bool, low_priority: bool,
                       on_start: Callable[[int], None] | None) -> bytes:
         flight = self._flights.get(key) if key else None
@@ -140,7 +187,7 @@ class Runner:
             flight = _Flight(key)
             self._pending += 1
             flight.task = asyncio.ensure_future(
-                self._execute(flight, [binary, *prefix, *args], args, timeout_s, capture_stdout, low_priority, on_start))
+                self._execute(flight, cmd, args, weight_mb, timeout_s, capture_stdout, low_priority, on_start))
             flight.task.add_done_callback(lambda t: t.cancelled() or t.exception())   # mark the error as seen
             if key:
                 self._flights[key] = flight
@@ -168,33 +215,21 @@ class Runner:
         if flight.key and self._flights.get(flight.key) is flight:
             del self._flights[flight.key]
 
-    async def _acquire(self, stop: asyncio.Event) -> None:
-        """Take a worker slot unless `stop` fires first."""
-        acquire = asyncio.ensure_future(self._sem.acquire())
-        stopped = asyncio.ensure_future(stop.wait())
-        try:
-            await asyncio.wait({acquire, stopped}, return_when=asyncio.FIRST_COMPLETED)
-        finally:
-            stopped.cancel()
-        if stop.is_set():
-            if acquire.done() and not acquire.cancelled():
-                self._sem.release()
-            acquire.cancel()
-            raise Cancelled("cancelled while waiting for a worker")
-
-    async def _execute(self, flight: _Flight, cmd: list[str], args: list[str], timeout_s: float,
+    async def _execute(self, flight: _Flight, cmd: list[str], args: list[str], weight_mb: int, timeout_s: float,
                        capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None) -> bytes:
         try:
             try:
-                await self._acquire(flight.stop)
+                held = await self.admission.acquire(weight_mb, flight.stop)
             finally:
                 self._pending -= 1
+            if not held:
+                raise Cancelled("cancelled while waiting for memory")
             self._running += 1
             try:
                 out = await self._spawn(flight, cmd, args, timeout_s, capture_stdout, low_priority, on_start)
             finally:
                 self._running -= 1
-                self._sem.release()
+                self.admission.release(held)
             self._counts["completed"] += 1
             return out
         except Cancelled:
