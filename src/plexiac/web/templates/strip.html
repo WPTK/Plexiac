@@ -46,6 +46,7 @@
     <input type="hidden" name="t" value="{{ t }}" data-t>
 
     <div class="stack make-stage">
+      <div class="stack make-pin">
       <figure class="stage stage-strip" id="stage" data-stage>
         {% if result and result.src %}
         <img class="stage-img" id="preview" src="{{ result.src }}" alt="The finished strip">
@@ -60,6 +61,7 @@
         {% endif %}
       </div>
       {{ outputbar(result.src if result and result.src else panels[0].frame_src, result.name if result and result.src else "strip.jpg", keep=True) }}
+      </div>
     </div>
 
     <div class="stack controls">

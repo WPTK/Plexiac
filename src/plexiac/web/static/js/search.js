@@ -41,9 +41,8 @@ function placePanel() {
 }
 wide.addEventListener("change", placePanel);
 
-// Script is running: the Apply button and the typed-filter boxes only make sense now.
+// Script is running: the typed-filter boxes only make sense now (the Apply button is inside <noscript>). Runs after every swap.
 function enhanceFacets() {
-  for (const apply of document.querySelectorAll("[data-apply]")) apply.hidden = true;
   for (const box of document.querySelectorAll(".facet-filter")) box.hidden = false;
 }
 
@@ -160,10 +159,19 @@ function showError(message) {
 document.body.addEventListener("htmx:responseError", () => showError("Plexiac answered with an error. Wait a moment and try again."));
 document.body.addEventListener("htmx:sendError", () => showError("Could not reach Plexiac. Check that it is running, then try again."));
 document.addEventListener("click", (event) => {
-  if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "search");
+  if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "submit-search");
 });
 
 // ---- the search field ----------------------------------------------------------------------------------------------
+// Enter and the Search button submit the form. The search field already searches through htmx (and pushes the one
+// history entry), so the browser's own form submit is turned into that same request; otherwise one Enter navigated
+// the page and also pushed a second entry. Without script the form still submits normally.
+document.addEventListener("submit", (event) => {
+  if (event.target !== form() || !window.htmx) return;
+  event.preventDefault();
+  window.htmx.trigger(field(), "submit-search");
+});
+
 function syncClear() {
   const clear = $("[data-clear]");
   if (clear && field()) clear.hidden = field().value === "";
@@ -174,11 +182,12 @@ document.addEventListener("click", (event) => {
   field().value = "";
   syncClear();
   field().focus();
-  window.htmx.trigger(field(), "search");
+  window.htmx.trigger(field(), "submit-search");
 });
 
 // ---- after every results swap ---------------------------------------------------------------------------------------
 function afterResults() {
+  enhanceFacets();
   const first = $(".hit-more");
   if (first && wide.matches && !first.dataset.touched) first.open = true;
   syncClear();

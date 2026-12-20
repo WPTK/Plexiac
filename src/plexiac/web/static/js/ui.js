@@ -53,3 +53,32 @@ document.addEventListener("click", (event) => {
     if (outside) target.close();
   }
 });
+
+// Builders: a control that takes focus must not sit under the sticky preview, the sticky top bar or the bottom bar.
+// Scroll padding only helps when the browser has to scroll; a control that is already on screen but covered is
+// moved clear here.
+function clearOfBars(el) {
+  const rect = el.getBoundingClientRect();
+  let top = 0;
+  let bottom = window.innerHeight;
+  const sticky = (node) => node && getComputedStyle(node).position === "sticky";
+  const bar = document.querySelector(".topbar");
+  if (sticky(bar)) top = Math.max(top, bar.getBoundingClientRect().bottom);
+  const stage = document.querySelector(".make .stage");
+  if (sticky(stage)) top = Math.max(top, stage.getBoundingClientRect().bottom);
+  const nav = document.querySelector(".nav");
+  if (nav && getComputedStyle(nav).position === "fixed") {
+    const box = nav.getBoundingClientRect();
+    if (box.width >= window.innerWidth / 2) bottom = Math.min(bottom, box.top);
+  }
+  const gap = 8;
+  if (rect.top < top + gap) window.scrollBy({ top: rect.top - top - gap, behavior: "instant" });
+  else if (rect.bottom > bottom - gap) window.scrollBy({ top: rect.bottom - bottom + gap, behavior: "instant" });
+}
+
+document.addEventListener("focusin", (event) => {
+  const el = event.target instanceof Element ? event.target : null;
+  if (!el || !el.closest(".make-form") || el.closest(".stage")) return;
+  // After the browser's own scroll-into-view for this focus change.
+  requestAnimationFrame(() => { if (document.activeElement === el) clearOfBars(el); });
+});

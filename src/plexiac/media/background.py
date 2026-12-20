@@ -16,7 +16,7 @@ QUEUE_LIMIT = 64                 # items waiting for background detection; more 
 class BackgroundCrops:
     """Detection run after the preview that asked for it was already answered.
 
-    One detection at a time, one flight per item (`ctx.flights`), none started while the FFmpeg queue has waiters
+    One detection at a time, one flight per item (`probe.crop` takes it, so a foreground request shares it), none started while the FFmpeg queue has waiters
     (the request is dropped; the next preview of the item asks again), and `close()` cancels the work at shutdown."""
 
     def __init__(self) -> None:
@@ -41,7 +41,7 @@ class BackgroundCrops:
                 return
             self._current = item_id
             try:
-                await ctx.flights.run(f"crop-detect:{item_id}", lambda i=item_id: detect(ctx, i))
+                await detect(ctx, item_id)              # `crop` takes the per-item flight itself
             except (OSError, KeyError, ValueError, Busy, FFmpegError):
                 pass                                    # best effort: the item is asked for again by the next preview
             finally:

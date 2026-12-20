@@ -23,13 +23,16 @@ class TextIndex(Protocol):
         """Items containing the words adjacent and in order (last word as a prefix when `prefix`).
         Returns (item ids, int64) and (occurrences of the phrase in each item, int32), same length, any order."""
 
-    def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray, bool]:
-        """Items where all the words occur within `distance` tokens of each other, in any order.
-        Returns (item ids), (a relevance score per item, float32, larger is better) and whether the list is only
-        a lower bound (the engine stopped verifying candidates at its cap)."""
+    def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
+        """Items where all the words occur within `distance` tokens of each other, in any order, inside one scene.
+        Returns (item ids) and (a relevance score per item, float32, larger is better): every such item."""
 
     def has_term(self, term: str) -> bool:
         """True when the exact term occurs anywhere in the index."""
+
+    def has_prefix(self, stem: str) -> bool:
+        """True when some indexed term starts with `stem` (the GAP token excluded). A vocabulary lookup, not a
+        document match."""
 
     def term_docs(self, term: str) -> int:
         """The number of items the exact term occurs in (0 when it is not in the index)."""

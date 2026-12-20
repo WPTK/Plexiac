@@ -16,6 +16,7 @@
     <input type="hidden" name="t" value="{{ t }}" data-t>
 
     <div class="stack make-stage">
+      <div class="stack make-pin">
       <figure class="stage" id="stage" data-stage>
         {% if result and result.src %}
         <img class="stage-img" id="preview" src="{{ result.src }}" alt="The finished meme">
@@ -42,6 +43,7 @@
       </div>
 
       {{ outputbar(result.src if result and result.src else frame_src, result.name if result and result.src else "meme.jpg", keep=True) }}
+      </div>
     </div>
 
     <div class="stack controls">

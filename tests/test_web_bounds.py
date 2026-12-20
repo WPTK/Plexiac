@@ -1,4 +1,5 @@
-"""Numbers a client sends (S3) and the `params` a saved entry keeps (S2): never a 500."""
+"""Numbers a client sends (S3) and the `params` a saved entry keeps (S2): never a 500. Covers the integer path and query
+parameters of every route, the integer fields of every JSON body model, the numbered form-row names, and /search?page=."""
 from __future__ import annotations
 
 import json
@@ -167,3 +168,45 @@ async def test_an_old_saved_row_with_bad_params_still_renders_without_a_scene_li
         assert r.status_code == 200 and f"/scene/{item}?t=" not in r.text, saved_id
     good = await client.get(f"/saved/{ids[-1]}")
     assert f"/scene/{item}?t=4000" in good.text
+
+
+# ---- the other places a client sends a number: JSON bodies and the hand-parsed /search page ------------------------
+
+def _json_int_fields(app) -> list[tuple[str, str, str]]:
+    """(method, path, field) for every integer field of every JSON body model, found from the route table."""
+    found = []
+    for path, methods, dependant in _routes(app.routes):
+        for body in dependant.body_params:
+            model = body.field_info.annotation
+            for name, field in getattr(model, "model_fields", {}).items():
+                if "int" in str(field.annotation):
+                    found.extend((m, path, name) for m in methods)
+    return found
+
+
+async def test_the_table_covers_the_json_bodies(env):
+    names = {(path, name) for _, path, name in _json_int_fields(env[1])}
+    for expected in (("/api/meme", "item"), ("/api/meme", "t"), ("/api/clip", "start"), ("/api/clip", "end")):
+        assert expected in names, expected
+
+
+async def test_no_integer_in_a_json_body_gives_a_500(env):
+    client, app, *_ = env
+    cases = _json_int_fields(app)
+    assert len(cases) >= 6
+    for method, path, name in cases:
+        for value in (10**30, -(10**30), MAX_INT + 1, -1, 1.5, "7", None, True):
+            r = await client.request(method, path, json={name: value})
+            assert r.status_code in (400, 404, 413, 415, 422), (path, name, value, r.status_code)
+            assert "error" in r.json()
+    r = await client.post("/api/meme", content='{"item": ' + "9" * 5000 + "}", headers={"Content-Type": "application/json"})
+    assert r.status_code in (400, 413, 422)
+
+
+async def test_the_search_page_number_is_parsed_without_a_500(env):
+    client, *_ = env
+    for raw in (*HUGE, "0", "-3", "abc", "1.5", "", " 2 ", "٣", "２"):
+        for headers in (HTML, {**HTML, "HX-Request": "true", "HX-Target": "more"}):
+            r = await client.get("/search", params={"q": "ship", "page": raw}, headers=headers)
+            # a full page on a library that is not set up yet redirects to Setup; a fragment is always answered
+            assert r.status_code == (200 if "HX-Request" in headers else 302), (raw[:12], headers.get("HX-Target"), r.status_code)
