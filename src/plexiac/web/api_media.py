@@ -137,6 +137,7 @@ class ClipIn(BaseModel):
     preset: Literal["discord", "universal", "small", "full"] = "universal"
     boxes: Boxes = []
     style: StyleIn = StyleIn()
+    sound: bool = False
 
 
 def _boxes(boxes: list[BoxIn]) -> list[CaptionBox]:
@@ -310,12 +311,14 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
 async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins) -> clips.ClipResult:
     if body.end <= body.start:
         raise ValueError("The end of the clip must come after its start.")
+    if body.sound and body.format != "mp4":
+        raise ValueError("Sound is only available for mp4 clips.")
     cap = (await _db(request, lambda con: knobs.get(con, "clip_max_s")))[body.format]
     if body.end - body.start > cap * 1000:
         raise ValueError(f"A {body.format} clip can be at most {cap} seconds long.")
     return await clips.render_clip(_ctx(request), body.item, body.start, body.end, fmt=body.format,
                                    preset=body.preset, boxes=_boxes(body.boxes), style=_style(body.style),
-                                   cancel=cancel, hold=hold)
+                                   cancel=cancel, hold=hold, sound=body.sound)
 
 
 def _item_label(con: sqlite3.Connection, item_id: int | None) -> str | None:

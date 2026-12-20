@@ -347,7 +347,7 @@ an abandoned request stops its process (a run shared with another request keeps 
 | `GET /api/strip` | `item`, `t`, `span` (1000 to 120000, default 20000), `count` (1 to 24, default 9), `h` (default 180) | JSON `[{"t": ms, "url": "/api/frame?item=..&t=..&h=..&accurate=false"}]`; nothing is rendered here |
 | `POST /api/meme` | `{item, t, boxes[], style, height?}` | JPEG |
 | `POST /api/strip` | `{panels: [{item, t, boxes[]}] (2 to 4), style, width? (240 to 1440, default 720)}` | JPEG |
-| `POST /api/clip` | `{item, start, end, format: mp4\|webp\|gif, preset: discord\|universal\|small\|full, boxes[], style}` | the file; `Content-Type` by format, `Content-Disposition: inline` with a name like `Show S01E02 Title 00m12s.mp4`, `X-Plexiac-Attempts`, `X-Plexiac-Over-Budget` (0 or 1), `X-Plexiac-Approximate-Colour` |
+| `POST /api/clip` | `{item, start, end, format: mp4\|webp\|gif, preset: discord\|universal\|small\|full, boxes[], style, sound?: bool}` (`sound` defaults to false and is accepted only with `mp4`, else 422: the clip then carries one stereo AAC track, 128 kbit/s at 48 kHz or less on a size preset, cut with the picture; a source with no audio gives a silent clip) | the file; `Content-Type` by format, `Content-Disposition: inline` with a name like `Show S01E02 Title 00m12s.mp4`, `X-Plexiac-Attempts`, `X-Plexiac-Over-Budget` (0 or 1), `X-Plexiac-Approximate-Colour` |
 | `GET /api/saved` | `limit` (1 to 200, default 60), `before` (id) | `{items: [entry], next_before: id\|null}` |
 | `POST /api/saved` | multipart: `file`, `kind` (meme\|strip\|clip), `title?`, `item?`, `params?` (JSON object); or JSON `{from: "meme"\|"strip"\|"clip", title?, ...the render body}` | 201 entry |
 | `GET /api/saved/{id}` | | entry |
