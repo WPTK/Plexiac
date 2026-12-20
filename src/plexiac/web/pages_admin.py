@@ -77,7 +77,7 @@ async def _noop_sync(con: Any, client: Any, library_id: int) -> None:
 # ==== Setup ===========================================================================================================
 
 STEPS = ("Connect", "Server", "Libraries", "Files", "Start")
-BACK = ("/", "/setup/connect", "/setup/server", "/setup/libraries", "/setup/files")      # where the arrow goes, per step
+BACK = ("/", "/setup/connect", "/setup/server?pick=1", "/setup/libraries", "/setup/files")      # where the arrow goes, per step; ?pick keeps the one-server skip from sending the arrow forward again
 
 
 def _setup(request: Request, template: str, step: int, status_code: int = 200, **ctx: Any) -> HTMLResponse:
@@ -191,15 +191,8 @@ async def _server_page(request: Request, status_code: int = 200, errors: dict[st
     return _setup(request, "setup_server.html", 2, status_code, errors=errors or {}, chosen=chosen or first, **ctx)
 
 
-@router.get("/setup/server", response_class=HTMLResponse)
-async def setup_server(request: Request) -> Response:
-    return await _server_page(request)
-
-
-@router.post("/setup/server")
-async def setup_server_save(request: Request) -> Response:
-    form = await _read_form(request)
-    uri = form.get("uri", "")
+async def _choose_server(request: Request, uri: str) -> Response:
+    """Save the chosen address (the same validation for the form and for the one-server skip), then fetch the libraries."""
     try:
         await api_plex.choose_server(_as_json(request, {"uri": uri}))
     except ApiError as e:
@@ -208,6 +201,24 @@ async def setup_server_save(request: Request) -> Response:
     if failed:
         return await _libraries_page(request, 200, refresh_error=failed)
     return _redirect(request, "/setup/libraries")
+
+
+@router.get("/setup/server", response_class=HTMLResponse)
+async def setup_server(request: Request) -> Response:
+    if "pick" not in request.query_params:
+        try:
+            servers = (await _server_ctx(request))["servers"]
+        except ApiError:
+            servers = []                                # the page below shows the error
+        if len(servers) == 1 and len(servers[0]["choices"]) == 1:
+            return await _choose_server(request, servers[0]["choices"][0]["uri"])
+    return await _server_page(request)
+
+
+@router.post("/setup/server")
+async def setup_server_save(request: Request) -> Response:
+    form = await _read_form(request)
+    return await _choose_server(request, form.get("uri", ""))
 
 
 # -- 3. libraries --
@@ -436,7 +447,7 @@ def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
     """Plain words for what the indexer is doing: a short title, and the reason when there is one."""
     state, reason = crawler.get("state", "unknown"), crawler.get("reason") or ""
     low = reason.lower()
-    tone = "ok"
+    tone, until = "ok", ""
     if state == "running":
         title = "Reading subtitles"
     elif state == "slowed":
@@ -449,13 +460,15 @@ def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
             title = "Paused for a transcode"
         elif low.startswith("quiet hours"):
             m = re.search(r"\(\d{2}:\d{2}-(\d{2}:\d{2})\)", reason)
-            title = f"Quiet hours until {m.group(1)}" if m else "Quiet hours"
+            until = m.group(1) if m else ""
+            title = f"Reading starts again at {until}" if until else "Paused for now"
+            reason = ""            # the raw "Quiet hours (...) are on" text says nothing a reader can use
         elif "playing" in low:
             title = "Paused: someone is watching"
         elif "turned off" in low:
             title = "Switched off"
         elif "from the status page" in low:
-            title = "Paused by you"
+            title, reason = "Paused by you", ""
         else:
             title = "Paused"
     elif state == "idle":
@@ -465,7 +478,7 @@ def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
     else:
         title, tone = "Starting", "info"
     return {"title": title, "reason": reason, "tone": tone, "paused": state == "paused" and "status page" in low,
-            "state": state}
+            "state": state, "until": until}
 
 
 def _counts(con: Any) -> dict[str, int]:
@@ -504,6 +517,8 @@ def _lead(counts: dict[str, int], indexer: dict[str, Any]) -> str:
     ratio = f"{_number(done)} of {_number(total)} titles are searchable."
     if not waiting:
         return ratio[0].upper() + ratio[1:]
+    if indexer.get("until"):
+        return f"Reading starts again at {indexer['until']}. {ratio}"
     return f"{'Paused' if indexer['paused'] else 'Still reading subtitles'}. {ratio}"
 
 
@@ -683,7 +698,7 @@ async def coverage_page(request: Request, library: Whole | None = None, state: s
 # POST answers with a redirect. Every other stored setting keeps its value and leaves this page; the API still takes
 # all of them.
 
-NIGHT = "23:00-07:00"                  # "At night": reading is paused from 23:00 to 07:00 (the crawler's quiet hours)
+NIGHT = "07:00-23:00"                  # "At night": the crawler's quiet hours are the day, so reading runs from 23:00 to 07:00
 STORAGE_MB = (5000, 10000, 20000)      # 5, 10 and 20 GB for the saved store
 SECTIONS = ("plex", "libraries", "reading", "storage", "look")
 SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading times saved.", "storage": "Storage saved.",

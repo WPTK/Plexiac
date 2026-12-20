@@ -14,7 +14,7 @@ import pytest
 from plexiac import settings
 from plexiac.db import transaction
 from test_crawler_support import add_item as add_job_item
-from test_web_server import ACCOUNT, SECRETS, SERVER, TYPED, FakePlexServer, build, cfg, unreachable  # noqa: F401
+from test_web_server import ACCOUNT, SECRETS, SERVER, TYPED, FakePlexServer, FakePlexTv, build, cfg, unreachable  # noqa: F401
 
 PLEX_FILES = "/plex/films"
 
@@ -264,7 +264,7 @@ def add_library(con, title="Harbor Films", kind="movie") -> int:
     ("slowed", "1 stream is playing, so file reading is slowed.", "Slowed down: someone is watching"),
     ("slowed", "Could not see Plex playback, so reading is slowed.", "cannot see Plex playback"),
     ("paused", "Plex is transcoding a video, so indexing is paused.", "Paused for a transcode"),
-    ("paused", "Quiet hours (22:00-06:30) are on, so only small downloads run.", "Quiet hours until 06:30"),
+    ("paused", "Quiet hours (07:00-23:00) are on, so only small downloads run.", "Reading starts again at 23:00"),
     ("paused", "3 streams are playing, so indexing is paused.", "Paused: someone is watching"),
     ("paused", "The crawler is turned off in the settings.", "Switched off"),
     ("paused", "Paused from the status page.", "Paused by you"),
@@ -275,10 +275,31 @@ async def test_status_details_describe_each_indexer_state(site, state, reason, t
     page = await site.get("/status")
     details = await site.get("/status/details")
     for r in (page, details):
-        assert r.status_code == 200 and title in r.text and reason in r.text
+        assert r.status_code == 200 and title in r.text
+        assert (reason in r.text) is (title not in ("Reading starts again at 23:00", "Paused by you"))
     page_ok(page.text)
     assert "<h1" not in details.text and "<main" not in details.text      # a fragment
     assert "<details" in page.text and "<details open" not in page.text   # closed, and it holds the numbers
+
+
+async def test_status_by_day_while_at_night_holds_reading_says_when_it_starts_again(site):
+    con = site.app.state.con
+    lib = add_library(con)
+    add_job_item(con, lib, "Waiting", lane=None, state="pending")
+    site.crawler.status_value = {**site.crawler.status_value, "state": "paused",
+                                 "reason": "Quiet hours (07:00-23:00) are on, so only small downloads run."}
+    for path in ("/status", "/status/live", "/status/details"):
+        text = (await site.get(path)).text
+        assert "Reading starts again at 23:00." in text or path == "/status/details"
+        assert "Quiet hours" not in text and "small downloads" not in text
+    assert "Reading starts again at 23:00" in (await site.get("/status/details")).text
+    assert "Still reading subtitles" not in (await site.get("/status/live")).text
+
+
+async def test_paused_by_you_does_not_repeat_the_reason(site):
+    site.crawler.status_value = {**site.crawler.status_value, "state": "paused", "reason": "Paused from the status page."}
+    text = (await site.get("/status/details")).text
+    assert "Paused by you" in text and "status page" not in text
 
 
 async def test_status_opens_with_one_sentence_a_bar_and_the_reasons_as_links(site):
@@ -507,7 +528,7 @@ async def test_every_control_on_settings_and_status_has_a_name(site):
 
 
 @pytest.mark.parametrize(("path", "data", "stored"), [
-    ("/settings/libraries", {"lib_1": "1"}, None), ("/settings/reading", {"when": "night"}, ("quiet_hours", ["23:00-07:00"])),
+    ("/settings/libraries", {"lib_1": "1"}, None), ("/settings/reading", {"when": "night"}, ("quiet_hours", ["07:00-23:00"])),
     ("/settings/storage", {"size": "10000"}, ("saved_cap_mb", 10000)), ("/settings/look", {"theme": "mint"}, ("default_theme", "mint")),
     ("/status/pause", {}, None),
 ])
@@ -529,6 +550,72 @@ async def test_a_post_from_another_site_is_refused_and_a_same_site_one_is_kept(s
         assert con.execute("SELECT enabled FROM library WHERE id = 1").fetchone()[0] == 1
     else:
         assert site.crawler.calls == ["pause"]
+
+
+async def _sign_in(c):
+    await c.post("/setup/connect/pin")
+    for _ in range(2):
+        await c.post("/setup/connect/check", data={"pin": "5", "code": "ABCD"})
+
+
+async def test_the_other_status_posts_refuse_another_site_and_work_from_this_one(site):
+    evil = {"origin": "http://evil.example"}
+    same = {"hx-request": "true"}
+    # resume
+    assert (await site.post("/status/resume", headers=evil)).status_code == 403 and site.crawler.calls == []
+    assert (await site.post("/status/resume", headers=same)).status_code == 200 and site.crawler.calls == ["resume"]
+    # sync
+    assert (await site.post("/status/sync", headers=evil)).status_code == 403 and not site.app.state.sync["running"]
+    assert (await site.post("/status/sync", headers=same)).status_code == 200
+    # empty the cache
+    assert (await site.post("/status/cache/clear", headers=evil)).status_code == 403
+    assert (await site.post("/status/cache/clear", headers=same)).status_code == 200
+
+
+async def test_disconnect_and_choosing_a_server_refuse_another_site_and_work_from_this_one(site):
+    from plexiac.plex import connection
+    con = site.app.state.con
+    evil = {"origin": "http://evil.example"}
+    connection.save(con, "http://192.0.2.10:32400", SERVER, {"name": "My Server"})
+    assert (await site.post("/settings/plex/disconnect", headers=evil)).status_code == 403
+    assert connection.resolve(site.cfg, con) is not None
+    assert (await site.post("/settings/plex/disconnect")).status_code == 303
+    assert connection.resolve(site.cfg, con) is None
+    await _sign_in(site)
+    await site.get("/setup/server")                                     # lists the servers the choice is checked against
+    uri = {"uri": "http://192.0.2.10:32400"}
+    assert (await site.post("/setup/server", data=uri, headers=evil)).status_code == 403
+    assert connection.resolve(site.cfg, con) is None and con.execute("SELECT COUNT(*) FROM library").fetchone()[0] == 0
+    r = await site.post("/setup/server", data=uri)
+    assert r.status_code == 303 and r.headers["location"] == "/setup/libraries"
+    assert con.execute("SELECT COUNT(*) FROM library").fetchone()[0] == 2
+
+
+def _one_server(request: httpx.Request) -> httpx.Response:
+    if request.url.path == "/api/v2/resources":
+        return httpx.Response(200, json=[{"name": "My Server", "provides": "server", "owned": True, "clientIdentifier": "m1",
+                                          "accessToken": SERVER, "connections": [{"uri": "http://192.0.2.10:32400", "local": True}]}])
+    return FakePlexTv()(request)
+
+
+async def test_a_single_server_with_one_address_skips_the_server_step(site):
+    await _sign_in(site)
+    site.app.state.plextv_transport = httpx.MockTransport(_one_server)
+    back = await site.get("/setup/server?pick=1")                       # the arrow on the next step comes back here
+    assert back.status_code == 200 and "My Server" in back.text
+    r = await site.get("/setup/server")
+    assert r.status_code == 303 and r.headers["location"] == "/setup/libraries"
+    assert (await site.get("/api/setup")).json() == {"step": "libraries"}
+
+
+async def test_several_servers_keep_the_server_step_and_an_unreachable_one_shows_its_error(site):
+    await _sign_in(site)
+    r = await site.get("/setup/server")
+    assert r.status_code == 200 and "Shared Box" in r.text
+    site.app.state.plextv_transport = httpx.MockTransport(_one_server)
+    site.app.state.plex_transport = httpx.MockTransport(unreachable)
+    r = await site.get("/setup/server")
+    assert r.status_code == 200 and "Could not reach a Plex server" in r.text
 
 
 async def test_the_find_a_title_answer_is_read_only(site):
@@ -574,17 +661,25 @@ async def test_reading_subtitles_is_any_time_or_at_night(site):
     con = site.app.state.con
     r = await site.post("/settings/reading", data={"when": "night"})
     assert r.status_code == 303 and r.headers["location"] == "/settings?saved=reading#sec-reading"
-    assert settings.get(con, "quiet_hours") == ["23:00-07:00"]
+    assert settings.get(con, "quiet_hours") == ["07:00-23:00"]
     page = await site.get(r.headers["location"].split("#")[0])
     assert re.search(r'id="when-night"[^>]*aria-pressed="true"', page.text) and "Reading times saved." in page.text
     from datetime import datetime
 
-    from plexiac.crawler.throttle import in_quiet_hours
-    ranges = tuple(settings.get(con, "quiet_hours"))
-    assert in_quiet_hours(datetime(2026, 1, 1, 23, 30), ranges) and in_quiet_hours(datetime(2026, 1, 1, 6, 59), ranges)
-    assert not in_quiet_hours(datetime(2026, 1, 1, 12, 0), ranges) and not in_quiet_hours(datetime(2026, 1, 1, 7, 0), ranges)
+    from plexiac.crawler.throttle import ThrottleSettings, decide
+    held = ThrottleSettings(quiet_hours=tuple(settings.get(con, "quiet_hours")))
+    assert decide([], datetime(2026, 1, 1, 2, 0), held).action == "run"      # at night reading goes on
+    noon = decide([], datetime(2026, 1, 1, 12, 0), held)
+    assert noon.action == "pause" and noon.api                                # by day only small downloads run
     await site.post("/settings/reading", data={"when": "any"})
     assert settings.get(con, "quiet_hours") == []
+
+
+async def test_the_old_night_value_is_not_shown_as_at_night(site):
+    await site.put("/api/settings", json={"quiet_hours": ["23:00-07:00"]})
+    html = (await site.get("/settings")).text
+    assert re.search(r'id="when-night"[^>]*aria-pressed="false"', html)
+    assert re.search(r'id="when-other"[^>]*aria-pressed="true"[^>]*>23:00 to 07:00<', html)
 
 
 async def test_other_quiet_hours_show_as_their_own_choice_and_stay_until_another_is_chosen(site):

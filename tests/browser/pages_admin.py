@@ -23,5 +23,6 @@ CASES = [
     PageCase("coverage-empty", "/status/coverage?state=failed", ready="h1"),
     PageCase("coverage-list", "/status/coverage?state=pending", ready="h1"),
     PageCase("setup-connect", "/setup/connect", ready="h1"),
+    PageCase("setup-connect-pin", "/setup/connect?pin=5&code=ABCD", ready="h1"),
     PageCase("setup-connect-manual", "/setup/connect", ready="h1", act=_open_manual),
 ]

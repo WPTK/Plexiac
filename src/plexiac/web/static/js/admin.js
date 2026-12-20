@@ -49,8 +49,7 @@ document.body.addEventListener("htmx:afterSwap", (event) => {
   const target = (old?.id && document.getElementById(old.id)) || old;
   const note = noteIn(target);
   if (note) announce(note.getAttribute("data-announce"));
-  const problem = target?.querySelector?.(".problem[role=alert]");
-  if (problem) announce(problem.textContent.trim());
+  // a ".problem" has role=alert and is spoken when it appears: announcing it here would say it twice
 });
 
 // A refresh answered by the server is read once. Coming back to the tab refreshes straight away.
