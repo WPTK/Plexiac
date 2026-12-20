@@ -1,10 +1,11 @@
 # Plexiac project state
 
-Last updated: 2026-12-20. **Gate 1 is approved, the architecture is approved, and Phase 2 is built**: M1 (index
-and search) and M2 (media pipeline) are merged; M3 (web interface), memory-weighted FFmpeg admission and the 2 GB
-container gate are on one pull request with CI green; M4 (compose file, release workflow, install guide) follows it.
-The owner approved deployment in advance on the condition of green CI and no open review blocker. Host-specific
-facts and raw benchmark data stay in the untracked `.local/` folder.
+Last updated: 2026-12-20. **All four milestones are merged, two versions are released, and the first deployment
+is running.** M1 (index and search), M2 (media pipeline), M3 (web interface, memory-weighted FFmpeg admission, the
+2 GB container gate) and M4 (compose file, release workflow, install guide) are on `main`. Releases:
+`2026.12.20.4e27f5319647` and `2026.12.20.a782dc938b44`. The QA hardening plan is the work in progress (milestone
+"QA Hardening", issues #69 to #78). Host-specific facts and raw benchmark data stay in the untracked `.local/`
+folder.
 
 ## Decisions
 
@@ -185,9 +186,49 @@ First gate results on the CI runner: container peak 0.70 GiB (budget 1.6), FFmpe
 first 4K thumbnail 0.34 s, stop in 0.9 s with exit code 0. Time budgets were tightened after calibration to about
 twice the slowest measured value.
 
-Still to build from the hardening plan: threat model and invariants with executable checks, WebKit and axe in CI,
-property tests and a nightly fuzz and soak run, database upgrade and crash tests, type checking and dependency and
-image scanning, a local real-media gate, and a machine-verified release gate report.
+## First deployment (2026-12-20)
+
+Installed from the published image with the compose file's limits as shipped. About 39,000 items synced in 17
+minutes; about 8,000 items whose subtitles Plex holds were read at 250 to 390 items a minute; the lane that reads
+subtitles inside video files runs at a few items a minute, as expected for whole-file reads. Memory stayed between
+360 and 625 MiB, with no restart. Searches take 30 to 250 ms; real thumbnails 0.4 to 1.6 s cold. Details: issue #28.
+
+What generated test media and the demo library did not show, and the deployment did:
+
+| Fault | Fixed in |
+|---|---|
+| The crawler read libraries that were switched off | #68 |
+| The search page said "Still indexing" after a finished crawl | #68 |
+| Keep saved the form's current settings, not the clip on screen (found by the browser pass on the release commit) | #62 |
+| The first search after each index change reloads the facet table on the request path: 2 s at 35,000 items | #79 |
+| The crawler starts on every library before the person has chosen | #67, open |
+
+The lane that reads subtitles inside video files is bounded by how fast whole files can be read, not by the number
+of workers: raising the workers from 2 to 6 changed nothing. Options are in issue #80.
+
+## Interface simplification (next, milestone M5)
+
+The owner's verdict on the first interface: too complicated, too much text, too many buttons and menus, and the
+frame stepping should be one slider. Issue #81 holds the measured comparison with the reference site and the plan:
+results as a wall of frames, one editor in place of three makers, one scrubber over a short strip of frames, options
+chosen by the app and tucked behind one word, and a copy pass with countable rules. Nothing is built until the owner
+has picked from rendered mock-ups. Hardening waves 2 and 3 wait behind it. The accessibility and reflow checks
+written in wave 1 land with the new pages: on the first interface they fail on screens the redesign removes.
+
+## QA hardening plan
+
+| Piece | Issue | State |
+|---|---|---|
+| 2 GB container gate and memory-weighted FFmpeg admission | #53 | done |
+| Security contract: threat model and invariants with an executable check | #69 | done |
+| Browser suite in WebKit, axe, reflow | #70 | written; lands with the new interface, whose pages it checks |
+| Real-media gate: a scorecard from a running instance | #71 | done |
+| Property tests | #72 | not started |
+| Nightly fuzz and soak run | #73 | not started |
+| Database upgrade, crash and full-disk tests | #74 | not started |
+| Static analysis and scanning | #75 | not started |
+| Release gate report | #76 | not started |
+| Browser pass as data, review protocol written down | #77 | not started |
 
 ## Phase 2 plan (done)
 
@@ -195,7 +236,7 @@ image scanning, a local real-media gate, and a machine-verified release gate rep
 2. M1 Core Index & Search. 3. M2 Media Pipeline & Meme/GIF Engine. 4. M3 Web UI & Mobile Polish.
    - M4 (deployment and first release), 2026-12-20: `compose.yaml`, `.env.example`, `release.yml`, the install guide
      and maintenance sheet are written and the image and compose file were run on a Linux Docker host (healthy in
-     about 7 s, graceful stop, read-only root file system, media read-only). Not yet released; the first
-     deployment is a separate issue.
+     about 7 s, graceful stop, read-only root file system, media read-only). Released and deployed on
+     2026-12-20.
 5. **Gate 2**: benchmark results, desktop and mobile screenshots, FFmpeg timings, passing CI, deployment
    manifest. Nothing is installed or started on any host before this gate.

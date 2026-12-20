@@ -36,6 +36,9 @@ jobs:
             python3 scripts/check_attribution.py --range HEAD
           fi
 
+      - name: Every threat and invariant points at code and at a test that exist
+        run: python3 scripts/check_invariants.py
+
       - name: No secrets in history
         uses: gitleaks/gitleaks-action@v3.0.0
         env:
@@ -61,6 +64,8 @@ jobs:
       - name: Install FFmpeg and git
         run: apt-get update && apt-get install -y --no-install-recommends ffmpeg git
       - uses: actions/checkout@v7.0.1
+      - name: Let git read the checkout inside the container (the attribution test runs git)
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
       - run: ffmpeg -hide_banner -version | head -n 1
       - run: pip install -e ".[dev]"
       - run: ruff check .
