@@ -61,6 +61,10 @@ def parse_policy(header: str) -> dict[str, list[str]]:
     return policy
 
 
+# Ordinary links a person clicks and the page never fetches. The request check below stays strict for them too.
+CLICKED_LINKS = {"a[href]=https://plex.tv/link"}
+
+
 def policy_problems(header: str) -> list[str]:
     """Anything in the policy that lets content come from beyond the app, or leaves a fetch directive unrestricted."""
     policy = parse_policy(header)
@@ -102,7 +106,7 @@ def test_nothing_comes_from_another_origin(browser, pages_app_url, case, size, m
         assert not policy_problems(header), f"{case.name}: the policy allows more than the app itself: {policy_problems(header)}\n{header}"
 
         assert urls, f"{case.name}: found no URL-carrying attributes at all, so the scan saw nothing"
-        elsewhere = sorted({f"{where}={value}" for where, value in urls if not own_origin(value, pages_app_url)})
+        elsewhere = sorted({f"{where}={value}" for where, value in urls if not own_origin(value, pages_app_url)} - CLICKED_LINKS)
         assert not elsewhere, f"{case.name}: the page names another origin: {elsewhere}"
 
         assert seen, "the page made no requests at all, so the listener saw nothing"
