@@ -76,7 +76,7 @@ def test_prefix_mode_never_doubts_the_unfinished_last_word(con, engine, corpus):
 def test_the_suggestion_is_in_the_api_payload(con, engine, corpus):
     import dataclasses
     payload = dataclasses.asdict(Searcher(con, engine).search("definately not", {}))
-    assert payload["suggestion"]["text"] == "definitely not" and payload["total_is_lower_bound"] is False
+    assert payload["suggestion"]["text"] == "definitely not"
 
 
 def test_an_exact_search_offers_no_suggestion(con, engine, corpus):

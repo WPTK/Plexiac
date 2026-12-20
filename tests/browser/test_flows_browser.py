@@ -106,9 +106,10 @@ def test_typing_quickly_leaves_only_the_last_search(page_wide, app_url):
 def test_facet_sheet_stays_open_and_done_returns_focus(page_phone, app_url):
     page = page_phone
     page.goto(app_url + "/search?q=kidding")
-    wait_results(page)
-    before = page.locator("#results li.hit").count()
+    page.locator("#results li.hit").first.wait_for(state="visible")
     chip = page.locator("#filters-chip")
+    expect(chip).to_be_visible()     # search.js has run: it shows the chip on a phone, and its handlers are in place
+    before = page.locator("#results li.hit").count()
     chip.click()
     sheet = page.locator("#filter-sheet")
     sheet.wait_for(state="visible")

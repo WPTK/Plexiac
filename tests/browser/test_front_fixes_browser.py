@@ -111,17 +111,17 @@ def test_back_after_a_filter_change_restores_the_filters(page_wide, app_url):
     expect(page.locator("#facet-rail input[type=checkbox]:checked")).to_have_count(1)
 
 
-def test_typing_does_not_fill_the_history(page_wide, app_url):
+def test_typing_adds_one_entry_not_one_per_letter(page_wide, app_url):
     page = page_wide
     page.goto(app_url + "/search")
     start = page.evaluate("history.length")
     type_query(page, "kidding")
-    assert page.evaluate("history.length") == start, "a typed word must rewrite the entry, not add one"
+    assert page.evaluate("history.length") == start + 1, "a typed word is one entry, however many letters"
     assert parse_qs(urlsplit(page.url).query)["q"] == ["kidding"]
     page.evaluate("document.querySelector('#facet-rail details[data-facet=\"show\"]').open = true")
     page.locator("#facet-rail label.facet-option[data-label='second shift']").click()
     expect(page.locator("#results li.hit")).to_have_count(1)
-    assert page.evaluate("history.length") == start + 1, "a filter change adds one entry"
+    assert page.evaluate("history.length") == start + 2, "a filter change adds one entry"
 
 
 def test_more_results_keep_the_page_in_the_address_and_move_focus_to_the_first_new_result(page_wide, app_url, monkeypatch):
@@ -384,6 +384,15 @@ def test_the_preview_stays_in_view_and_nothing_focused_hides_under_it(browser, a
         page.evaluate("(sel) => document.querySelector(sel).focus()", field)
         stuck = stage.bounding_box()
         assert stuck["height"] == pytest.approx(top["height"], abs=1), "the picture must not change size"
+        if size[1] <= 500:
+            # a window this short has no room for a sticky picture: it scrolls with the page, stays small, and the
+            # focused field is fully in view
+            assert stage.evaluate("el => getComputedStyle(el).position") != "sticky"
+            assert top["height"] <= size[1] / 3 + 1, top
+            field_box = page.evaluate("(() => { const r = document.activeElement.getBoundingClientRect(); return {y: r.y, h: r.height}; })()")
+            nav = page.locator("nav.nav").bounding_box()
+            assert field_box["y"] >= 0 and field_box["y"] + field_box["h"] <= nav["y"] + 1, field_box
+            return
         assert 0 <= stuck["y"] <= 80 and stuck["y"] + stuck["height"] <= size[1] * 0.6, stuck
         assert stuck["height"] <= size[1] * 0.4 + 1, "the preview must leave room for the controls"
         focused = page.evaluate("(() => { const r = document.activeElement.getBoundingClientRect(); return {y: r.y, h: r.height}; })()")

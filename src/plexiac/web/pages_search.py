@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from typing import Any
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -136,8 +136,6 @@ def _count_line(res: dict, filters: dict[str, list[str]]) -> str:
     where = [p for p in (_plural(eps, "episode") if eps else "", _plural(films, "film") if films else "") if p]
     place = " and ".join(where) or _plural(res["total_items"], "episode or film", "episodes and films")
     occ = res.get("total_occurrences")
-    if res.get("total_is_lower_bound"):
-        place = f"at least {place}"
     if occ is None:
         return f"{place} with these words close together"
     if res.get("_browse"):
@@ -289,6 +287,35 @@ def _vary(response: Response) -> Response:
     return response
 
 
+def _same_search(a: str, b: str) -> bool:
+    """Two addresses show the same search: same path and query, with "/" and "/search" being one page."""
+    def key(address: str) -> tuple[str, str]:
+        parts = urlsplit(address)
+        path = parts.path.rstrip("/") or "/"
+        return ("/search" if path == "/" else path, parts.query)
+    return key(a) == key(b)
+
+
+def _history_header(request: Request, address: str, more: bool) -> str:
+    """Which htmx history header carries `address`. Every search the person settled on is one entry, so Back never
+    lands on a copy of the entry it left. The browser sends whether its current entry is settled (`Plexiac-Entry`,
+    anything but "open" counts as settled) and whether this request is Enter (`Plexiac-Submit`):
+      - "More results" adds nothing: it rewrites the entry it is on;
+      - typing adds one entry when the current one is settled and edits that entry afterwards;
+      - Enter settles the entry it is on, or adds one when it is settled and shows another search;
+      - a filter or chip change adds one entry."""
+    push, replace = "HX-Push-Url", "HX-Replace-Url"
+    if more:
+        return replace
+    settled = request.headers.get("plexiac-entry") != "open"
+    if request.query_params.get("prefix") in ("1", "true"):
+        return push if settled else replace
+    if request.headers.get("plexiac-submit"):
+        current = request.headers.get("hx-current-url", "")
+        return push if settled and not _same_search(current, address) else replace
+    return push
+
+
 @router.get("/", response_class=HTMLResponse)
 @router.get("/search", response_class=HTMLResponse)
 async def search_page(request: Request) -> Response:
@@ -312,11 +339,8 @@ async def search_page(request: Request) -> Response:
     ctx = {"view": view, "step": step, "nav": "search", "title": "Search"}
     if fragment:
         response = render(request, "_results.html", oob=True, append=more, **ctx)
-        # Typing (prefix=1) and "More results" rewrite the current history entry; a submit, a filter change and a removed
-        # filter chip push a new one. Back and Forward then step over real searches, not over every typed prefix.
-        typing = request.query_params.get("prefix") in ("1", "true")
         address = _link(request, q, filters, exact=1 if exact else None, page=page if page > 1 else None)
-        response.headers["HX-Replace-Url" if typing or page > 1 else "HX-Push-Url"] = address
+        response.headers[_history_header(request, address, page > 1)] = address
         return _vary(response)
     return _vary(render(request, "search.html", **ctx))
 

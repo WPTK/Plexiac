@@ -87,7 +87,6 @@ work adds its own CSS and JS files and does not edit the shell; a needed shell c
   state when nothing was found: `Did you mean <a>definitely not</a>? (60 episodes and films)`. The link is a plain
   search link that keeps the active filters and the text is escaped. The line is read out through the live region
   together with the count. The search itself is never rewritten, and `exact=1` offers no suggestion.
-- **Lower bound:** when `total_is_lower_bound` is true the count line starts "at least".
 - **Facets:** live multi-select with counts. Wide: a rail. Phone: a "Filters" button with the active count opens a
   bottom sheet built on `<dialog>` (`showModal()`, closes on Escape, backdrop tap and a Done button, focus
   returns to the button). Selected values also show as removable chips above the results. Counts update after
@@ -100,8 +99,12 @@ work adds its own CSS and JS files and does not edit the shell; a needed shell c
 - **History:** htmx's history snapshot cache is off (`historyCacheSize: 0`, `refreshOnHistoryMiss: true`), so Back and
   Forward load the address from the server, which renders the page with the query, results and filters filled in.
   Nothing holds on to page elements: modules look elements up when they need them and listen on `document`.
-  While typing (`prefix=1`) and on "More results" the server answers `HX-Replace-Url`; a submit, a filter change and a
-  removed filter chip answer `HX-Push-Url`. One word typed is therefore one history entry at most.
+  Every search the person settled on is one entry, so Back never lands on a copy of the entry it left. The page sends
+  whether its current entry is settled (`Plexiac-Entry: settled|open`; a load, Enter, a filter or chip change, a link,
+  Back and Forward settle one, typing leaves it open) and whether the request is Enter (`Plexiac-Submit`); the server
+  answers with htmx's own header. The first typed change after a settled entry answers `HX-Push-Url` and further typing
+  `HX-Replace-Url`; Enter answers `HX-Replace-Url`, except on a settled entry that shows another search, where it
+  pushes; a filter change and a removed filter chip push; "More results" replaces.
 - Before the first sync finishes: an honest empty state with indexing progress and a link to Status.
 
 ### Scene (`GET /scene/{item}?t=<ms>`)

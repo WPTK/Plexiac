@@ -143,25 +143,91 @@ def at_query(page, text: str) -> None:
     wait_list(page)
 
 
-def test_one_enter_is_one_history_entry_and_back_is_one_step(page_wide, app_url):
+def query(page) -> str | None:
+    """The q in the address, read from location itself (page.url can lag behind pushState)."""
+    return page.evaluate("new URL(location.href).searchParams.get('q')")
+
+
+def at_address(page, text: str | None) -> None:
+    """Wait until the address holds `text` as its query (None: no query), then until that page's results are drawn."""
+    page.wait_for_function("(t) => new URL(location.href).searchParams.get('q') === t", arg=text)
+    if text:
+        wait_list(page)
+        assert page.locator("#q").input_value() == text
+
+
+def test_a_settled_search_is_one_entry_and_back_steps_over_searches(page_wide, app_url):
     page = page_wide
-    page.goto(app_url + "/search")
+    page.goto(app_url + "/")
     start = hist(page)
     page.locator("#q").click()
     page.keyboard.type("harbor", delay=20)
     at_query(page, "harbor")
-    assert hist(page) == start, "typing must not add history entries"
+    assert hist(page) == start + 1, "the first typed change after a load is one new entry"
     press_enter(page)
-    assert hist(page) == start + 1
+    assert hist(page) == start + 1, "Enter settles the entry it is on"
     page.locator("#q").fill("")
-    page.keyboard.type("kidding", delay=20)
-    at_query(page, "kidding")
-    assert hist(page) == start + 1
+    page.keyboard.type("glove", delay=20)
+    at_query(page, "glove")
+    assert hist(page) == start + 2
     press_enter(page)
     assert hist(page) == start + 2
-    page.go_back()                                    # one press, one step, still on the search page
+    page.go_back()
+    at_address(page, "harbor")
+    page.go_back()
+    page.wait_for_function("() => !new URL(location.href).searchParams.get('q')")
+    assert page.locator("#q").input_value() == ""
+    page.go_forward()
+    at_address(page, "harbor")
+    assert hist(page) == start + 2
+
+
+def test_enter_before_the_results_arrive_is_one_entry_and_back_shows_the_page_before(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/")
+    start = hist(page)
+    page.locator("#q").click()
+    page.keyboard.type("harbor", delay=0)
+    press_enter(page)
+    assert hist(page) == start + 1
+    assert query(page) == "harbor"
+    page.go_back()
+    page.wait_for_function("() => !new URL(location.href).searchParams.get('q')")
+    assert page.locator("#q").input_value() == ""
+
+
+def test_enter_on_a_settled_identical_search_adds_nothing(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=harbor")
     wait_list(page)
-    assert hist(page) == start + 2 and urlsplit(page.url).path == "/search"
+    start = hist(page)
+    page.locator("#q").click()
+    press_enter(page)
+    assert hist(page) == start
+    assert query(page) == "harbor"
+
+
+def test_a_filter_then_one_more_letter_gives_two_steps_back(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=kidding")
+    wait_list(page)
+    page.evaluate("document.querySelector('#facet-rail details[data-facet=\"show\"]').open = true")
+    unfiltered = page.locator("#results li.hit").count()
+    page.locator("#facet-rail label.facet-option[data-label='second shift']").click()
+    page.wait_for_function("() => location.search.includes('f.show=')")
+    expect(page.locator("#results li.hit")).to_have_count(1)
+    start = hist(page)
+    page.locator("#q").click()
+    page.keyboard.press("End")
+    page.keyboard.type("s", delay=0)
+    at_query(page, "kiddings")
+    assert hist(page) == start + 1, "a change after a filter is a new entry"
+    page.go_back()
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidding' && location.search.includes('f.show=')")
+    expect(page.locator("#results li.hit")).to_have_count(1)
+    page.go_back()
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidding' && !location.search.includes('f.show=')")
+    expect(page.locator("#results li.hit")).to_have_count(unfiltered)
 
 
 def test_back_after_a_quick_submit_returns_to_the_page_before_it(page_wide, app_url):
