@@ -274,6 +274,69 @@ def test_a_word_in_the_vocabulary_is_not_rewritten_by_the_typing_retry(con, engi
     assert all(c["from"] != "anybody" for c in live.corrected)
 
 
+def test_the_typing_correction_places_the_hit_on_the_whole_corrected_word(con, engine, lib):
+    film(con, engine, lib, "B Film", "stop kidding around")
+    a = film(con, engine, lib, "A Film", "kiddingly said", "are you kidding")
+    film(con, engine, lib, "C Film", "kiddingly so")
+    store.refresh_vocab(con, engine)
+    live = Searcher(con, engine).search("kiding", {}, prefix=True)
+    sent = Searcher(con, engine).search("kiding", {})
+    assert (live.mode, live.used_text) == ("corrected", "kidding")
+    hit = next(h for h in live.hits if h.item_id == a)
+    assert (hit.occurrences, hit.best.text, hit.best.marks, hit.more) == (1, "are you kidding", ((8, 15),), [])
+    placed = {h.item_id: (h.best.text, h.best.marks, len(h.more)) for h in live.hits}
+    assert placed == {h.item_id: (h.best.text, h.best.marks, len(h.more)) for h in sent.hits}
+
+
+class RecordingEngine:
+    """The public TextIndex interface over the real engine, recording every call by name and arguments."""
+
+    def __init__(self, inner: SqliteTextIndex):
+        self.inner, self.calls = inner, []
+
+    def _call(self, name, *args):
+        self.calls.append((name, *args))
+        return getattr(self.inner, name)(*args)
+
+    def replace(self, item_id, text):
+        return self._call("replace", item_id, text)
+
+    def delete(self, item_id):
+        return self._call("delete", item_id)
+
+    def match_phrase(self, words, prefix=False):
+        return self._call("match_phrase", list(words), prefix)
+
+    def match_near(self, words, distance):
+        return self._call("match_near", list(words), distance)
+
+    def has_term(self, term):
+        return self._call("has_term", term)
+
+    def has_prefix(self, stem):
+        return self._call("has_prefix", stem)
+
+    def term_docs(self, term):
+        return self._call("term_docs", term)
+
+    def terms(self, min_docs=1):
+        return self._call("terms", min_docs)
+
+    def doc_count(self):
+        return self._call("doc_count")
+
+
+def test_deciding_whether_the_typed_stem_is_a_typo_runs_no_document_match(con, engine, lib):
+    _typing_library(con, engine, lib)
+    for typed, stem in (("zzqx a", "a"), ("zzqx kid", "kid"), ("are you kidx", "kidx")):
+        recording = RecordingEngine(engine)
+        Searcher(con, recording).search(typed, {}, prefix=True)
+        phrase_calls = [c[1:] for c in recording.calls if c[0] == "match_phrase"]
+        assert ([stem], True) not in phrase_calls, (typed, phrase_calls)
+    assert Searcher(con, engine).search("are you kidx", {}, prefix=True).mode == "none"
+    assert Searcher(con, engine).search("are you kiding", {}, prefix=True).mode == "corrected"
+
+
 def test_the_extra_attempt_costs_nothing_when_something_matches(con, engine, lib):
     _typing_library(con, engine, lib)
     counting = CountingEngine(engine)

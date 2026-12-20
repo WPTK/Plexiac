@@ -1,7 +1,10 @@
 """From items to exact cues: find a query inside an item's normalised transcript and map it back to cues."""
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
+from collections.abc import Iterator
 
 import numpy as np
 
@@ -78,42 +81,45 @@ def locate(con: sqlite3.Connection, item_id: int, words: list[str], *, prefix: b
     return len(spans), t.occurrences(spans[:limit], words, prefix=prefix)
 
 
-def _near_windows(norm: str, words: list[str], distance: int) -> list[tuple[int, int]]:
-    """The (first character, last character) of each near window in a normalised transcript."""
+def _near_windows(norm: str, words: list[str], distance: int) -> Iterator[tuple[int, int]]:
+    """The (first character, last character) of each near window in a normalised transcript, in order. Only the query
+    words and GAP tokens are visited (one regex scan), and windows are produced as they are found, so a caller that
+    needs just one stops reading there."""
     wanted = set(words)       # shortcut: a repeated query word is needed only once, when to match FTS5's NEAR
-    tokens = norm.split(" ")[1:-1]
-    char = 1
-    scenes: list[list[tuple[int, str, int]]] = [[]]   # per scene: (token index, word, first character) of each hit
-    for i, token in enumerate(tokens):
-        if token == textnorm.GAP:
-            scenes.append([])      # a window never spans a scene gap
-        elif token in wanted:
-            scenes[-1].append((i, token, char))
-        char += len(token) + 1
+    pattern = re.compile(" (" + "|".join(map(re.escape, sorted(wanted))) + "|" + re.escape(textnorm.GAP) + ")(?= )")
     max_tokens = len(wanted) + distance     # FTS5: at most `distance` other tokens between the words
-    windows: list[tuple[int, int]] = []
-    for hits in scenes:
-        left = 0
-        have: dict[str, int] = {}
-        for right, (pos, word, _) in enumerate(hits):
-            have[word] = have.get(word, 0) + 1
-            while len(have) == len(wanted):
-                while have[hits[left][1]] > 1:       # drop a repeat at the left edge so the window is the tightest
-                    have[hits[left][1]] -= 1
-                    left += 1
-                if pos - hits[left][0] + 1 <= max_tokens:
-                    windows.append((hits[left][2], hits[right][2] + len(hits[right][1]) - 1))
-                    have, left = {}, right + 1       # the next window starts after this one
-                    break
-                del have[hits[left][1]]
+    hits: list[tuple[int, str, int]] = []   # in the current scene: (token index, word, first character) of each hit
+    have: dict[str, int] = {}
+    left = 0
+    token, counted = -1, 0                  # index of the token at `counted`, kept by counting the spaces before it
+    for m in pattern.finditer(norm):
+        token += norm.count(" ", counted, m.start() + 1)
+        counted = m.start() + 1
+        word = m.group(1)
+        if word == textnorm.GAP:
+            hits, have, left = [], {}, 0     # a window never spans a scene gap
+            continue
+        hits.append((token, word, counted))
+        have[word] = have.get(word, 0) + 1
+        while len(have) == len(wanted):
+            while have[hits[left][1]] > 1:       # drop a repeat at the left edge so the window is the tightest
+                have[hits[left][1]] -= 1
                 left += 1
-    return windows
+            if token - hits[left][0] + 1 <= max_tokens:
+                yield hits[left][2], counted + len(word) - 1
+                have, left = {}, len(hits)       # the next window starts after this one
+                break
+            del have[hits[left][1]]
+            left += 1
 
 
-def has_near_window(con: sqlite3.Connection, item_id: int, words: list[str], distance: int) -> bool:
-    """True when the item has at least one gap-free near window. Reads only the normalised transcript."""
-    row = con.execute("SELECT norm FROM transcript WHERE item_id = ?", (item_id,)).fetchone()
-    return bool(row) and bool(_near_windows(row[0], words, distance))
+def items_without_near_window(con: sqlite3.Connection, item_ids: list[int], words: list[str],
+                              distance: int) -> set[int]:
+    """Of `item_ids`, those whose stored transcript has no gap-free near window, read in one query. An item with no
+    transcript row is not returned."""
+    rows = con.execute("SELECT item_id, norm FROM transcript WHERE item_id IN (SELECT value FROM json_each(?))",
+                       (json.dumps(item_ids),))
+    return {r[0] for r in rows if next(_near_windows(r[1], words, distance), None) is None}
 
 
 def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distance: int,
@@ -122,7 +128,7 @@ def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distanc
     overlap and never span a scene gap; each is the shortest stretch from one wanted word to another that
     holds every word."""
     t = _Transcript(con, item_id)
-    windows = _near_windows(t.norm, words, distance)
+    windows = list(_near_windows(t.norm, words, distance))
     if not windows:
         return 0, []
     first = t.cue_index(np.array([w[0] for w in windows]))
