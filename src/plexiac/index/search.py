@@ -26,6 +26,7 @@ log = logging.getLogger(__name__)
 CACHE_SIZE = 64
 MAX_QUERY_CHARS = 200     # a longer query is cut; the result says so (`truncated`)
 MAX_QUERY_WORDS = 32
+TITLE_LIST_MAX = 1000     # titles the filter sheet can list; the finder narrows within them
 
 
 def cap_query(text: str) -> str:
@@ -214,6 +215,74 @@ class Searcher:
                 return _Match("near", words, ids, scores)
         return _NO_MATCH
 
+    def _match_rows(self, facets: ItemFacets, words: list[str], prefix: bool, exact: bool
+                    ) -> tuple[_Match, np.ndarray, np.ndarray, np.ndarray]:
+        """What the words matched, as arrays over the facet rows: (match, matched mask, relevance score for a near
+        match, engine phrase count for an exact or corrected one). With no words every row is matched."""
+        n = len(facets)
+        score = np.zeros(n)
+        occurrences = np.zeros(n, np.int64)
+        if not words:
+            return _NO_MATCH, np.ones(n, bool), score, occurrences
+        match = self._resolve(words, prefix, settings.get(self.con, "near_distance"), exact)
+        rows = facets.rows(match.ids)
+        known = rows >= 0
+        rows = rows[known]
+        matched = np.zeros(n, bool)
+        matched[rows] = True
+        if match.mode == "near":
+            score[rows] = match.values[known]
+        elif match.mode != "none":
+            occurrences[rows] = match.values[known]
+        return match, matched, score, occurrences
+
+    def _words(self, text: str) -> list[str]:
+        words = textnorm.words(cap_query(text))
+        return words[:MAX_QUERY_WORDS]
+
+    def title_counts(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False,
+                     exact: bool = False) -> dict:
+        """What the filter sheet lists: every title (a show, or a film with its year) that has a matching line, with
+        how many lines match (how many titles when the match is a near one, which has no line count). Other filters
+        apply, but the kind and the title filters do not, so the sheet can offer the other choices. Returns
+        {"unit": "lines" | "titles", "titles": [{"value", "kind", "lines"}, ...], "totals": {"all", "movie", "episode"}}."""
+        facets = self._refresh()
+        match, matched, _score, occurrences = self._match_rows(facets, self._words(text), prefix, exact)
+        others = facets.mask({k: v for k, v in filters.items() if k not in ("title", "kind")})
+        if others is not None:
+            matched = matched & others
+        counted = match.mode in ("exact", "corrected")
+        rows = facets.title_rows(matched, occurrences if counted else None)
+        entries = [{"value": v, "kind": k, "lines": n} for v, k, n in rows]
+        totals = {"all": sum(e["lines"] for e in entries)}
+        for kind in ("movie", "episode"):
+            totals[kind] = sum(e["lines"] for e in entries if e["kind"] == kind)
+        return {"unit": "lines" if counted else "titles",
+                "titles": entries[:TITLE_LIST_MAX], "totals": totals}
+
+    def lines(self, text: str, item_id: int, *, prefix: bool = False, exact: bool = False, limit: int = 36) -> dict:
+        """Every matching line of one item, the first `limit`: {"mode", "used_text", "total", "lines": [Occurrence]}.
+        The words are resolved exactly as for a search, so the lines are the ones the title's cell counted."""
+        self._refresh()
+        words = self._words(text)
+        out = {"mode": "none", "used_text": "", "total": 0, "lines": []}
+        if not words:
+            return out
+        near_distance = settings.get(self.con, "near_distance")
+        match = self._resolve(words, prefix, near_distance, exact)
+        if match.mode == "none":
+            return out
+        max_span = settings.get(self.con, "max_cue_span")
+        if match.mode == "near":
+            total, found = locator.locate_near(self.con, item_id, match.words, near_distance, limit=limit)
+        else:
+            total, found = locator.locate(self.con, item_id, match.words, prefix=match.prefix, max_span=max_span,
+                                          limit=limit)
+            if not found:
+                total, found = locator.locate(self.con, item_id, match.words, prefix=match.prefix, max_span=None,
+                                              limit=limit)
+        return {"mode": match.mode, "used_text": " ".join(match.words), "total": total, "lines": found}
+
     def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False, page: int = 1,
                page_size: int = 20, more_per_item: int = 10, exact: bool = False) -> SearchResult:
         t0 = time.perf_counter()
@@ -225,25 +294,10 @@ class Searcher:
         words = textnorm.words(cap_query(text))
         if len(words) > MAX_QUERY_WORDS:
             words, truncated = words[:MAX_QUERY_WORDS], True
-        n = len(facets)
+
 
         # match
-        score = np.zeros(n)                     # relevance per row; only meaningful where `matched`
-        occurrences = np.zeros(n, np.int64)     # engine's phrase count per row
-        if words:
-            match = self._resolve(words, prefix, near_distance, exact)
-            rows = facets.rows(match.ids)
-            known = rows >= 0
-            rows = rows[known]
-            matched = np.zeros(n, bool)
-            matched[rows] = True
-            if match.mode == "near":
-                score[rows] = match.values[known]
-            elif match.mode != "none":
-                occurrences[rows] = match.values[known]
-        else:
-            match = _NO_MATCH
-            matched = np.ones(n, bool)
+        match, matched, score, occurrences = self._match_rows(facets, words, prefix, exact)
         t_match = time.perf_counter()
 
         # rank

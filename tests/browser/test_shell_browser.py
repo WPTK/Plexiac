@@ -10,7 +10,7 @@ from .conftest import shot
 
 pytestmark = pytest.mark.browser
 
-ROUTES = ["/", "/search?q=are+you+kidding", "/scene/1?t=5000", "/make/meme", "/make/strip", "/make/clip", "/saved",
+ROUTES = ["/", "/search?q=are+you+kidding", "/make/meme", "/make/strip", "/make/clip", "/saved",
           "/status", "/settings", "/setup", "/setup/connect"]
 
 CSP_LISTENER = """

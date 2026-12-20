@@ -25,6 +25,13 @@ class _Facet:
         return np.array([index[v] for v in wanted if v in index], np.int64)
 
 
+def title_value(row: sqlite3.Row) -> str:
+    """What the title filter calls an item: the show for an episode, "Name (year)" for a film."""
+    if row["kind"] == "episode":
+        return row["show_title"] or row["title"]
+    return f"{row['title']} ({row['year']})" if row["year"] else row["title"]
+
+
 def _item_values(row: sqlite3.Row, facets: dict, lib_title: str) -> dict[str, list[str]]:
     year = row["year"]
     show, season = row["show_title"], row["season"]
@@ -40,6 +47,7 @@ def _item_values(row: sqlite3.Row, facets: dict, lib_title: str) -> dict[str, li
         "hdr": row["hdr"],
         "watched": "watched" if row["watched"] else "unwatched",
         "sub_source": row["sub_source"],
+        "title": title_value(row),
     }
     out = {name: [v] for name, v in single.items() if v}
     for name in MULTI_VALUED:
@@ -135,6 +143,23 @@ class ItemFacets:
             m = self._facet_mask(name, wanted)
             out = m if out is None else out & m
         return out
+
+    def title_rows(self, matched: np.ndarray, weights: np.ndarray | None = None) -> list[tuple[str, str, int]]:
+        """(title, kind, lines) for every title with a matched row, most lines first, then by name. `weights` is the
+        number of lines per row; without it each matched row counts one."""
+        facet, kind = self._facets["title"], self._facets["kind"]
+        sel = matched & (facet.codes >= 0)
+        codes = facet.codes[sel]
+        size = len(facet.values)
+        if weights is None:
+            lines = np.bincount(codes, minlength=size)
+        else:
+            lines = np.bincount(codes, weights=weights[sel], minlength=size).astype(np.int64)
+        kind_of = np.full(size, -1, np.int64)
+        kind_of[codes] = kind.codes[sel]
+        seen = np.nonzero(np.bincount(codes, minlength=size))[0]
+        order = seen[np.lexsort((facet.rank[seen], -lines[seen]))]
+        return [(facet.values[c], kind.values[kind_of[c]] if kind_of[c] >= 0 else "", int(lines[c])) for c in order]
 
     def counts(self, matched: np.ndarray, filters: dict[str, list[str]],
                top: int = 30) -> dict[str, list[tuple[str, int]]]:

@@ -1,48 +1,31 @@
 {% extends "base.html" %}
 {% from "_ui.html" import icon %}
 {% block css %}<link rel="stylesheet" href="{{ static('css/search.css') }}">{% endblock %}
-{% block main %}
-<div class="page search-page">
-  <h1 class="visually-hidden">Search</h1>
-  {% if step == "files" %}
-  <div class="notice notice-warn">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">Plexiac cannot read your files yet</span><span>Searching works, but pictures and clips need access to the media. <a href="{{ url('/setup') }}">Finish setup</a></span></div></div>
-  {% endif %}
-  <form id="search-form" class="search-form" method="get" action="{{ url('/search') }}" role="search" aria-label="Search the dialogue">
-    <div class="searchfield">
-      {{ icon("search") }}
-      <input id="q" type="search" name="q" value="{{ view.q }}" aria-label="Search the dialogue" placeholder="Search the dialogue" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-search-input
-             hx-get="{{ url('/search') }}" hx-trigger="input changed delay:180ms, submit-search, facets" hx-include="#search-form" hx-sync="this:replace"
-             hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#results-region">
-      <a class="btn btn-quiet btn-icon" href="{{ view.clear_q_url }}" data-clear{% if not view.q %} hidden{% endif %}>{{ icon("close") }}<span class="visually-hidden">Clear the search</span></a>
-    </div>
-    <button class="btn btn-primary search-submit" type="submit">Search</button>
+{% block body_class %}p-results{% endblock %}
+{% block bar %}
+<header class="bar">
+  <a class="home" href="{{ url('/') }}">Plexiac</a>
+  <form id="search-form" class="q" method="get" action="{{ url('/search') }}" role="search">
+    <input id="q" type="search" name="q" value="{{ view.q }}" placeholder="Search every line" aria-label="Search every line" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-search-input
+           hx-get="{{ url('/search') }}" hx-trigger="input changed delay:180ms, submit-search" hx-include="#search-form" hx-sync="this:replace"
+           hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#results-region">
+    {% for name, value in view.hidden_filters %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    <button class="glass" type="submit" aria-label="Search">{{ icon("search") }}</button>
   </form>
-  <div class="toolbar">
-    <button class="chip" id="filters-chip" type="button" data-open-dialog="#filter-sheet" aria-haspopup="dialog" hidden>{{ icon("filter", "icon-sm") }}Filters <em id="filter-count" class="chip-count"{% if not view.active %} hidden{% endif %}>{{ view.active }}</em></button>
-  </div>
-  <a class="skip-link" href="#results">Skip to results</a>
-  <div class="with-rail">
-    <aside class="facet-rail" id="facet-rail" aria-labelledby="facets-title">
-      <h2 id="facets-title" class="facet-title">Filters</h2>
-      <div id="facet-slot-rail">{% include "_facets.html" %}</div>
-    </aside>
-    <section id="results-region" class="results-region" aria-label="Results">
-      <div id="results" class="results-area" tabindex="-1">{% include "_results.html" %}</div>
-    </section>
-  </div>
+  <a class="btn" id="filter-open" href="{{ view.filter_url }}" aria-haspopup="dialog">Filter</a>
+  <a class="btn quiet wide-only" href="{{ url('/random') }}">Random</a>
+</header>
+{% endblock %}
+{% block main %}
+<h1 class="vh">{{ view.q or "Search" }}</h1>
+<div id="results-region" class="results-region">
+  <div id="results" tabindex="-1">{% include "_results.html" %}</div>
 </div>
-<template id="tpl-error">
-  <div class="state state-error" role="alert">{{ icon("alert", "icon-lg") }}<h2>Search did not work</h2><p data-message></p><button class="btn" type="button" data-retry>Try again</button></div>
-</template>
 {% endblock %}
 {% block dialogs %}
-<dialog id="filter-sheet" class="sheet" aria-labelledby="filter-sheet-title" closedby="any">
-  <div class="dialog-head"><h2 id="filter-sheet-title">Filters</h2><button class="btn btn-quiet btn-icon" type="button" data-close-dialog>{{ icon("close") }}<span class="visually-hidden">Close</span></button></div>
-  <div class="dialog-body" id="facet-slot-sheet"></div>
-  <div class="dialog-foot"><button class="btn btn-primary" type="button" data-close-dialog>Done</button></div>
-</dialog>
+<dialog id="filter-sheet" class="sheet" aria-label="Filter" closedby="any"></dialog>
 {% endblock %}
 {% block js %}
-<script type="module" src="{{ static('js/thumbs.js') }}"></script>
-<script type="module" src="{{ static('js/search.js') }}"></script>
+<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/thumbs.js') }}"></script>
+<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/search.js') }}"></script>
 {% endblock %}

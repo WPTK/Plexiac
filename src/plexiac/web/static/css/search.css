@@ -20,7 +20,7 @@
   .start .q { flex: none; width: min(560px, 100%); }
   .foot { display: flex; flex-direction: column; align-items: center; padding: 0 var(--space-4) var(--space-3); }
   .foot nav { display: flex; gap: var(--space-5); }
-  .foot nav a { min-height: 44px; display: inline-flex; align-items: center; color: var(--muted); text-decoration: none; }
+  .foot nav a { min-height: 44px; min-width: 44px; justify-content: center; display: inline-flex; align-items: center; color: var(--muted); text-decoration: none; }
 
   /* ---- results ---- */
   .hit .line { line-height: 1.3; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical;
@@ -37,6 +37,37 @@
 
   @media (min-width: 700px) {
     .bar .q { max-width: 560px; }
-    .has-sheet.p-results .sheet { inset-inline: 520px auto; }
+    .p-results .sheet { inset-inline: 520px auto; }
   }
+
+  /* ---- additions the markup needs: the page shell around the mock-up's rules ---- */
+  .p-start main { flex: 1; display: flex; flex-direction: column; }
+  .p-results .results-region[aria-busy="true"] { opacity: .6; transition: opacity .12s; }
+  a.lk { display: inline-flex; align-items: center; }
+  .hit .go:focus-visible { outline-offset: 4px; }
+  .hit mark { background: none; color: inherit; font-weight: var(--fw-2); }
+  .chips { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  a.chip { display: inline-flex; align-items: center; gap: var(--space-1); text-decoration: none; color: var(--text); }
+  .aside { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-2); min-height: 0; margin: 0;
+    padding: 0 var(--space-2); }
+  .aside a { display: inline-flex; align-items: center; min-height: 44px; color: var(--text); text-underline-offset: 2px; }
+  .none.loose { padding: var(--space-2) var(--space-2) var(--space-3); text-align: left; font-size: var(--fs-3); }
+  .empty .note { text-decoration: underline; text-underline-offset: 2px; }
+
+  /* ---- the Filter sheet ---- */
+  .kinds { align-self: flex-start; }
+  .seg label { position: relative; display: inline-flex; }
+  .seg label input { position: absolute; inset: 0; opacity: 0; margin: 0; cursor: pointer; }
+  .seg label span { display: inline-flex; align-items: center; justify-content: center; min-height: 40px; padding: 0 var(--space-4);
+    border-radius: 8px; color: var(--muted); font-weight: var(--fw-2); transition: background-color .12s, color .12s; }
+  .seg label input:checked + span { background: var(--raise); color: var(--text); }
+  .seg label input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
+  @media (pointer: coarse) { .seg label span { min-height: 44px; } }
+  .sheet .picks { overflow: auto; min-height: 0; flex: 1 1 auto; }
+  .picks li[hidden] { display: none; }
+  .picks input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+  .filterpage { display: flex; flex-direction: column; gap: var(--space-3); }
+  .filterpage > footer { display: flex; gap: var(--space-2); }
+  .filterpage > footer .main { flex: 1; }
+  @media (scripting: none) { .hit img[data-src] { display: none; } }
 }
