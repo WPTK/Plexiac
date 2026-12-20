@@ -111,6 +111,7 @@ def _thumbnail_scope(item: int, t: int) -> dict:
 
 async def test_requests_whose_clients_left_while_queued_leave_the_queue_at_once(env):  # noqa: F811
     import time
+
     from plexiac import settings
     client, app, ids = env
     await app.state.media_selftest

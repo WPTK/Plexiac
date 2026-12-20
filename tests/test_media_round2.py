@@ -187,7 +187,7 @@ async def test_a_dripping_upload_is_ended_as_too_slow_and_frees_its_permit(env, 
 
 
 async def test_a_slow_but_steady_upload_longer_than_two_minutes_is_accepted(env, monkeypatch) -> None:  # noqa: F811
-    client, app, _ = env
+    client, _, _ = env
     now = [1000.0]
     monkeypatch.setattr(api_media, "_clock", lambda: now[0])
     head, tail = _multipart("bnd")

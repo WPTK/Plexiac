@@ -114,7 +114,7 @@ async def test_a_thumbnail_is_answered_while_black_bar_detection_cannot_finish(l
 
 async def test_a_thumbnail_rendered_before_detection_is_replaced_by_a_cropped_one_once_the_answer_is_stored(
         library) -> None:
-    client, app, ids = library
+    client, _, ids = library
     first = await client.get("/api/frame", params={"item": ids[0], "t": 4000, "h": 180})
     await _detections_finished(client, 1)       # the background detection started by the first thumbnail is done
     second = await client.get("/api/frame", params={"item": ids[0], "t": 4000, "h": 180})
