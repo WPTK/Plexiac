@@ -1,9 +1,18 @@
 {% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/admin.css') }}">{% block head_extra %}{% endblock %}{% endblock %}
 {% block main %}
-<div class="page">
+<div class="page setup">
   <div class="page-head">
-    <h1>Set up Plexiac</h1>
-    <p>The five connection steps will be here.</p>
+    <p class="eyebrow">Step {{ step }} of {{ steps|length }}</p>
+    <h1>{% block heading %}Set up Plexiac{% endblock %}</h1>
+    <ol class="steps" aria-label="Setup steps">
+      {% for name in steps %}
+      <li{% if loop.index == step %} aria-current="step"{% endif %}{% if loop.index < step %} class="is-done"{% endif %}><span class="steps-n">{{ loop.index }}</span><span class="steps-name">{{ name }}</span></li>
+      {% endfor %}
+    </ol>
   </div>
+  {% block step_body %}{% endblock %}
 </div>
 {% endblock %}
+{% block js %}<script type="module" src="{{ static('js/setup.js') }}"></script>{% endblock %}

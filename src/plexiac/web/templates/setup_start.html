@@ -1,0 +1,20 @@
+{% extends "setup.html" %}
+{% from "_ui.html" import icon %}
+{% block heading %}Start indexing{% endblock %}
+{% block step_body %}
+{% if error %}<div class="notice notice-danger" role="alert">{{ icon("alert") }}<div class="notice-body"><span>{{ error }}</span></div></div>{% endif %}
+<section class="section" aria-labelledby="h-sum">
+  <h2 id="h-sum">Ready to go</h2>
+  <dl class="keys">
+    {% if server_name %}<dt>Plex server</dt><dd>{{ server_name }}</dd>{% endif %}
+    <dt>Libraries</dt><dd>{% for lib in libraries %}{{ lib.title }}{% if not loop.last %}, {% endif %}{% else %}None turned on{% endfor %}</dd>
+    <dt>Titles found</dt><dd class="tc">{{ items }}</dd>
+  </dl>
+  {% if unreadable %}<div class="notice notice-warn">{{ icon("alert") }}<div class="notice-body"><span>Plexiac cannot open the files of {{ unreadable }} {{ "library" if unreadable == 1 else "libraries" }} yet. Subtitles inside video files will not be read there until that is fixed.</span><a href="{{ url('/setup/files') }}">Fix the file paths</a></div></div>{% endif %}
+  <p class="muted">Indexing reads subtitles in the background and slows down while people are watching. You can search as soon as the first titles are done.</p>
+  <form method="post" action="{{ url('/setup/start') }}" class="cluster">
+    <a class="btn" href="{{ url('/setup/files') }}">Back</a>
+    <button class="btn btn-primary" type="submit">Start indexing</button>
+  </form>
+</section>
+{% endblock %}

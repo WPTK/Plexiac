@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/admin.css') }}">{% endblock %}
+{% block main %}
+<div class="page">
+  <div class="page-head">
+    <p class="eyebrow"><a href="{{ url('/status') }}">Status</a> / {{ library }}</p>
+    <h1>{{ state_label }}</h1>
+    <p>{{ state_help }}</p>
+  </div>
+  {% if not rows %}
+  <div class="empty">{{ icon("check", "icon-lg") }}<h2>Nothing here</h2><p>No titles are in this group any more.</p><a class="btn" href="{{ url('/status') }}">Back to Status</a></div>
+  {% else %}
+  <p class="muted" role="status">Showing {{ first }} to {{ first + rows|length - 1 }}.</p>
+  <ol class="plain cov-list" role="list" start="{{ first }}">
+    {% for r in rows %}
+    <li><span class="cov-name">{{ r.name }}{% if r.episode %} <span class="tc">{{ r.episode }}</span>{% endif %}</span>
+      {% if r.sub %}<span class="muted">{{ r.sub }}</span>{% endif %}
+      {% if r.reason %}<span class="cov-reason">{{ r.reason }}</span>{% endif %}</li>
+    {% endfor %}
+  </ol>
+  <nav class="cluster" aria-label="Pages">
+    {% if prev_url %}<a class="btn" href="{{ prev_url }}" rel="prev">{{ icon("back") }}Previous</a>{% endif %}
+    <span class="muted">Page {{ page }}</span>
+    {% if next_url %}<a class="btn" href="{{ next_url }}" rel="next">Next{{ icon("forward") }}</a>{% endif %}
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}

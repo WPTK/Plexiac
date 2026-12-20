@@ -12,12 +12,15 @@ from plexiac.config import Config
 from plexiac.web.app import create_app
 
 PAGES = ["/", "/search", "/make/meme", "/make/strip", "/make/clip", "/saved", "/status",
-         "/settings", "/setup"]
+         "/settings", "/setup", "/setup/connect"]
 
 
 class IdleCrawler:
     async def run(self) -> None:
         await asyncio.Event().wait()
+
+    def status(self) -> dict:
+        return {"state": "idle", "reason": "Nothing is waiting to be indexed."}
 
 
 @pytest.fixture
