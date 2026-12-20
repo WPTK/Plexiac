@@ -1,6 +1,7 @@
 """The public search entry point: exact, then typo-corrected, then near matches, ranked, filtered and located."""
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import time
@@ -15,13 +16,25 @@ from ..models import Hit, SearchResult
 from . import locator
 from .engine import TextIndex
 from .facets import ItemFacets
-from .speller import Speller, candidates
+from .speller import Speller, candidates, did_you_mean
 from .store import vocab_generation
 
 K1 = 1.2
 CACHE_SIZE = 64
 MAX_QUERY_CHARS = 200     # a longer query is cut; the result says so (`truncated`)
 MAX_QUERY_WORDS = 32
+
+
+def cap_query(text: str) -> str:
+    """The query cut to MAX_QUERY_CHARS at the last whitespace before the limit, so no word is cut in half. A single
+    word longer than the limit has no whitespace to cut at and is cut where it is."""
+    if len(text) <= MAX_QUERY_CHARS:
+        return text
+    cut = text[:MAX_QUERY_CHARS]
+    if text[MAX_QUERY_CHARS].isspace():
+        return cut
+    m = re.search(r"\s\S*$", cut)
+    return cut[:m.start()] if m else cut
 
 
 @dataclass(frozen=True)
@@ -31,6 +44,7 @@ class _Match:
     words: list[str]               # the words that produced the match (differs from the query when corrected)
     ids: np.ndarray
     values: np.ndarray             # occurrences (exact, corrected) or relevance score (near)
+    lower_bound: bool = False      # near mode stopped verifying candidates; the item count is a minimum
 
 
 _NO_MATCH = _Match("none", [], np.empty(0, np.int64), np.empty(0, np.int32))
@@ -126,9 +140,9 @@ class Searcher:
             if len(ids):
                 return _Match("corrected", fixed, ids, counts)
         if len(words) >= 2:
-            ids, scores = self.engine.match_near(words, near_distance)
+            ids, scores, lower_bound = self.engine.match_near(words, near_distance)
             if len(ids):
-                return _Match("near", words, ids, scores)
+                return _Match("near", words, ids, scores, lower_bound)
         return _NO_MATCH
 
     def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False, page: int = 1,
@@ -139,7 +153,7 @@ class Searcher:
         near_distance = settings.get(self.con, "near_distance")
         max_span = settings.get(self.con, "max_cue_span")
         truncated = len(text) > MAX_QUERY_CHARS
-        words = textnorm.words(text[:MAX_QUERY_CHARS])
+        words = textnorm.words(cap_query(text))
         if len(words) > MAX_QUERY_WORDS:
             words, truncated = words[:MAX_QUERY_WORDS], True
         n = len(facets)
@@ -191,6 +205,7 @@ class Searcher:
                              int(occurrences[r]) if counted else None)
                    for r in page_rows)
         hits = [h for h in located if h is not None]
+        suggestion = self._suggest(words, prefix, facets, mask, len(rows)) if words else None
         t_locate = time.perf_counter()
 
         total_occurrences = (int(occurrences[rows].sum())
@@ -202,8 +217,37 @@ class Searcher:
             timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
                         "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,
                         "total": (t_locate - t0) * ms}, truncated=truncated,
+            total_is_lower_bound=match.lower_bound, suggestion=suggestion,
             corrected=[{"from": a, "to": b} for a, b in zip(words, match.words, strict=False) if a != b]
             if match.mode == "corrected" else [])
+
+    def _suggest(self, words: list[str], prefix: bool, facets: ItemFacets, mask: np.ndarray | None,
+                 typed_items: int) -> dict | None:
+        """"Did you mean": the typed query with its rare, known words swapped for common neighbours (see
+        speller.did_you_mean), offered only when that query finds more items than the typed one. In prefix mode the
+        last word is unfinished and is never doubted. The typed query's own results are not touched."""
+        doubted = words[:-1] if prefix else words
+        found = did_you_mean(doubted, self.engine, self._get_speller())
+        if found is None:
+            return None
+        fixed, changes = found
+        fixed = fixed + words[len(doubted):]
+        key = ("suggest", tuple(fixed), prefix, vocab_generation(self.con))
+        with self._lock:
+            cached = self._cache.get(key)
+        if cached is None:
+            ids, counts = self.engine.match_phrase(fixed, prefix)
+            cached = _Match("exact", fixed, ids, counts)
+            with self._lock:
+                self._cache[key] = cached
+                if len(self._cache) > CACHE_SIZE:
+                    self._cache.popitem(last=False)
+        rows = facets.rows(cached.ids)
+        rows = rows[rows >= 0]
+        n = int(np.count_nonzero(mask[rows])) if mask is not None else len(rows)
+        if n <= typed_items:
+            return None
+        return {"text": " ".join(fixed), "changes": changes, "total_items": n}
 
     def _hit(self, item_id: int, match: _Match, prefix: bool, max_span: int, near_distance: int,
              more_per_item: int, engine_count: int | None = None) -> Hit | None:

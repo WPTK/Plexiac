@@ -43,9 +43,23 @@ plus a "Maintenance" section for upkeep that users do not see.
   with a readable name; memes and strips now have one too.
 - Pages answer errors with a page in the app's own shell (a request that prefers HTML); API paths keep the JSON shape.
 - `/api/status` reports `media_ready`.
+- "Did you mean": when a query word is in at most 3 items and a neighbour within the usual edit distance is in at
+  least 50 times as many (and at least 20), `/api/search` adds a `suggestion` with the swapped query and its item
+  count. It is never applied by itself and the typed query's own results are unchanged.
 
 ### Fixed
 
+- The near-words fallback reads at most 300 candidate transcripts per query (best score first) and says when its
+  total is a lower bound (`total_is_lower_bound`).
+- A sync that overlaps the crawler no longer leaves an item's old text searchable when its track goes away.
+- Quiet hours with a time zone are refused; a stored bad range is ignored and named in the crawler's status reason
+  instead of stopping the crawler.
+- A library whose files Plex and Plexiac see at the same paths works with no mapping (the library's own folders count
+  as allowed); a symlinked show folder under the media root is accepted; `..` is caught with either separator.
+- A crawler job can no longer stay "running" after a failed database write, and a cancellation is never swallowed;
+  jobs stuck for longer than an extraction may take are returned to the queue.
+- A search longer than 200 characters is cut at a space, not inside a word. Whole-number settings refuse fractions,
+  and `slow_at_streams` cannot be set above `pause_at_streams`.
 - A changed or unreadable subtitle track now removes the item's old text from search in the same transaction.
 - Search queries are capped at 200 characters and 32 words; the match cache no longer outlives a vocabulary
   refresh; the total and per-item occurrence counts follow one rule.

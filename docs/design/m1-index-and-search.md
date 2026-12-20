@@ -78,8 +78,13 @@ def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the
   between the two cannot skew the recovered counts; the idf is floored when stale statistics would put a non-positive
   number under the log.
 - `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`. FTS5 counts the gap token as an ordinary token, so
-  each candidate is checked with `locator.locate_near` and kept only when a gap-free window exists (items without a
-  stored transcript row are kept: nothing to check against).
+  each candidate is checked against its stored transcript (`locator.has_near_window`, which reads only the normalised
+  text) and kept only when a gap-free window exists (items without a stored transcript row are kept: nothing to check
+  against). A query of common words matches nearly every item, so candidates are taken best score first and at most
+  `NEAR_VERIFY_LIMIT = 300` transcripts are read; the rest are dropped. `match_near` returns
+  `(ids, scores, lower_bound)`; `lower_bound` is true when candidates were dropped, and the result then reports
+  `total_is_lower_bound`. FTS5 cannot exclude gap-crossing windows itself, so the cap is the only bound.
+- `term_docs(term)`: the number of items containing the term (0 when absent), from the same `fts5vocab` table.
 - `has_term`, `terms`: through an `fts5vocab` table (`row` type). Exclude `textnorm.GAP`.
 
 ### `index/facets.py` : `ItemFacets`
@@ -107,7 +112,8 @@ count is outside the top N.
 class Speller:
     @classmethod
     def load(cls, con, min_docs: int = 2) -> "Speller"       # from the vocab table, lazily, on first use
-    def suggest(self, word: str, limit: int = 3) -> list[str]
+    def suggest(self, word: str, limit: int = 3, min_docs: int = 0) -> list[str]
+def did_you_mean(words: list[str], engine: TextIndex, speller: Speller) -> tuple[list[str], list[dict]] | None
 def candidates(words: list[str], engine: TextIndex, speller: Speller, cap: int = 10) -> Iterator[list[str]]
 ```
 
@@ -117,6 +123,12 @@ def candidates(words: list[str], engine: TextIndex, speller: Speller, cap: int =
 - Suggestions come from terms found in at least `min_docs` items, so a typo in one subtitle file is not offered.
 - Words under 3 letters are never corrected (nearly any short string is one edit from many words). In prefix
   mode the last word is a stem and is not corrected; the words before it are.
+- **Suggestion, never applied.** The rule above stays: a word the index knows is not rewritten. A misspelling that
+  exists in one subtitle file ("definately") would otherwise block correction, so `did_you_mean` offers it instead.
+  A word of the typed query is *rare* when it is in at most `RARE_DOCS = 3` items (`engine.term_docs`). For each rare
+  word the speller is asked for its closest neighbour (the usual edit distance) found in at least
+  `max(20, 50 * its own count)` items. Every word with such a neighbour is swapped to build the suggested query. In
+  prefix mode the last, unfinished word is never doubted.
 - The speller reloads when the `vocab_generation` meta key changes (bumped by `refresh_vocab`).
 - Memory: test with a synthetic vocabulary of 1.5 million terms (three times the benchmark's) and record the
   resident memory and the lookup time in the pull request.
@@ -161,6 +173,7 @@ class Searcher:
 3. If nothing matched: **corrected**: try `speller.candidates(...)` in order; first candidate with a match wins.
 4. If still nothing and there are at least two words: **near**: `engine.match_near(words, near_distance)`
    (setting, default 12).
+   If `match_near` stopped at its verification cap the result has `total_is_lower_bound: true`.
 5. **Rank** (exact and corrected): `score = tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avgdl))` with our
    own `k1 = 1.2` and **`b = 0.15`** (setting `rank_length_normalisation`), so a two-hour film is not
    penalised against a 22-minute episode. Ties: more occurrences, then title. Near mode: the engine's score.
@@ -324,7 +337,11 @@ call carries everything the search page draws; the page never makes a second cal
   "mode": "exact",              // exact | corrected | near | none
   "used_text": "dont know",     // the words that were searched (after correction)
   "corrected": [],              // [{"from": "typed", "to": "searched"}] when mode is "corrected"
-  "truncated": false,           // the query was longer than 200 characters or 32 words and was cut
+  "truncated": false,           // the query was longer than 200 characters or 32 words and was cut (at a space)
+  "total_is_lower_bound": false,// true in "near" mode when verification stopped at 300 candidates: at least this many
+  "suggestion": null,           // or {"text": "definitely not", "changes": [{"from": "definately", "to": "definitely"}],
+                                //     "total_items": 60}: a query that finds more items than the typed one (same
+                                //     filters); the typed query's results above are never changed by it
   "total_items": 2,
   "total_occurrences": 3,       // null in "near" mode
   "hits": [

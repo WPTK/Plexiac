@@ -29,6 +29,7 @@ MAX_RETRIES = 2              # a failed job is tried again twice, then marked fa
 VOCAB_EVERY = 200            # refresh the typo vocabulary after this many newly indexed items
 RATE_WINDOW_S = 300
 EXTRACT_TIMEOUT_S = 1800.0
+STALE_RUNNING_S = EXTRACT_TIMEOUT_S + 600.0   # a job 'running' longer than this, and not ours, is put back to pending
 LANES = ("api", "embedded")
 EMBEDDED_OFF = "Reading subtitles inside video files is switched off."
 
@@ -53,7 +54,7 @@ class Deps:
     index_item: Callable[..., None]
     refresh_vocab: Callable[..., int]
     engine_factory: Callable[[sqlite3.Connection], Any]
-    local_path: Callable[[Any, list, str], Path | None]   # (cfg, mappings, plex path); None: not allowed
+    local_path: Callable[..., Path | None]   # (cfg, mappings, plex path, library folders); None: not allowed
 
     @classmethod
     def default(cls) -> Deps:
@@ -89,6 +90,7 @@ class Crawler:
         self._sessions_at = float("-inf")
         self._retry_at: dict[int, float] = {}
         self._active: dict[int, str] = {}       # item id -> title, for the status page
+        self._claimed: set[int] = set()         # items this crawler has claimed and not yet finished with
         self._since_vocab = 0
         self._done: deque[float] = deque()
         self._state = "starting"
@@ -170,13 +172,15 @@ class Crawler:
                 self._set("paused", str(e) or "Plex is not set up yet.")
                 return await asyncio.sleep(self._tick_s)
         await self._poll_sessions(s)
+        await self._sweep_stale()
         decision = self._decision(s)
         lanes = [lane for lane, ok in (("api", decision.api),
                                        ("embedded", decision.action != "pause" and s["embedded_lane_enabled"])) if ok]
         n = 1 if decision.action == "slow" else int(s["idle_workers"])
         jobs: list[Claim] = []
         for lane in lanes:
-            jobs = self._claim(con, lane, n)
+            waiting = {i for i, t in list(self._retry_at.items()) if t > time.monotonic()}
+            jobs = await self._off_loop(self._claim, lane, n, waiting)
             if jobs:
                 break
         if not jobs:
@@ -221,6 +225,10 @@ class Crawler:
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
+            for c in jobs:       # a task cancelled before it started never reached its own clean-up
+                if c.item_id in self._claimed:
+                    await self._record(self._requeue, c)
+                    self._claimed.discard(c.item_id)
 
     def _announce(self, decision: Decision) -> None:
         self._set({"run": "running", "slow": "slowed", "pause": "paused"}[decision.action], decision.reason)
@@ -258,11 +266,43 @@ class Crawler:
 
     # -- jobs ----------------------------------------------------------------------------------------------------
 
-    def _claim(self, con: sqlite3.Connection, lane: str, n: int) -> list[Claim]:
+    async def _off_loop(self, fn: Callable[..., Any], *args: Any) -> Any:
+        """Run a database write on a worker thread with its own connection, so a lock wait never stalls the loop."""
+        def run() -> Any:
+            con = self._con_factory()
+            try:
+                return fn(con, *args)
+            finally:
+                con.close()
+        return await asyncio.to_thread(run)
+
+    async def _sweep_stale(self) -> None:
+        """Return to pending any job that has been 'running' far longer than an extraction may take and is not one
+        of this crawler's own claims (a write that failed and left it behind)."""
+        try:
+            await self._off_loop(self._requeue_stale, frozenset(self._claimed))
+        except Exception:
+            self._errors += 1
+            log.exception("could not sweep stale running jobs")
+
+    @staticmethod
+    def _requeue_stale(con: sqlite3.Connection, mine: frozenset[int]) -> int:
+        cutoff = int(time.time() - STALE_RUNNING_S)
+        rows = con.execute("SELECT item_id FROM job WHERE state = 'running' AND updated_at < ?", (cutoff,)).fetchall()
+        stale = [r[0] for r in rows if r[0] not in mine]
+        if not stale:
+            return 0          # the usual case: no write lock is taken
+        with transaction(con):
+            for i in stale:
+                con.execute("UPDATE job SET state = 'pending' WHERE item_id = ? AND state = 'running' AND updated_at < ?",
+                            (i, cutoff))
+        if stale:
+            log.warning("returned %d stale running job(s) to pending", len(stale))
+        return len(stale)
+
+    def _claim(self, con: sqlite3.Connection, lane: str, n: int, waiting: set[int]) -> list[Claim]:
         """Mark up to n pending jobs of the lane as running, highest priority first, skipping ones backing off.
         Each claim remembers the item's subtitle fingerprint and the job's stamp, so a stale result can be spotted."""
-        now = time.monotonic()
-        waiting = {i for i, t in self._retry_at.items() if t > now}
         rows = con.execute("SELECT j.item_id FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
                            "WHERE j.lane = ? AND j.state = 'pending' ORDER BY j.priority DESC, j.item_id LIMIT ?",
                            (lane, n + len(waiting))).fetchall()
@@ -276,14 +316,16 @@ class Crawler:
                 fp = con.execute("SELECT sub_fingerprint FROM item WHERE id = ?", (i,)).fetchone()
                 if cur.rowcount:
                     claims.append(Claim(i, lane, fp[0] if fp else None, stamp))
+        self._claimed.update(c.item_id for c in claims)
         return claims
 
     async def _process(self, con: sqlite3.Connection, claim: Claim, readrate: float | None, s: dict[str, Any]) -> None:
         """Never raises except to pass a cancellation on: whatever goes wrong is logged and counted against the job."""
         item_id = claim.item_id
         try:
-            row = con.execute("SELECT title, show_title, season, episode, media, sub_detail FROM item WHERE id = ?",
-                              (item_id,)).fetchone()
+            row = con.execute("SELECT title, show_title, season, episode, media, sub_detail, "
+                              "(SELECT locations FROM library WHERE id = item.library_id) AS locations "
+                              "FROM item WHERE id = ?", (item_id,)).fetchone()
             if row is None:
                 return
             self._active[item_id] = row["title"]
@@ -293,16 +335,27 @@ class Crawler:
                 self._since_vocab += 1
                 self._done.append(time.monotonic())
         except asyncio.CancelledError:
-            self._requeue(con, claim)
+            await self._record(self._requeue, claim)     # whatever happens there, the cancellation goes on
             raise
         except Exception as e:
-            try:
-                self._fail(con, claim, e)
-            except Exception:
-                self._errors += 1
-                log.exception("item %s: could not record a failure", item_id)
+            outcome = await self._record(self._fail, claim, e)
+            if outcome is not None:
+                self._schedule_retry(item_id, *outcome)
         finally:
             self._active.pop(item_id, None)
+            self._claimed.discard(item_id)
+
+    async def _record(self, fn: Callable[..., Any], claim: Claim, *args: Any) -> Any:
+        """Write a job's outcome off the loop. A failing write is logged and counted, never raised: the job then stays
+        'running' until the stale sweep returns it to pending. A cancellation of this task still propagates."""
+        try:
+            return await asyncio.shield(self._off_loop(fn, claim, *args))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._errors += 1
+            log.exception("item %s: could not record the outcome of a job", claim.item_id)
+            return None
 
     @staticmethod
     def _mine(con: sqlite3.Connection, claim: Claim) -> bool:
@@ -312,7 +365,8 @@ class Crawler:
                           (claim.item_id, claim.stamp, claim.fingerprint)).fetchone()
         return row is not None
 
-    def _requeue(self, con: sqlite3.Connection, claim: Claim) -> None:
+    @staticmethod
+    def _requeue(con: sqlite3.Connection, claim: Claim) -> None:
         """Put a cancelled job back to pending without counting an attempt (only if it is still the claimed one)."""
         with transaction(con):
             con.execute("UPDATE job SET state = 'pending' WHERE item_id = ? AND state = 'running' AND updated_at = ?",
@@ -364,16 +418,21 @@ class Crawler:
             source = "sidecar" if track.get("external") else "plex"
         else:
             media = json.loads(row["media"])
-            path = self._deps.local_path(self._cfg, [tuple(m) for m in s["path_mappings"]], media["file"])
+            mappings = [tuple(m) for m in s["path_mappings"]]
+            locations = json.loads(row["locations"] or "[]")
+            path = self._deps.local_path(self._cfg, mappings, media["file"], locations)
             if path is None:
-                raise RuntimeError("The media file is not under the media folder or any configured path mapping.")
+                from plexiac.plex.sync import path_failure_reason
+                raise RuntimeError(path_failure_reason(self._cfg, mappings, locations))
             data = await self._deps.extract_embedded(path, track["index"], readrate=readrate,
                                                      timeout_s=EXTRACT_TIMEOUT_S)
             source = "embedded"
         codec = "srt" if lane == "embedded" else track.get("codec")   # extraction always converts to SRT
         return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source
 
-    def _fail(self, con: sqlite3.Connection, claim: Claim, exc: Exception) -> None:
+    @staticmethod
+    def _fail(con: sqlite3.Connection, claim: Claim, exc: Exception) -> tuple[bool, int] | None:
+        """Count a failed attempt. Returns (failed for good, attempts so far), or None when the job is no longer ours."""
         item_id = claim.item_id
         reason = f"Could not read the subtitles: {exc or type(exc).__name__}"
         log.warning("item %s: %s", item_id, reason)
@@ -381,14 +440,17 @@ class Crawler:
             row = con.execute("SELECT attempts FROM job WHERE item_id = ? AND state = 'running' AND updated_at = ?",
                               (item_id, claim.stamp)).fetchone()
             if row is None:        # sync deleted or replaced the job meanwhile: nothing of ours left to mark
-                return
+                return None
             attempts = row[0] + 1
             failed = attempts > MAX_RETRIES
             con.execute("UPDATE job SET state = ?, attempts = ?, last_error = ?, updated_at = ? WHERE item_id = ?",
                         ("failed" if failed else "pending", attempts, reason, int(time.time()), item_id))
             if failed:
-                self._set_outcome(con, item_id, "failed", reason)
+                Crawler._set_outcome(con, item_id, "failed", reason)
                 con.execute("UPDATE item SET sub_state = 'failed' WHERE id = ?", (item_id,))
+        return failed, attempts
+
+    def _schedule_retry(self, item_id: int, failed: bool, attempts: int) -> None:
         if failed:
             self._retry_at.pop(item_id, None)
         else:

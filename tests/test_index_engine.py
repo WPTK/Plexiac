@@ -111,7 +111,7 @@ def test_terms_exclude_gap_and_filter_by_documents(engine):
 def test_near_finds_words_close_together_in_any_order(engine):
     engine.replace(1, " cat sat on the mat ")
     engine.replace(2, " cat " + "x " * 30 + "mat ")
-    ids, scores = engine.match_near(["mat", "cat"], 5)
+    ids, scores, _ = engine.match_near(["mat", "cat"], 5)
     assert ids.tolist() == [1]
     assert scores.dtype == np.float32 and scores[0] > 0
     assert sorted(engine.match_near(["mat", "cat"], 40)[0].tolist()) == [1, 2]

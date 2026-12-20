@@ -78,14 +78,10 @@ def locate(con: sqlite3.Connection, item_id: int, words: list[str], *, prefix: b
     return len(spans), t.occurrences(spans[:limit], words, prefix=prefix)
 
 
-def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distance: int,
-                limit: int = 50) -> tuple[int, list[Occurrence]]:
-    """Windows where all the words occur within `distance` tokens of each other, in any order. Windows do not
-    overlap and never span a scene gap; each is the shortest stretch from one wanted word to another that
-    holds every word."""
-    t = _Transcript(con, item_id)
+def _near_windows(norm: str, words: list[str], distance: int) -> list[tuple[int, int]]:
+    """The (first character, last character) of each near window in a normalised transcript."""
     wanted = set(words)       # shortcut: a repeated query word is needed only once, when to match FTS5's NEAR
-    tokens = t.norm.split(" ")[1:-1]
+    tokens = norm.split(" ")[1:-1]
     char = 1
     scenes: list[list[tuple[int, str, int]]] = [[]]   # per scene: (token index, word, first character) of each hit
     for i, token in enumerate(tokens):
@@ -111,6 +107,22 @@ def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distanc
                     break
                 del have[hits[left][1]]
                 left += 1
+    return windows
+
+
+def has_near_window(con: sqlite3.Connection, item_id: int, words: list[str], distance: int) -> bool:
+    """True when the item has at least one gap-free near window. Reads only the normalised transcript."""
+    row = con.execute("SELECT norm FROM transcript WHERE item_id = ?", (item_id,)).fetchone()
+    return bool(row) and bool(_near_windows(row[0], words, distance))
+
+
+def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distance: int,
+                limit: int = 50) -> tuple[int, list[Occurrence]]:
+    """Windows where all the words occur within `distance` tokens of each other, in any order. Windows do not
+    overlap and never span a scene gap; each is the shortest stretch from one wanted word to another that
+    holds every word."""
+    t = _Transcript(con, item_id)
+    windows = _near_windows(t.norm, words, distance)
     if not windows:
         return 0, []
     first = t.cue_index(np.array([w[0] for w in windows]))
