@@ -103,8 +103,10 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
                 con.execute("UPDATE item SET " + ", ".join(f"{c} = ?" for c in _META) + " WHERE id = ?", (*values, item_id))
                 stats.changed += 1
             if redecide:
-                if row is not None and row["indexed_at"] is not None:
+                if row is not None:
                     # The old text belongs to a track that is gone or changed: out of search in this transaction.
+                    # Unconditional, not decided from the snapshot taken at the start of the sync: the crawler may
+                    # have indexed the item since, and removing is idempotent.
                     engine = engine if engine is not None else _default_engine(con)
                     remove(con, engine, item_id)
                 _decide(con, item_id, item, choice, fingerprint)
