@@ -68,11 +68,14 @@ jobs:
 
       - name: A version that is already published is never built again
         run: |
-          if docker manifest inspect "$IMAGE:$TAG" > /dev/null 2>&1; then
+          if answer="$(docker manifest inspect "$IMAGE:$TAG" 2>&1)"; then
             echo "::notice::$IMAGE:$TAG is already published. It is left exactly as it is."
             echo "PUBLISHED=true" >> "$GITHUB_ENV"
+          elif echo "$answer" | grep -qiE "no such manifest|manifest unknown|name unknown|not found|denied|unauthorized"; then
+            echo "PUBLISHED=false" >> "$GITHUB_ENV"   # the registry says there is no such version (or no package yet)
           else
-            echo "PUBLISHED=false" >> "$GITHUB_ENV"
+            echo "::error::Could not tell whether $IMAGE:$TAG is already published, so nothing is built. Run the workflow again. The registry said: $answer"
+            exit 1
           fi
 
       - name: Build the image

@@ -100,5 +100,9 @@ def test_a_database_from_a_newer_version_is_refused_and_left_alone(tmp_path):
     con = sqlite3.connect(tmp_path / "plexiac.db")
     assert con.execute("PRAGMA user_version").fetchone()[0] == newer
     con.close()
+    env = {**os.environ, "PYTHONPATH": str(SRC), "PLEXIAC_DATA_DIR": str(tmp_path)}
+    status = subprocess.run([sys.executable, "-c", CODE.replace("serve", "index-status")], env=env, capture_output=True,
+                            text=True, timeout=20)
+    assert status.returncode == 78 and "Traceback" not in status.stderr, status.stderr
     with pytest.raises(db.NewerSchema):            # the same refusal for anything else that opens the database
         db.open_database(tmp_path / "plexiac.db")

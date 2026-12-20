@@ -43,7 +43,7 @@ To stay on a version until you choose to move, put the full version in `.env`, f
 3. Start it: `docker compose up -d`
 
 If the update changed the database, the old version refuses to start: `docker compose logs --tail 5` shows
-`This data folder was last used by a newer version of Plexiac ...`, and it changes nothing in the folder. Stop it
+`This data folder was last used by a newer version of Plexiac ...`, and your data stays as it was. Stop it
 again, and either go back to the newer version or restore the backup you took before the update (see "Back up and
 restore").
 

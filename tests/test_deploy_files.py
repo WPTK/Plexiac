@@ -127,6 +127,15 @@ def test_an_unreleased_section_emptied_by_hand_is_not_accepted(tmp_path: Path) -
 def test_release_workflow_never_rebuilds_a_published_version_and_checks_it_is_public() -> None:
     text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
     steps = re.split(r"\n      - name: ", text)
+    names = [s.split("\n", 1)[0] for s in steps]
+    order = ["Sign in to GitHub's container registry", "A version that is already published is never built again",
+             "Build the image", "Fetch the published image instead", "Push the image"]
+    assert [n for n in names if n in order] == order
+    asked = next(s for s in steps if s.startswith(order[1]))
+    assert re.search(r'if answer="\$\(docker manifest inspect "\$IMAGE:\$TAG" 2>&1\)"; then\n.*\n\s+echo "PUBLISHED=true"', asked)
+    assert asked.count("PUBLISHED=false") == 1 and "exit 1" in asked           # an unclear answer builds nothing
+    fetch = next(s for s in steps if s.startswith(order[3]))
+    assert "if: env.PUBLISHED == 'true'" in fetch and 'docker pull "$IMAGE:$TAG"' in fetch
     build = next(s for s in steps if s.startswith("Build the image"))
     assert "if: env.PUBLISHED != 'true'" in build
     assert '$(git rev-parse HEAD)' in build and "github.sha" not in text      # the tagged commit, not the branch run from

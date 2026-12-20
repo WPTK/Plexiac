@@ -25,8 +25,9 @@ The first release.
   was made. Dolby Vision profile 5 colours are approximate.
 - **Plex**: sign in with a plex.tv code, or type the server's address and a token. Libraries and items come from the
   Plex HTTP API, with path mapping for a server that sees the files under other paths.
-- **Subtitles**: SRT, ASS/SSA, WebVTT and other text formats, beside the video or inside it. Picture-based subtitles
-  (PGS, VobSub) are not read.
+- **Subtitles**: English text tracks (SRT, ASS/SSA, WebVTT and other text formats), beside the video or inside it,
+  and tracks with no language label when there is no English one. Forced, commentary, signs and songs tracks are
+  skipped.
 - **A background crawler** that slows down or pauses while Plex is streaming or transcoding, with optional quiet
   hours, and a coverage report of what is searchable and why the rest is not.
 - **Interface**: 24 colour themes, each light and dark, following the device or set by hand; three result layouts; a
@@ -57,6 +58,9 @@ The first release.
 
 ### Known limits
 
+- Only English subtitles are searched (#65). Picture-based subtitles (PGS, VobSub) and closed captions inside the
+  video stream are not read (#30, #31), and captions are drawn with fonts that do not cover Chinese, Japanese or
+  Korean (#51).
 - Not yet tried in Safari or on a real phone.
 - Thumbnails wait while two 2160p renders are running (#58). A "words close together" search has no cost ceiling on
   an unusual library (#61). The builders are cramped in windows about 400 px high (#60).
