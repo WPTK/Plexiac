@@ -17,7 +17,6 @@ TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 OPTIONS = {"runOnly": {"type": "tag", "values": TAGS}, "resultTypes": ["violations"]}
 BLOCKING = {"critical", "serious"}
 CONTRAST_OPTIONS = {"runOnly": {"type": "rule", "values": ["color-contrast"]}, "resultTypes": ["violations"]}
-THEME_PAGES = ("search-results", "scene")
 
 AXE = Axe()
 
@@ -54,7 +53,7 @@ def test_axe_wide(browser, pages_app_url, case, scheme):
         check(page, f"{case.name} wide {scheme}")
 
 
-# Every theme, both schemes, on the two pages that carry the most text on coloured surfaces. A theme that fails
+# Every theme, both schemes, on the pages whose CASES entry sets theme=True (the ones that carry the most text on coloured surfaces). A theme that fails
 # contrast is listed here with the measured ratio, as a strict xfail, and reported; its colours are not changed here.
 KNOWN_CONTRAST_FAILURES: dict[tuple[str, str, str], str] = {}
 
@@ -63,7 +62,7 @@ def _params():
     out = []
     for t in THEMES:
         for scheme in ("light", "dark"):
-            for name in THEME_PAGES:
+            for name in [c.name for c in PAGES if c.theme]:
                 marks = []
                 reason = KNOWN_CONTRAST_FAILURES.get((name, t.id, scheme))
                 if reason:

@@ -125,7 +125,6 @@ async def test_unexpected_errors_are_a_plain_page_or_json_and_show_nothing_inter
 @pytest.mark.parametrize(("body", "field"), [
     ({"default_theme": "neon"}, "default_theme"),
     ({"default_theme": 3}, "default_theme"),
-    ({"default_layout": "grid"}, "default_layout"),
     ({"ffmpeg_workers": 0}, "ffmpeg_workers"), ({"ffmpeg_workers": 9}, "ffmpeg_workers"),
     ({"ffmpeg_threads": 17}, "ffmpeg_threads"),
     ({"still_timeout_s": 4}, "still_timeout_s"), ({"still_timeout_s": 121}, "still_timeout_s"),
@@ -150,7 +149,7 @@ async def test_settings_put_rejects_bad_values_naming_the_field(env, body, field
 
 async def test_settings_put_accepts_the_edges(env):
     client, _ = env
-    good = {"default_theme": "cobalt", "default_layout": "panels", "ffmpeg_workers": 8, "ffmpeg_threads": 1,
+    good = {"default_theme": "cobalt", "ffmpeg_workers": 8, "ffmpeg_threads": 1,
             "still_timeout_s": 5, "clip_timeout_s": 600, "cache_cap_mb": 100, "still_height": 1080,
             "tonemap": "mobius", "clip_max_s": {"gif": 1, "webp": 60, "mp4": 30}, "auto_crop": False,
             "embedded_lane_enabled": False}
@@ -167,16 +166,14 @@ async def test_embedded_lane_setting_defaults_to_on(env):
 # ---- the headers the pages need ------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("path", PAGES)
-async def test_every_page_carries_the_csp_with_the_nonce_its_inline_script_uses(env, path):
+async def test_every_page_carries_the_csp_with_the_nonce_its_scripts_use(env, path):
     client, _ = env
     r = await client.get(path, follow_redirects=True)   # an unconfigured app sends the search page to setup
     assert r.status_code == 200
     csp = r.headers["content-security-policy"]
     nonce = re.search(r"'nonce-([\w-]+)'", csp).group(1)
-    scripts = re.findall(r"<script(?![^>]*\bsrc=)([^>]*)>", r.text)
-    assert scripts, "the page has an inline script"
-    for attrs in scripts:
-        assert f'nonce="{nonce}"' in attrs
+    assert not [b for b in re.findall(r"<script[^>]*>(.*?)</script>", r.text, re.S) if b.strip()], "no inline script"
+    assert f'<script type="module" nonce="{nonce}" src=' in r.text      # the shell's own scripts carry the nonce
     assert "<style" not in r.text and not re.search(r"\sstyle=", r.text)      # style-src 'self' allows neither
     assert "img-src 'self' blob: data:" in csp          # /api/frame images, blob: previews and the data: favicon
     assert "media-src 'self' blob:" in csp              # clips played from a blob

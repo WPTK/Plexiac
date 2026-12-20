@@ -15,8 +15,8 @@ import pytest
 from plexiac.web.themes import THEMES
 
 CSS = Path(__file__).resolve().parents[1] / "src" / "plexiac" / "web" / "static" / "css" / "tokens.css"
-TOKENS = ["bg", "surface", "field", "line", "text", "muted", "accent", "on-accent", "accent-text", "mark-bg",
-          "mark-fg", "nav", "danger", "ok", "warn", "focus"]
+TOKENS = ["bg", "surface", "surface-2", "raise", "line", "ring", "text", "muted", "accent", "on-accent", "accent-edge",
+          "danger", "ok", "warn", "focus"]
 
 
 def _rules() -> list[tuple[list[str], dict[str, str]]]:
@@ -133,11 +133,16 @@ def resolve(theme_id: str, dark: bool) -> dict[str, tuple[float, float, float]]:
     return {t: _color(_subst(env[f"--{t}"], env), dark) for t in TOKENS}
 
 
-PAIRS_45 = [("text", "bg"), ("text", "surface"), ("text", "field"), ("muted", "bg"), ("muted", "surface"),
-            ("muted", "field"), ("on-accent", "accent"), ("accent-text", "bg"), ("accent-text", "surface"),
-            ("mark-fg", "mark-bg"), ("danger", "bg"), ("danger", "surface"), ("ok", "bg"), ("warn", "bg"),
-            ("text", "nav"), ("muted", "nav")]
-PAIRS_3 = [("line", "bg"), ("line", "surface"), ("line", "field"), ("focus", "bg"), ("focus", "surface")]
+PAIRS_45 = [("text", "bg"), ("text", "surface"), ("text", "raise"), ("muted", "bg"), ("muted", "surface"),
+            ("on-accent", "accent"), ("danger", "bg"), ("danger", "surface"), ("ok", "bg"), ("warn", "bg")]
+# The text-input ring must be seen against the page; the line is only a divider and is not held to 3:1.
+PAIRS_3 = [("ring", "bg"), ("focus", "bg"), ("focus", "surface")]
+
+# The approved mock-up's amber colours, (light, dark).
+AMBER = {"bg": ("#f7f6f3", "#0e0e0f"), "text": ("#161615", "#f1f0ec"), "muted": ("#5f5e5a", "#a3a29c"),
+         "surface": ("#ebeae5", "#1c1c1e"), "surface-2": ("#d9d7d0", "#2c2c2f"), "line": ("#c4c2ba", "#3d3d41"),
+         "raise": ("#ffffff", "#3a3a3e"), "accent": ("#f5c400", "#f5c400"), "on-accent": ("#161615", "#161615"),
+         "accent-edge": ("#1a1a1a", "#1a1a1a")}
 
 
 def test_the_theme_list_matches_the_css() -> None:
@@ -155,6 +160,7 @@ def test_theme_contrast(theme: str, dark: bool) -> None:
     c = resolve(theme, dark)
     failures = [f"{a} on {b}: {_ratio(c[a], c[b]):.2f} < 4.5" for a, b in PAIRS_45 if _ratio(c[a], c[b]) < 4.5]
     failures += [f"{a} on {b}: {_ratio(c[a], c[b]):.2f} < 3" for a, b in PAIRS_3 if _ratio(c[a], c[b]) < 3]
+    failures += [f"{a} is not distinct from {b}" for a, b in (("line", "bg"),) if _ratio(c[a], c[b]) < 1.05]
     assert not failures, f"{theme} ({'dark' if dark else 'light'}): " + "; ".join(failures)
 
 
@@ -163,3 +169,36 @@ def test_amber_is_the_default_seed_row() -> None:
     amber = next(d for sels, d in _rules() if ':root[data-theme="amber"]' in sels)
     for seed in ("--ah", "--ac", "--al", "--ad", "--nc"):
         assert float(root[seed]) == float(amber[seed])
+
+
+@pytest.mark.parametrize("dark", [False, True], ids=["light", "dark"])
+def test_amber_tokens_are_the_mockup_colours(dark: bool) -> None:
+    c = resolve("amber", dark)
+    for name, pair in AMBER.items():
+        want = _color(pair[1 if dark else 0], dark)
+        assert all(abs(x - y) < 1e-6 for x, y in zip(c[name], want, strict=True)), f"{name} differs from the mock-up in {'dark' if dark else 'light'}"
+
+
+def test_the_default_theme_id_is_amber() -> None:
+    from plexiac import settings
+    assert settings.DEFAULTS["default_theme"] == "amber"
+
+
+def test_the_css_has_no_layouts_and_no_manual_mode_override() -> None:
+    text = CSS.read_text(encoding="utf-8")
+    assert "data-layout" not in text and "layouts" not in text
+    assert ":has(" not in text and 'meta[name="color-scheme"]' not in text
+
+
+def test_type_and_spacing_steps_are_tokens() -> None:
+    root = next(d for sels, d in _rules() if sels == [":root"] and "--fs-1" in d)
+    assert [root[f"--fs-{i}"] for i in range(1, 6)] == ["13px", "15px", "17px", "22px", "44px"]
+    assert [root[f"--space-{i}"] for i in range(1, 8)] == ["4px", "8px", "12px", "16px", "24px", "32px", "48px"]
+    assert (root["--fw-1"], root["--fw-2"]) == ("400", "600")
+
+
+@pytest.mark.parametrize("theme", [t.id for t in THEMES])
+def test_every_theme_supplies_the_full_token_set(theme: str) -> None:
+    env = _env(theme)
+    for token in TOKENS:
+        assert f"--{token}" in env, f"{theme} lacks --{token}"

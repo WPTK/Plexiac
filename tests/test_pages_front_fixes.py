@@ -181,12 +181,6 @@ async def test_the_make_buttons_are_named_the_same_way(env):
 
 # ---- F4 and the small template fixes -----------------------------------------------------------------------------
 
-async def test_appearance_has_the_shortcuts_switch_and_the_help_says_where_it_is(site):
-    html = (await site.get("/search")).text
-    assert re.search(r'name="shortcuts" checked', html) and "Keyboard shortcuts</span>" in html
-    assert "switch off Keyboard shortcuts" in html
-
-
 async def test_copy_link_has_a_link_icon_and_the_timing_note_is_only_for_no_script(env):
     client, _, ids, _ = env
     scene = (await client.get(f"/scene/{ids['episode']}?t=1500")).text

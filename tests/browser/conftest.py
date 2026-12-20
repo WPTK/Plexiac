@@ -74,7 +74,6 @@ def serve(data: Path, prepare=None) -> Iterator[str]:
     the setup check is forced to "done" by `demo.demo_app`, which only works on a directory `demo.build` made."""
     import uvicorn
 
-    os.environ["PLEXIAC_DEV"] = "1"   # the component kit page answers only with this set
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -231,47 +230,44 @@ ITEM = 2   # an item the demo build always has
 
 
 class PageCase:
-    """One page, and the steps that bring it to the state worth checking (a dialog open, results listed)."""
+    """One page, and the steps that bring it to the state worth checking (a dialog open, results listed).
 
-    def __init__(self, name: str, path: str, ready: str | None = None, act=None, phone_only: bool = False) -> None:
-        self.name, self.path, self.ready, self.act, self.phone_only = name, path, ready, act, phone_only
+    The page list is not written here. Every `tests/browser/pages_<lane>.py` module defines a list called `CASES`
+    of these objects, and `PAGES` below is the concatenation of all of them, in file-name order. A lane adds its
+    pages by adding or editing its own `pages_*.py` file and touches nothing shared.
+
+        PageCase(name, path, ready=None, act=None, phone_only=False, theme=False)
+
+    name        unique id shown in test names (kebab-case); "error-page" is expected to answer 404
+    path        the URL path and query, starting with "/"; `ITEM` is an item the demo data always has
+    ready       a CSS selector that must be attached before the page counts as loaded (default: no wait)
+    act         a function taking the Playwright page, run after load, that opens a dialog or sheet and waits for it
+    phone_only  true for a state that exists only at phone width (skipped at wide size)
+    theme       true to also run the colour-contrast check in every theme, in light and dark (keep to a few pages)
+    """
+
+    def __init__(self, name: str, path: str, ready: str | None = None, act=None, phone_only: bool = False,
+                 theme: bool = False) -> None:
+        self.name, self.path, self.ready, self.act, self.phone_only, self.theme = name, path, ready, act, phone_only, theme
 
     def __repr__(self) -> str:
         return self.name
 
 
-def _open_appearance(page) -> None:
-    page.locator("[data-open-appearance]:visible").first.click()
-    page.locator("#appearance").wait_for(state="visible")
+def _gather() -> list[PageCase]:
+    import importlib
+    import pkgutil
+
+    found: list[PageCase] = []
+    for module in sorted(pkgutil.iter_modules([str(Path(__file__).parent)]), key=lambda m: m.name):
+        if module.name.startswith("pages_"):
+            found.extend(importlib.import_module(f"{__package__}.{module.name}").CASES)
+    names = [c.name for c in found]
+    assert len(names) == len(set(names)), f"page names repeat across pages_*.py: {sorted(n for n in names if names.count(n) > 1)}"
+    return found
 
 
-def _open_shortcuts(page) -> None:
-    page.keyboard.press("?")
-    page.locator("#shortcuts").wait_for(state="visible")
-
-
-def _open_filters(page) -> None:
-    page.locator("#filters-chip").click()
-    page.locator("#filter-sheet").wait_for(state="visible")
-
-
-PAGES: list[PageCase] = [
-    PageCase("search-empty", "/", ready="#q"),
-    PageCase("search-results", "/search?q=kidding", ready="#results li.hit"),
-    PageCase("search-none", "/search?q=zzqxv+blorptangle", ready="#results .empty"),
-    PageCase("scene", f"/scene/{ITEM}?t=3000", ready="h1"),
-    PageCase("meme", f"/make/meme?item={ITEM}&t=3000", ready="h1"),
-    PageCase("strip", f"/make/strip?item={ITEM}&t=3000", ready="h1"),
-    PageCase("clip", f"/make/clip?item={ITEM}&start=2000&end=5000", ready="h1"),
-    PageCase("saved-empty", "/saved", ready="h1"),
-    PageCase("status", "/status", ready="h1"),
-    PageCase("settings", "/settings", ready="h1"),
-    PageCase("setup", "/setup", ready="h1"),
-    PageCase("shortcuts-dialog", "/saved", ready="h1", act=_open_shortcuts),
-    PageCase("appearance-sheet", "/status", ready="h1", act=_open_appearance),
-    PageCase("filters-sheet", "/search?q=kidding", ready="#results li.hit", act=_open_filters, phone_only=True),
-    PageCase("error-page", "/scene/99999", ready="h1"),
-]
+PAGES: list[PageCase] = _gather()
 
 
 def cases(*, phone: bool) -> list:

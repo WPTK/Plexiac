@@ -1,4 +1,4 @@
-"""The shared page shell: every stub page answers, has its landmarks, and renders the saved look."""
+"""The shared page shell: every page answers, has its landmarks, and renders the household theme."""
 from __future__ import annotations
 
 import asyncio
@@ -41,26 +41,30 @@ async def test_every_page_has_landmarks_and_one_heading(env, path):
     assert r.headers["content-type"].startswith("text/html")
     html = r.text
     assert len(re.findall(r"<h1[ >]", html)) == 1
-    for landmark in ("<main ", "<nav ", "<header "):
-        assert landmark in html
+    assert "<main " in html
+    assert "<nav aria-label=\"Main\"" not in html, "there is no global nav"
+    assert 'class="topbar"' not in html
     assert html.count('role="status"') >= 1 and html.count('aria-live="polite"') == 1
     assert '<a class="skip-link" href="#main">' in html
-    assert re.search(r'<html lang="en" data-theme="[a-z]+" data-layout="[a-z]+">', html)
+    assert re.search(r'<html lang="en" data-theme="[a-z]+">', html)
+    assert 'name="color-scheme" content="light dark"' in html
     assert "https://" not in html.replace("http://www.w3.org", "")    # nothing but the app
 
 
-async def test_colour_scheme_meta_is_followed_by_the_nonced_script(env):
+async def test_the_shell_has_no_inline_script_and_every_script_carries_the_nonce(env):
     client, _ = env
-    html = (await client.get("/")).text
-    m = re.search(r'<meta name="color-scheme" content="light dark">\s*<script nonce="([\w-]+)">(.*?)</script>', html, re.S)
-    assert m, "the inline no-flash script must come right after the meta"
-    script = m.group(2)
-    assert "try{" in script and "catch" in script
-    for key in ("color-scheme", "plexiac.theme", "plexiac.layout"):
-        assert key in script
-    # the same nonce is not reused between requests
-    other = re.search(r'<script nonce="([\w-]+)">', (await client.get("/")).text)
-    assert other.group(1) != m.group(1)
+    r = await client.get("/saved")
+    nonce = re.search(r"'nonce-([\w-]+)'", r.headers["content-security-policy"]).group(1)
+    tags = re.findall(r"<script[ >][^>]*>(.*?)</script>", r.text, re.S)
+    assert tags, "the page loads scripts"
+    assert all(not body.strip() for body in tags), "no inline script"
+    shell = [tag for tag in re.findall(r"<script[ >][^>]*>", r.text) if re.search(r"htmx|keys\.js|ui\.js", tag)]
+    assert len(shell) == 3
+    for tag in shell:       # page scripts are same-origin files; the shell's own carry the nonce too
+        assert f'nonce="{nonce}"' in tag
+    assert "localStorage" not in r.text and "plexiac.theme" not in r.text
+    other = (await client.get("/saved")).headers["content-security-policy"]
+    assert re.search(r"'nonce-([\w-]+)'", other).group(1) != nonce
 
 
 async def test_the_nonce_comes_from_request_state_when_a_middleware_set_it(env):
@@ -74,39 +78,47 @@ async def test_the_nonce_comes_from_request_state_when_a_middleware_set_it(env):
     # the security middleware sits closest to the app, so its nonce wins; page and header must agree
     r = await client.get("/saved")
     nonce = re.search(r"'nonce-([\w-]+)'", r.headers["content-security-policy"]).group(1)
-    assert f'<script nonce="{nonce}">' in r.text
+    assert f'<script type="module" nonce="{nonce}"' in r.text
 
 
-async def test_server_defaults_are_rendered_into_the_page(env):
+async def test_the_household_theme_is_rendered_into_the_page(env):
     client, app = env
-    html = (await client.get("/")).text
-    assert 'data-theme="amber" data-layout="rows"' in html
+    assert 'data-theme="amber"' in (await client.get("/")).text
     settings.set(app.state.con, "default_theme", "violet")
-    settings.set(app.state.con, "default_layout", "panels")
     html = (await client.get("/")).text
-    assert 'data-theme="violet" data-layout="panels"' in html
+    assert 'data-theme="violet"' in html
+    assert "data-layout" not in html
     app.state.con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('setting:default_theme', '\"not-a-theme\"')")
     assert 'data-theme="amber"' in (await client.get("/")).text
 
 
-async def test_nav_marks_the_current_destination(env):
+async def test_a_stored_default_layout_is_ignored(env):
+    """Databases made before the layouts were removed still hold the key; nothing may fail on it."""
+    client, app = env
+    app.state.con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('setting:default_layout', '\"cards\"')")
+    assert "default_layout" not in settings.all(app.state.con)
+    assert "default_layout" not in (await client.get("/api/settings")).json()
+    for path in PAGES:
+        assert (await client.get(path)).status_code == 200
+    r = await client.put("/api/settings", json={"default_theme": "cobalt"})
+    assert r.status_code == 200 and "default_layout" not in r.json()
+
+
+@pytest.mark.parametrize("path", ["/_kit", "/static/js/theme.js", "/static/css/kit.css"])
+async def test_removed_things_are_gone(env, path):
     client, _ = env
-    html = (await client.get("/saved")).text
-    assert re.search(r'<a href="/saved" aria-current="page">', html)
-    assert html.count('aria-current="page"') == 1
+    assert (await client.get(path)).status_code == 404
 
 
-async def test_kit_is_hidden_without_the_dev_flag(env, monkeypatch):
+async def test_the_error_page_uses_the_new_shell(env):
     client, _ = env
-    monkeypatch.delenv("PLEXIAC_DEV", raising=False)
-    assert (await client.get("/_kit")).status_code == 404
-    monkeypatch.setenv("PLEXIAC_DEV", "1")
-    r = await client.get("/_kit")
-    assert r.status_code == 200 and len(re.findall(r"<h1[ >]", r.text)) == 1
+    r = await client.get("/nope", headers={"accept": "text/html"})
+    assert r.status_code == 404
+    assert len(re.findall(r"<h1[ >]", r.text)) == 1 and 'class="bar edit"' in r.text and "Page not found" in r.text
 
 
-@pytest.mark.parametrize("path", ["css/tokens.css", "css/app.css", "js/theme.js", "js/net.js", "js/keys.js",
-                                  "js/ui.js", "vendor/htmx.min.js"])
+@pytest.mark.parametrize("path", ["css/tokens.css", "css/app.css", "css/search.css", "css/editor.css", "css/admin.css",
+                                  "js/net.js", "js/keys.js", "js/ui.js", "vendor/htmx.min.js"])
 async def test_static_files_are_served_and_versioned_ones_are_cached(env, path):
     client, _ = env
     r = await client.get(f"/static/{path}")
@@ -119,14 +131,4 @@ async def test_pages_link_their_assets_with_a_version_and_a_root_path(env):
     client, _ = env
     html = (await client.get("/")).text
     assert re.search(r'href="/static/css/app\.css\?v=[^"]+"', html)
-    assert re.search(r'src="/static/js/theme\.js\?v=[^"]+"', html)
-
-
-async def test_every_theme_is_offered_in_the_appearance_sheet(env):
-    from plexiac.web.themes import THEMES
-    client, _ = env
-    html = (await client.get("/")).text
-    for t in THEMES:
-        assert f'name="theme" value="{t.id}"' in html
-    for layout in ("rows", "cards", "panels"):
-        assert f'name="layout" value="{layout}"' in html
+    assert re.search(r'src="/static/js/ui\.js\?v=[^"]+"', html)
