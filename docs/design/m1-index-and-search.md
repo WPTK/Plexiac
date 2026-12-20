@@ -1,0 +1,242 @@
+# M1 design: index and search
+
+This is the contract for milestone 1. Each module below has one owner and a fixed interface, so the modules
+can be built in parallel. Shared pieces already exist: `textnorm.py`, `db.py` (schema), `models.py`,
+`config.py`, `index/engine.py` (the engine interface).
+
+## Data flow
+
+```
+Plex HTTP API ──> plex/sync ──> item rows ──> crawler ──> subtitles (fetch or extract, parse)
+                                                              │
+                                              index/store.index_item (one transaction)
+                                                              │
+                              cue rows + transcript row + one search document + vocabulary
+                                                              │
+        query ──> index/search ──> engine match ──> rank ──> facets ──> cue locator ──> results
+```
+
+## Rules that apply everywhere
+
+- One SQLite file holds app state and the index. Writes for one item happen in one transaction.
+- Media files are only ever opened for reading. Plex's database file is never read; only its HTTP API.
+- Everything a user can tune is a setting in the `meta` table with a default in code (`settings.py`).
+- No network calls except to the configured Plex server and plex.tv sign-in.
+- Text is normalised only with `textnorm.norm_text`. Index side and query side must agree exactly.
+- Tests run without a Plex server and without media. Use fixtures and fakes.
+
+## `settings.py` (shared, small)
+
+`get(con, name)`, `set(con, name, value)`, `all(con)`, backed by `meta` rows with JSON values and a `DEFAULTS`
+dict. Each module adds its defaults there. Names used below are settings.
+
+## `index/` : store, engine, ranking, facets, typo correction, cue locator
+
+### `index/store.py`
+
+```python
+def index_item(con, engine: TextIndex, item_id: int, cues: list[Cue], *, gap_ms: int) -> None
+def remove_item(con, engine: TextIndex, item_id: int) -> None      # cues, transcript, document; idempotent
+def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the vocab table; returns term count
+```
+
+`index_item` replaces everything for the item inside the caller's transaction:
+
+1. `cue` rows (display text).
+2. The normalised transcript: cue texts through `norm_text`, joined by one space, with a leading and trailing
+   space. Cues whose normalised text is empty are skipped. **When the next cue starts more than `gap_ms`
+   after the previous one ends (setting `scene_gap_ms`, default 6000), write `textnorm.GAP` between them.**
+3. `transcript` row: `norm`, plus two int32 arrays, `starts` (character offset of each kept cue's first word)
+   and `seqs` (that cue's `seq`).
+4. The search document through `engine.replace(item_id, norm)`.
+5. `item.n_cues`, `item.n_tokens` (GAP tokens not counted), `item.indexed_at`.
+
+### `index/sqlite_engine.py` : `SqliteTextIndex(con)` implements `TextIndex`
+
+- Table `doc` (FTS5, contentless, `rowid = item.id`).
+- `match_phrase`: `SELECT rowid, bm25(doc) FROM doc WHERE doc MATCH '"w1 w2 w3"'` (append ` *` for prefix).
+  FTS5 has no function that returns the phrase count, so **recover it from the BM25 score**. FTS5 computes, for
+  a single phrase, `score = -idf * tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avgdl))` with `k1 = 1.2`,
+  `b = 0.75`, `idf = max(1e-6, ln((N - n + 0.5) / (n + 0.5)))`, where `N` is the row count, `n` the number of
+  matching rows, `dl` the document's token count and `avgdl` the mean. All of those are known (`dl` from
+  FTS5's own `doc_docsize`, or kept in memory), so `tf` can be solved for and rounded. Measured on a 27,000-item
+  index: the recovered count matched a brute-force count on every sampled row, including when idf is clamped
+  (`n > N / 2`); for words that occur hundreds of times per item the value before rounding drifts by up to
+  0.4, so treat very large counts as approximate. Cover both cases in tests. Adding `bm25()` roughly doubles
+  the query time on the most common phrases (about 50 to 105 ms at that scale), which is the reason for the
+  match cache in `search.py`.
+- `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`.
+- `has_term`, `terms`: through an `fts5vocab` table (`row` type). Exclude `textnorm.GAP`.
+
+### `index/facets.py` : `ItemFacets`
+
+Built from the `item` and `library` tables into numpy arrays; rebuilt when the item table changes (a
+generation counter in `meta`, bumped by sync and by `index_item`).
+
+```python
+class ItemFacets:
+    @classmethod
+    def load(cls, con) -> "ItemFacets"                       # only items with gone = 0 in enabled libraries
+    def mask(self, filters: dict[str, list[str]], skip: str | None = None) -> np.ndarray | None
+    def counts(self, matched: np.ndarray, filters, top: int = 30) -> dict[str, list[tuple[str, int]]]
+    def rows(self, item_ids: np.ndarray) -> np.ndarray       # item id -> row index
+```
+
+Facets are `models.FACETS`. Counts are items. Values inside one facet are OR-ed, facets are AND-ed, and a
+facet's own selection does not narrow its own counts. `season` values look like `Show Name - S02`. `decade`
+looks like `1990s`. `watched` is `watched` / `unwatched`. Selected values are always returned even when their
+count is outside the top N.
+
+### `index/speller.py` : typo correction
+
+```python
+class Speller:
+    @classmethod
+    def load(cls, con, min_docs: int = 2) -> "Speller"       # from the vocab table, lazily, on first use
+    def suggest(self, word: str, limit: int = 3) -> list[str]
+def candidates(words: list[str], engine: TextIndex, speller: Speller, cap: int = 10) -> Iterator[list[str]]
+```
+
+- **A word that exists in the index (`engine.has_term`) is never changed.** Names and slang are safe.
+- Only unknown words get suggestions: optimal string alignment distance 1 for words under 8 letters, 2 for
+  longer ones, ordered by distance and then by how many items contain the suggestion.
+- Suggestions come from terms found in at least `min_docs` items, so a typo in one subtitle file is not offered.
+- Memory: test with a synthetic vocabulary of 1.5 million terms (three times the benchmark's) and record the
+  resident memory and the lookup time in the pull request.
+
+### `index/locator.py` : from items to exact cues
+
+```python
+def locate(con, item_id: int, words: list[str], *, prefix: bool = False, max_span: int = 3,
+           limit: int = 50) -> tuple[int, list[Occurrence]]          # (total occurrences, first `limit`)
+def locate_near(con, item_id: int, words: list[str], distance: int, limit: int = 50) -> tuple[int, list[Occurrence]]
+```
+
+Reads the item's `transcript` row, finds every occurrence of the word run in `norm` (word boundaries are
+spaces), maps each to its cue with a binary search on `starts`, and rejects a match that runs across more than
+`max_span` cues. A GAP token can never be inside a match because query words cannot contain it. Each
+`Occurrence` carries the start cue, the end cue, the start and end times (with the item's `sub_offset_ms`
+applied) and the display text of the cues involved.
+
+It has its own benchmark (`bench/`): time per item and per 20-item page.
+
+### `index/search.py` : the public entry point
+
+```python
+class Searcher:
+    def __init__(self, con, engine: TextIndex): ...
+    def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False,
+               page: int = 1, page_size: int = 20, more_per_item: int = 10) -> SearchResult
+```
+
+1. Normalise the text to words. Empty query: no text match, all items match (browse by facet), ordered by
+   title.
+2. **Exact**: `engine.match_phrase(words, prefix)`.
+3. If nothing matched: **corrected**: try `speller.candidates(...)` in order; first candidate with a match wins.
+4. If still nothing and there are at least two words: **near**: `engine.match_near(words, near_distance)`
+   (setting, default 12).
+5. **Rank** (exact and corrected): `score = tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avgdl))` with our
+   own `k1 = 1.2` and **`b = 0.15`** (setting `rank_length_normalisation`), so a two-hour film is not
+   penalised against a 22-minute episode. Ties: more occurrences, then title. Near mode: the engine's score.
+6. **Facets**: `ItemFacets.counts(matched, filters)`; apply the filter mask to the matched set.
+7. **Locate**: for the items on the requested page only, `locator.locate(...)`; `best` is the first
+   occurrence, `more` the next `more_per_item`, and `Hit.occurrences` the locator's total.
+8. `timings_ms` has `match`, `rank`, `facets`, `locate`, `total`.
+
+**Match cache.** Changing a filter or the page repeats the same text match. Keep the last 64 match results
+(item ids and counts) keyed by mode, words and prefix flag, and drop the cache when the index generation
+changes. Facet clicks and paging then skip the engine entirely.
+
+## `subtitles/` : selection, fetching, extraction, parsing
+
+```python
+# select.py
+def choose_track(tracks: list[SubtitleTrack], has_closed_captions: bool, prefer_sdh: bool = False) -> TrackChoice
+# parse.py
+def parse(data: bytes, codec_hint: str | None = None, *, strip_sdh: bool = False) -> list[Cue]
+# extract.py
+async def extract_embedded(path: Path, stream_index: int, *, readrate: float | None, timeout_s: float) -> bytes
+```
+
+- `choose_track`: English text tracks only (`eng`/`en*`; unlabelled text tracks count as a last resort). Never
+  forced tracks; never titles containing "commentary", "signs" or "songs". Plain before SDH unless
+  `prefer_sdh`. A track Plex can serve (`key` set) beats an embedded one of the same quality. Result states:
+  `api`, `embedded`, `bitmap` (only image tracks), `captions` (only closed captions in the video), `foreign`
+  (only other languages), `none`. The `reason` is one plain sentence.
+- `parse`: detect the encoding (BOM, then charset-normalizer), parse SRT, ASS/SSA, WebVTT, MicroDVD and timed
+  text with pysubs2, drop comments and drawings, strip markup, tidy with `display_text`, sort by start, drop
+  empty and immediately repeated lines, clamp negative and overlapping times. `strip_sdh` removes bracketed
+  sound descriptions, speaker labels (`MAN:`) and music-note lines.
+- `extract_embedded`: `ffmpeg -nostdin -v error [-readrate R] -i FILE -map 0:<index> -c:s srt|ass -f ... pipe:1`,
+  media opened read-only, output captured from stdout (nothing written next to the media), killed on timeout
+  or cancellation. `readrate` is how the crawler slows reading while someone is watching.
+
+## `plex/` : client and sync
+
+```python
+# client.py
+class PlexClient:                                   # async, httpx, JSON (Accept: application/json)
+    def __init__(self, base_url: str, token: str, client_id: str, transport=None): ...
+    async def identity(self) -> dict                # machine identifier, version
+    async def libraries(self) -> list[dict]         # video libraries only: key, title, kind, locations
+    async def shows(self, library_key: str) -> dict[str, dict]            # rating key -> genres, cast, collections, studio, year
+    async def items(self, library_key: str, kind: str, page_size: int = 500) -> AsyncIterator[PlexItem]
+    async def item(self, rating_key: str) -> PlexItem | None
+    async def subtitle_bytes(self, stream_key: str) -> bytes
+    async def sessions(self) -> list[dict]          # active playback: state, transcode or direct, video decision
+# auth.py : plex.tv PIN sign-in with Plexiac's own client identifier (stored in meta)
+async def start_pin(client_id: str) -> PinRequest   # id, code, the URL the user opens
+async def poll_pin(client_id: str, pin_id: int) -> str | None            # token once the user approved
+async def servers(client_id: str, token: str) -> list[dict]             # the account's servers and their addresses
+# sync.py
+async def sync_library(con, client: PlexClient, library_id: int) -> SyncStats   # added, changed, gone, unchanged
+def map_path(plex_path: str, mappings: list[tuple[str, str]]) -> Path | None    # Plex's path -> path under the media mount
+def check_paths(con, cfg) -> dict[int, bool]                                    # per library: is a sample file readable
+```
+
+- Choose one media version per item: SDR before HDR, then 1080p, then the smallest file.
+- Episodes inherit genres, collections, studio and main cast from their show; episode cast is added after it.
+- `sync_library` upserts `item` rows, marks items missing from Plex as `gone` and removes them from the index,
+  and decides `sub_state` with `choose_track`. An item whose `sub_fingerprint` (file path, size, chosen
+  stream) is unchanged is not touched: a second sync of an unchanged library writes nothing.
+- Items needing subtitles get a `job` row: lane `api` or `embedded`; priority from last viewed and added dates.
+- Path mapping handles Plex servers on any OS (backslashes, drive letters) and is a setting (`path_mappings`).
+- Never send the server's own token to plex.tv, and never reuse another app's client identifier.
+
+## `crawler/` : the background indexer
+
+```python
+# throttle.py : pure functions, fully unit tested
+def decide(sessions: list[dict], now: datetime, s: ThrottleSettings) -> Decision   # run | slow | pause, with a reason
+# worker.py
+class Crawler:
+    def __init__(self, cfg, con_factory, client_factory): ...
+    async def run(self) -> None        # until cancelled; resumes interrupted jobs at start
+    def status(self) -> dict           # state, reason, current item, counts per lane, rate
+    def pause(self) / resume(self)     # manual switch from the status page
+```
+
+- Lane `api` (small downloads) drains first, then lane `embedded` (reads whole files).
+- Throttle settings and defaults: `slow_at_streams` 1, `pause_at_streams` 3, `pause_on_transcode` true,
+  `slow_readrate` 16 (times real time), `idle_workers` 2, `quiet_hours` (a list of `HH:MM-HH:MM` ranges in
+  which the embedded lane does not run; empty by default), `sessions_poll_s` 20.
+- A failed job is retried twice with backoff, then marked `failed` with the reason and skipped.
+- Each finished item is indexed in its own transaction; the vocabulary is refreshed after a batch and when
+  the queue empties.
+- Coverage numbers (`coverage.py`): per library, counts by `sub_state` and source; each bucket can list items.
+
+## `web/` and `cli.py`
+
+- `web/app.py`: FastAPI app factory; starts the crawler on startup, stops it on shutdown (SIGTERM is graceful).
+- JSON API for M1 (pages come in M3): `GET /healthz`, `GET /api/search`, `GET /api/items/{id}`,
+  `GET /api/items/{id}/cues?around=<seq>`, `GET /api/status`, `GET /api/coverage`, `GET/PUT /api/settings`,
+  `GET/POST/DELETE /api/presets`, `POST /api/crawler/pause|resume`, `POST /api/sync`.
+- Filters arrive as repeated query parameters: `f.show=A&f.show=B&f.genre=Comedy`.
+- `cli.py`: `plexiac serve`, `plexiac sync`, `plexiac index-status`.
+
+## `bench/` : measurements that go in pull requests
+
+`bench/search_bench.py` loads a corpus (a generator for a synthetic one is included; a private real one can be
+pointed at with a path), builds the index through `index_item`, and runs the query classes from the bake-off
+through `Searcher.search`, reporting median, 95th percentile and worst per class and the time spent in each
+stage including the cue locator.
