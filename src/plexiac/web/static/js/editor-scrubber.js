@@ -31,6 +31,7 @@ export function createScrubber({ root, itemId, durationMs, t, href, onPreview, o
   let urls = [];                   // and their addresses
   let now = t;
   let dragging = false;
+  let previewed = false;           // the drag showed a small frame, so the exact one is still owed
   const last = () => (durationMs > 0 ? durationMs - 1 : Infinity);
 
   function paint() {
@@ -81,17 +82,22 @@ export function createScrubber({ root, itemId, durationMs, t, href, onPreview, o
 
   function preview() {
     const i = nearestIndex(times, now);
-    if (i >= 0) onPreview(urls[i]);
+    if (i >= 0) { onPreview(urls[i]); previewed = true; }
   }
 
   function commit(speak = false) {
+    previewed = false;
     onCommit(now);
     if (speak) announce(formatClock(now, true));
   }
 
   // dragging and tapping the strip
   range.addEventListener("pointerdown", () => { dragging = true; });
-  const endDrag = () => { dragging = false; };
+  const endDrag = () => {
+    dragging = false;
+    // Dragging away and back to the start fires no "change"; once that event has had its turn, ask for the exact frame.
+    setTimeout(() => { if (previewed) commit(true); }, 0);
+  };
   window.addEventListener("pointerup", endDrag);
   window.addEventListener("pointercancel", endDrag);
   range.addEventListener("input", () => {

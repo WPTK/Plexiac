@@ -411,6 +411,30 @@ def test_dragging_shows_a_small_frame_and_the_exact_one_is_asked_for_on_release(
     assert address_t(page) > 9000
 
 
+def test_dragging_away_and_back_to_the_start_still_asks_for_the_exact_frame(page_wide, app_url):
+    """No "change" event fires when the value ends where the drag began, so release itself must ask for the picture."""
+    page = page_wide
+    open_editor(page, app_url, t=9000)
+    page.wait_for_function("() => document.querySelectorAll('#thumbs img').length === 12")
+    page.evaluate("() => { document.getElementById('scrubber').step = '1000'; }")   # coarse steps: coming back lands on the same value
+    track = page.locator("#track").bounding_box()
+    y = track["y"] + track["height"] / 2
+    start_x = track["x"] + track["width"] * (page.evaluate("() => { const r = document.getElementById('scrubber'); return (r.value - r.min) / (r.max - r.min); }"))
+    page.mouse.move(start_x, y)
+    page.mouse.down()
+    page.mouse.move(start_x + track["width"] * 0.3, y, steps=8)
+    assert "h=120" in page.locator("#pic").get_attribute("src"), "a small frame stands in while dragging"
+    page.mouse.move(start_x, y, steps=8)
+    asked: list[int] = []
+    page.on("request", lambda r: asked.append(json.loads(r.post_data)["t"]) if r.url.endswith("/api/meme") and r.method == "POST" else None)
+    page.mouse.up()
+    wait_for_picture(page)
+    assert len(asked) == 1, "the full picture is asked for once, on release"
+    with page.expect_download() as download:
+        page.locator("[data-act=save]").click()
+    assert download.value.suggested_filename.endswith(".jpg")
+
+
 def test_a_tap_on_the_strip_moves_there(page_wide, app_url):
     page = page_wide
     open_editor(page, app_url, t=9000)
@@ -549,13 +573,62 @@ def test_subtitle_timing_moves_the_lines_and_the_caption_follows(scratch_app_url
 def test_a_timing_change_that_fails_keeps_the_old_value(scratch_app_url, page_wide):
     page = page_wide
     open_editor(page, scratch_app_url, t=2000, item=1)
-    page.route("**/api/items/*/offset", lambda route: route.fulfill(status=500, content_type="application/json", body='{"error": "no"}'))
+    failing = {"on": True}
+
+    def answer(route):
+        if failing["on"]:
+            route.fulfill(status=500, content_type="application/json", body='{"error": "no"}')
+        else:
+            route.continue_()
+
+    page.route("**/api/items/*/offset", answer)
     page.locator("[data-open-sheet=options]").click()
     page.locator("[data-shift='250']").click()
-    page.wait_for_function("() => document.getElementById('live').textContent.includes('timing')")
+    expect(page.locator("#timing-error")).to_be_visible()
+    expect(page.locator("#timing-error")).to_have_text("Couldn't change the timing")
+    expect(page.locator("#shift")).to_be_hidden()
+    failing["on"] = False
+    page.locator("[data-shift='250']").click()
+    expect(page.locator("#shift")).to_have_text("0.25 s later")
+    expect(page.locator("#timing-error")).to_be_hidden()
+    page.locator("[data-shift='0']").click()
     expect(page.locator("#shift")).to_be_hidden()
     page.unroute("**/api/items/*/offset")
     forgive(page, 500)
+
+
+def test_a_line_in_arabic_reads_from_the_right(page_wide, app_url):
+    def arabic(route):
+        response = route.fetch()
+        body = re.sub(r'("end_ms": \d+, "seq": 0, "start_ms": \d+, "text": )"[^"]*"',
+                      lambda m: m.group(1) + '"\u0627\u0644\u0636\u0628\u0627\u0628"', response.text())
+        route.fulfill(response=response, body=body)
+
+    page_wide.route(re.compile(r"/edit/\d+\?"), arabic)
+    open_editor(page_wide, app_url, t=5000)
+    text = page_wide.locator("#script button[data-seq='0'] span")
+    expect(text).to_have_text("الضباب")
+    expect(text).to_have_attribute("dir", "auto")
+    assert text.evaluate("el => getComputedStyle(el).direction") == "rtl"
+    page_wide.unroute(re.compile(r"/edit/\d+\?"))
+
+
+def test_going_away_and_back_keeps_the_moment_the_address_and_the_caption(page_wide, app_url):
+    page = page_wide
+    open_editor(page, app_url, t=5000)
+    page.locator("#scrubber").focus()
+    page.keyboard.press("PageDown")
+    page.locator("#caption").fill("left as it was")
+    wait_for_picture(page)
+    page.wait_for_function("() => document.getElementById('pic').alt.includes('left as it was')")
+    clock, t = clock_text(page), address_t(page)
+    assert t == 4000
+    page.goto(f"{app_url}/search?q=you", wait_until="domcontentloaded")
+    page.go_back(wait_until="domcontentloaded")
+    page.locator("#script button").first.wait_for()
+    assert address_t(page) == t
+    assert clock_text(page) == clock
+    expect(page.locator("#caption")).to_have_value("left as it was")
 
 
 # --- keyboard and the way back ------------------------------------------------------------------------------------------------

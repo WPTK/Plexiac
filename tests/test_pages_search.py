@@ -182,7 +182,7 @@ async def test_a_hit_after_an_offset_uses_the_shifted_time_everywhere(site):
     api1 = (await site.get("/api/search", params={"q": "robot"})).json()["hits"][0]["best"]["start_ms"]
     assert api1 == api0 + 500
     builder = (await site.get(f"/make/meme?item={item}&t={meme2}", follow_redirects=True)).text
-    assert f"/api/frame?item={item}&amp;t={meme2}" in builder or f"/api/frame?item={item}&t={meme2}" in builder
+    assert f"/api/frame?item={item}&amp;t={meme2}&amp;h=720" in builder
 
 
 def _with_extras(site, **extras):

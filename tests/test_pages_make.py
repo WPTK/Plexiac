@@ -163,6 +163,8 @@ def test_restore_from_params_reads_both_shapes_and_old_rows():
     assert pages_make.restore_from_params({"t": 5, "caption": "hi", "position": "top", "size": "small"}) == \
         {"t": 5, "caption": "hi", "position": "top", "size": "small"}
     assert pages_make.restore_from_params({"t": 1, "boxes": [], "height": 700})["caption"] == ""
+    long = {"boxes": [{"text": "x" * (pages_make.MAX_CAPTION + 50), "position": "top"}]}
+    assert pages_make.restore_from_params(long)["caption"] == "x" * pages_make.MAX_CAPTION
     assert pages_make.restore_from_params({"t": 1, "height": 700})["size"] == "medium"
     assert pages_make.restore_from_params("junk") == {} and pages_make.restore_from_params({"t": "x"}) == {}
 

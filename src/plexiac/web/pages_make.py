@@ -137,7 +137,7 @@ def restore_from_params(params: Any) -> dict[str, Any]:
     boxes = params.get("boxes")
     if isinstance(boxes, list):
         box = boxes[0] if boxes and isinstance(boxes[0], dict) else None
-        out["caption"] = str(box.get("text", "")) if box else ""
+        out["caption"] = str(box.get("text", ""))[:MAX_CAPTION] if box else ""
         if box and box.get("position") in POSITIONS:
             out["position"] = box["position"]
     if isinstance(params.get("caption"), str):
@@ -204,7 +204,7 @@ async def editor_page(request: Request, item: Whole, t: Whole | None = None, mod
     response = render(request, "edit.html", title=data["item"]["title"], nav="search", data=data,
                       caption=data["caption"],
                       frame_src=f"{url(request, '/api/frame')}?item={item}&t={data['t']}&h=720",
-                      hold_label="Press and hold the picture to share or copy it")
+                      hold_label="Press and hold the picture to share or copy it.")
     response.headers["Vary"] = "Sec-Fetch-Site"
     return response
 

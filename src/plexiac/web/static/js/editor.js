@@ -31,6 +31,14 @@ const state = {
 const captionBox = document.getElementById("caption");
 const img = document.getElementById("pic");
 
+// Coming back to this entry (Back from another page) reopens the caption as it was left; the address keeps the moment.
+const left = history.state;
+if (left && typeof left.caption === "string" && left.t === data.t) {
+  state.caption = left.caption;
+  state.captionAuto = left.captionAuto === true;
+  captionBox.value = left.caption;
+}
+
 const picture = createPicture({
   img, figure: img.closest("figure"), fail: document.getElementById("pic-fail"),
   retry: document.getElementById("pic-retry"), href,
@@ -52,7 +60,7 @@ function touch() {
   const url = new URL(location.href);
   url.searchParams.set("t", String(state.t));
   url.searchParams.delete("saved");                // the piece is no longer the saved one once it changes
-  try { history.replaceState(history.state, "", url); } catch { /* the address stays as it was */ }
+  try { history.replaceState({ t: state.t, caption: state.caption, captionAuto: state.captionAuto }, "", url); } catch { /* the address stays as it was */ }
 }
 
 function draw({ now = false } = {}) {

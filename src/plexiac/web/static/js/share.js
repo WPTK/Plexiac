@@ -91,7 +91,7 @@ export function sendRow(root) {
       hint = document.createElement("p");
       hint.className = "hint";
       hint.dataset.hold = "";
-      hint.textContent = "Press and hold the picture to share or copy it";
+      hint.textContent = "Press and hold the picture to share or copy it.";
       holder.after(hint);
     } else if (!wantHint && hint) {
       hint.remove();

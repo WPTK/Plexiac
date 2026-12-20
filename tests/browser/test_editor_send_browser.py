@@ -156,7 +156,7 @@ def test_on_a_plain_http_address_save_is_the_main_button_and_one_line_says_press
         save = page.locator("[data-act=save]")
         assert "main" in save.get_attribute("class").split()
         assert page.locator(".btn.main:visible").count() == 1
-        expect(page.locator(".make .hint")).to_have_text("Press and hold the picture to share or copy it")
+        expect(page.locator(".make .hint")).to_have_text("Press and hold the picture to share or copy it.")
         assert page.locator("#pic").get_attribute("src").startswith("blob:"), "the picture on screen is the finished file"
         with page.expect_download() as download:
             save.click()
