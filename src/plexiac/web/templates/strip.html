@@ -1,9 +1,92 @@
 {% extends "base.html" %}
-{% block main %}
-<div class="page">
-  <div class="page-head">
-    <h1>Strip</h1>
-    <p>The strip builder will be here.</p>
+{% from "_ui.html" import icon %}
+{% from "_caption_fields.html" import style_fields %}
+{% from "_outputbar.html" import outputbar %}
+
+{% macro panel(i, p, number=1) %}
+<li class="panel" data-panel>
+  <input type="hidden" name="pt-{{ i }}" value="{{ p.t }}" data-pt>
+  <input type="hidden" name="pseq-{{ i }}" value="{{ p.seq if p.seq is not none else '' }}" data-pseq>
+  <div class="panel-pic">
+    <div class="thumb"><img src="{{ p.frame_src }}" alt="Picture for this panel" width="320" height="180" loading="lazy" decoding="async"></div>
+    <span class="thumb-badge tc" data-ptc>{{ p.tc }}</span>
   </div>
+  <div class="panel-body">
+    <h3 class="panel-title">Panel <span data-pn>{{ number }}</span></h3>
+    <div class="field">
+      <label class="field-label" for="ptext-{{ i }}">Words</label>
+      <input class="input" type="text" id="ptext-{{ i }}" name="ptext-{{ i }}" value="{{ p.text }}" maxlength="300" autocomplete="off" enterkeyhint="done" data-ptext>
+    </div>
+    <div class="cluster" role="group" aria-label="Choose the picture for this panel">
+      <button class="btn btn-sm" type="button" data-step="-1000">-1 s</button>
+      <button class="btn btn-sm" type="button" data-step="-42">-1 frame</button>
+      <button class="btn btn-sm" type="button" data-step="42">+1 frame</button>
+      <button class="btn btn-sm" type="button" data-step="1000">+1 s</button>
+    </div>
+    <div class="cluster" role="group" aria-label="Order and removal">
+      <button class="btn btn-sm" type="button" data-up>{{ icon("chevron", "icon-up") }}<span>Move up</span></button>
+      <button class="btn btn-sm" type="button" data-down>{{ icon("chevron") }}<span>Move down</span></button>
+      <button class="btn btn-quiet btn-sm" type="button" data-remove>{{ icon("trash") }}<span>Remove</span></button>
+    </div>
+  </div>
+</li>
+{% endmacro %}
+
+{% block css %}<link rel="stylesheet" href="{{ static('css/make.css') }}">{% endblock %}
+{% block main %}
+<div class="page make" data-make="strip">
+  <div class="page-head">
+    <a class="btn btn-link back" href="{{ url('/scene/' ~ item.id) }}?t={{ t }}">{{ icon("back") }}<span>Back to the scene</span></a>
+    <h1>Make a strip</h1>
+    <p class="source"><span class="source-title">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc">{{ tc }}</span></p>
+  </div>
+
+  <form class="two-col make-form" id="make-form" method="post" action="{{ url('/make/strip') }}" novalidate>
+    <input type="hidden" name="item" value="{{ item.id }}">
+    <input type="hidden" name="t" value="{{ t }}" data-t>
+
+    <div class="stack make-stage">
+      <figure class="stage stage-strip" id="stage" data-stage>
+        {% if result and result.src %}
+        <img class="stage-img" id="preview" src="{{ result.src }}" alt="The finished strip">
+        {% else %}
+        <img class="stage-img" id="preview" src="{{ panels[0].frame_src }}" alt="The first panel. The whole strip appears after a moment.">
+        {% endif %}
+        <p class="stage-busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span>Updating the picture</p>
+      </figure>
+      <div id="make-notice" role="alert">
+        {% if result and result.error %}
+        <div class="notice notice-danger">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">The picture could not be made</span><span>{{ result.error }}</span></div></div>
+        {% endif %}
+      </div>
+      {{ outputbar(panels[0].frame_src, "strip.jpg", keep=True) }}
+    </div>
+
+    <div class="stack controls">
+      <p class="muted">A strip has two to four panels. Each panel is one picture with its own words.</p>
+      <div class="cluster">
+        <button class="btn" type="button" id="add-before" hidden>{{ icon("plus") }}<span>Add the line before</span></button>
+      </div>
+      <ol class="panels" id="panels" role="list">
+        {% for p in panels %}
+        {{ panel(loop.index0, p, loop.index) }}
+        {% endfor %}
+      </ol>
+      <div class="cluster">
+        <button class="btn" type="button" id="add-after" hidden>{{ icon("plus") }}<span>Add the line after</span></button>
+      </div>
+      {{ style_fields(style) }}
+      <div class="cluster" data-nojs-only>
+        <button class="btn btn-primary" type="submit">Make the picture</button>
+        <p class="field-help">Adding panels and changing the frame need scripts.</p>
+      </div>
+    </div>
+  </form>
+
+  <template id="panel-template">
+    {{ panel("__N__", {"t": 0, "seq": none, "text": "", "frame_src": "", "tc": ""}, 1) }}
+  </template>
+  <script type="application/json" id="make-data">{{ data|tojson }}</script>
 </div>
 {% endblock %}
+{% block js %}<script type="module" src="{{ static('js/make.js') }}"></script>{% endblock %}

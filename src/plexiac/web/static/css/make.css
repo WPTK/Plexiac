@@ -1,0 +1,101 @@
+/* Builders (meme, strip, clip) and the saved gallery. Design tokens only, no literal colours. */
+
+.make [hidden], .saved [hidden], .saved-item [hidden], .output [hidden] { display: none !important; }
+
+.make .back, .saved-item .back { justify-self: start; }
+.source { display: flex; flex-wrap: wrap; gap: .25rem .75rem; align-items: baseline; color: var(--muted); }
+.source-title { color: var(--text); font-weight: 650; }
+.section-title { font-size: 1.05rem; margin: 0; }
+
+.make-form { align-items: start; }
+.make-stage, .controls { min-inline-size: 0; }
+.controls { align-content: start; container-type: inline-size; }
+
+/* The picture. Its ratio follows the real picture once it has loaded; 16:9 until then, so nothing jumps. */
+.stage {
+  position: relative; margin: 0; inline-size: 100%;
+  aspect-ratio: var(--ar, 16 / 9);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden;
+  touch-action: manipulation;
+}
+.stage-img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: contain; display: block; }
+.stage-strip { max-block-size: 80vh; }
+.stage[aria-busy="true"] .stage-img { opacity: .8; }
+.stage-busy {
+  position: absolute; inset-block-start: .5rem; inset-inline-start: .5rem; margin: 0; z-index: 3;
+  display: inline-flex; align-items: center; gap: .5rem; padding: .3rem .7rem; border-radius: var(--radius-pill);
+  background: var(--surface); color: var(--text); border: 1px solid var(--line); font-size: .875rem;
+}
+.spinner {
+  inline-size: .9rem; block-size: .9rem; border-radius: 50%; border: 2px solid var(--line); border-block-start-color: var(--accent);
+  animation: make-spin .8s linear infinite;
+}
+@keyframes make-spin { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .spinner { animation: none; border-color: var(--accent); } }
+
+/* Markers for free text boxes: a 44 px target around a small handle. */
+.stage-markers { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.marker {
+  --x: .5; --y: .5;
+  position: absolute; inset-inline-start: calc(var(--x) * 100%); inset-block-start: calc(var(--y) * 100%);
+  transform: translate(-50%, -50%); inline-size: 2.75rem; block-size: 2.75rem; padding: 0; pointer-events: auto;
+  border-radius: 50%; border: 2px solid var(--on-accent); background: var(--accent); color: var(--on-accent);
+  font-weight: 700; cursor: grab; touch-action: none; opacity: .9;
+}
+.marker[data-dragging="true"] { cursor: grabbing; opacity: 1; }
+.marker:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+
+.nudge { display: grid; grid-template-columns: repeat(auto-fit, minmax(5.75rem, 1fr)); gap: var(--space-2); }
+.nudge .btn { inline-size: 100%; }
+
+/* Caption fields */
+.capbox, .capstyle { display: grid; gap: var(--space-3); margin: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); min-inline-size: 0; }
+.capbox.is-active { border-color: var(--accent); }
+.capbox legend, .capstyle legend { padding-inline: .35rem; font-weight: 650; }
+.capbox .seg { inline-size: 100%; }
+
+/* Strip panels */
+.panels { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-3); counter-reset: none; }
+.panel { display: grid; grid-template-columns: minmax(0, 9rem) minmax(0, 1fr); gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.panel-pic { position: relative; align-self: start; }
+.panel-body { display: grid; gap: var(--space-3); min-inline-size: 0; }
+.panel-title { margin: 0; font-size: 1rem; }
+.icon-up { transform: rotate(180deg); }
+@container (max-width: 34rem) { .panel { grid-template-columns: 1fr; } .panel-pic { max-inline-size: 14rem; } }
+
+/* Clip */
+.filmstrip { --from: 0; --to: 1; position: relative; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--surface); }
+.filmstrip-frames { list-style: none; margin: 0; padding: 0; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; min-block-size: 3.5rem; }
+.filmstrip-frames li { min-inline-size: 0; aspect-ratio: 16 / 9; background: var(--field); }
+.filmstrip-frames img { display: block; inline-size: 100%; block-size: 100%; object-fit: cover; }
+.filmstrip-range {
+  position: absolute; inset-block: 0; pointer-events: none;
+  inset-inline-start: calc(var(--from) * 100%); inline-size: calc((var(--to) - var(--from)) * 100%);
+  border-inline: 3px solid var(--accent); background: var(--accent); background: color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-2); }
+.lines li { display: grid; grid-template-columns: 3.5rem minmax(0, 1fr); gap: var(--space-2); padding: .4rem .6rem; border-inline-start: 3px solid var(--accent); background: var(--surface); }
+.lines .tc, .tc { font-variant-numeric: tabular-nums; color: var(--muted); }
+.fine { display: grid; gap: var(--space-3); padding-block: var(--space-3); }
+.fine-label { min-inline-size: 7rem; }
+.result-media { margin: 0; display: grid; justify-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
+.result-el { display: block; max-inline-size: 100%; max-block-size: 70vh; block-size: auto; }
+.result-facts { margin: 0; }
+
+
+/* Saved */
+.saved-grid { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--space-4); grid-template-columns: repeat(auto-fill, minmax(10.5rem, 1fr)); }
+.saved-card { min-inline-size: 0; }
+.saved-link { display: grid; gap: .35rem; color: inherit; text-decoration: none; border-radius: var(--radius); }
+.saved-link:hover .saved-title { text-decoration: underline; }
+.saved-link:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; }
+.saved-title { font-weight: 650; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.saved-meta { color: var(--muted); font-size: .875rem; }
+.saved-more { display: grid; justify-items: center; }
+.saved-media { align-self: start; }
+.danger-zone { display: grid; gap: var(--space-2); margin-block-start: var(--space-5); padding-block-start: var(--space-4); border-block-start: 1px solid var(--line); }
+.danger-zone .btn { justify-self: start; }
+.saved-item .notice .cluster { margin-block-start: var(--space-2); }
+
+.caption-stack { padding-block: var(--space-3); }
+.back { min-block-size: var(--target-size); }
