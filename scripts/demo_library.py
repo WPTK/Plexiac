@@ -4,7 +4,9 @@
     python scripts/demo_library.py --data-dir ./demo-data [--episodes 3] [--from-dir ./my-clips]
 
 Then serve it with `python scripts/screenshots.py` or point `PLEXIAC_DATA_DIR` at it. With --from-dir the folder holds
-video files with a .srt of the same base name and an optional demo.json describing them.
+video files with a .srt (or .<lang>.srt) of the same base name and an optional films.json describing them by base name:
+{"name": {"title", "year", "genres", "directors", "studio", "credit", "show", "episodes": [{"title", "start", "end"}]}}.
+A film with "episodes" (seconds) is cut into parts by stream copy and shown as a show; nothing is re-encoded.
 """
 from __future__ import annotations
 

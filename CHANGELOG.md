@@ -6,6 +6,13 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Maintenance
+
+- The demo library can be built from real films: `scripts/demo_library.py --from-dir` reads video files with a
+  `<name>.srt` or `<name>.<lang>.srt` next to them and a `films.json` (title, year, credit line). A film listed with
+  `episodes` is cut into parts by stream copy (no re-encode) and shown as a show. `scripts/screenshots.py --set public`
+  writes the README pictures into `docs/img/`.
+
 ### Fixed (web interface)
 
 - Back and Forward no longer break the search page: the history snapshot cache is off, so each step loads the address
