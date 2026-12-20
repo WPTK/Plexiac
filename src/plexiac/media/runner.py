@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from dataclasses import dataclass, field
 
 TAIL_BYTES = 2048
@@ -106,17 +107,25 @@ class Runner:
         return {"running": self._running, "waiting": self._pending, **self._counts}
 
     async def run(self, args: list[str], *, timeout_s: float, cancel: asyncio.Event | None = None,
-                  key: str | None = None, capture_stdout: bool = False, low_priority: bool = True) -> bytes:
-        """Run ffmpeg with `args`. Returns stdout when asked for, else b""."""
-        return await self._submit(self.ffmpeg, _FFMPEG_PREFIX, args, timeout_s, cancel, key, capture_stdout, low_priority)
+                  key: str | None = None, capture_stdout: bool = False, low_priority: bool = True,
+                  on_start: Callable[[int], None] | None = None) -> bytes:
+        """Run ffmpeg with `args`. Returns stdout when asked for, else b"".
+
+        `on_start(pid)` is called once the process exists (only for the caller that started a shared run);
+        the benchmark uses it to sample the process's memory.
+        """
+        return await self._submit(self.ffmpeg, _FFMPEG_PREFIX, args, timeout_s, cancel, key, capture_stdout, low_priority,
+                                  on_start)
 
     async def probe_json(self, args: list[str], *, timeout_s: float = 15) -> dict:
         """Run ffprobe with JSON output and return the parsed document."""
-        out = await self._submit(self.ffprobe, _FFPROBE_PREFIX, ["-of", "json", *args], timeout_s, None, None, True, True)
+        out = await self._submit(self.ffprobe, _FFPROBE_PREFIX, ["-of", "json", *args], timeout_s, None, None, True, True,
+                                 None)
         return json.loads(out)
 
     async def _submit(self, binary: str, prefix: list[str], args: list[str], timeout_s: float,
-                      cancel: asyncio.Event | None, key: str | None, capture_stdout: bool, low_priority: bool) -> bytes:
+                      cancel: asyncio.Event | None, key: str | None, capture_stdout: bool, low_priority: bool,
+                      on_start: Callable[[int], None] | None) -> bytes:
         flight = self._flights.get(key) if key else None
         if flight is None:
             if self._running + self._pending >= self.workers + self.queue_limit:
@@ -124,7 +133,7 @@ class Runner:
             flight = _Flight(key)
             self._pending += 1
             flight.task = asyncio.ensure_future(
-                self._execute(flight, [binary, *prefix, *args], args, timeout_s, capture_stdout, low_priority))
+                self._execute(flight, [binary, *prefix, *args], args, timeout_s, capture_stdout, low_priority, on_start))
             flight.task.add_done_callback(lambda t: t.cancelled() or t.exception())   # mark the error as seen
             if key:
                 self._flights[key] = flight
@@ -167,7 +176,7 @@ class Runner:
             raise Cancelled("cancelled while waiting for a worker")
 
     async def _execute(self, flight: _Flight, cmd: list[str], args: list[str], timeout_s: float,
-                       capture_stdout: bool, low_priority: bool) -> bytes:
+                       capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None) -> bytes:
         try:
             try:
                 await self._acquire(flight.stop)
@@ -175,7 +184,7 @@ class Runner:
                 self._pending -= 1
             self._running += 1
             try:
-                out = await self._spawn(flight, cmd, args, timeout_s, capture_stdout, low_priority)
+                out = await self._spawn(flight, cmd, args, timeout_s, capture_stdout, low_priority, on_start)
             finally:
                 self._running -= 1
                 self._sem.release()
@@ -191,10 +200,13 @@ class Runner:
             self._forget(flight)
 
     async def _spawn(self, flight: _Flight, cmd: list[str], args: list[str], timeout_s: float,
-                     capture_stdout: bool, low_priority: bool) -> bytes:
+                     capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None) -> bytes:
         proc = await asyncio.create_subprocess_exec(
             *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
             stderr=subprocess.PIPE, **_process_kwargs(low_priority))
+        if on_start is not None:
+            with contextlib.suppress(Exception):      # a faulty observer must not fail the render
+                on_start(proc.pid)
         talk = asyncio.ensure_future(proc.communicate())
         stopped = asyncio.ensure_future(flight.stop.wait())
         try:
