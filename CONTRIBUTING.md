@@ -53,6 +53,21 @@ vibes(ui): tighten result row spacing on narrow screens
 
 A breaking change adds `!` after the scope and a `BREAKING CHANGE:` paragraph in the body.
 
+## Demo data, browser tests and screenshots
+
+```
+pip install -e ".[dev,browser]"
+python -m playwright install chromium            # or set PLEXIAC_BROWSER_CHANNEL=msedge / chrome to use an installed browser
+python scripts/demo_library.py --data-dir demo-data            # invented shows, subtitles and generated video; needs FFmpeg
+python scripts/demo_library.py --data-dir demo-data --from-dir my-clips   # your own clips with same-name .srt files (+ optional demo.json)
+pytest -m browser                                # real-browser tests (the default `pytest` skips them)
+python scripts/screenshots.py --data-dir demo-data --out shots   # every page, phone and wide, light and dark
+```
+
+The demo data needs no Plex server. Browser tests and screenshots start the real app on a free local port with the
+setup check forced to "done"; that switch (`plexiac.demo.demo_app`) only works on a folder the demo builder made.
+Set `PLEXIAC_SHOTS=folder` to have the browser tests save PNGs. Never commit media; demo titles are invented.
+
 ## Authorship
 
 Commits carry the committer's own name and e-mail and nothing else. Do not add co-author trailers or

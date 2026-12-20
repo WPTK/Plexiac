@@ -216,3 +216,9 @@ the shortcuts in a dialog. Shortcuts never fire while typing in a field. Everyth
   flash; cancel during a clip render leaves no encoder running; sharing shows only what the context supports
   (plain HTTP against secure context).
 - Screenshots for the pull request come from the same tests, using generated demo media with invented titles.
+- Harness (built): `tests/browser/conftest.py` serves the real app on demo data (`src/plexiac/demo.py`, no Plex server;
+  the setup check is forced to "done" by `demo.demo_app`, which refuses any folder the demo builder did not make).
+  Fixtures `demo_data`, `app_url`, `page_phone` (390x844, touch), `page_wide` (1280x800), a guard that fails a test
+  on any console error or CSP violation, and `shot()` (writes PNGs into `PLEXIAC_SHOTS`). `pytest -m browser` runs
+  them; the default run skips them. `PLEXIAC_BROWSER_CHANNEL` picks an installed browser; CI installs Chromium.
+- `scripts/screenshots.py` captures every route in its `PAGES` table at phone and wide, light and dark, scale 2.
