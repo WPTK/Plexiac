@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -20,20 +21,26 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.routing import APIRoute
-from PIL import Image
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
+from starlette.datastructures import FormData
+from starlette.formparsers import MultiPartException, MultiPartParser
 
-from plexiac import settings
 from plexiac.media import clip as clips
-from plexiac.media import frames, history, probe
+from plexiac.media import frames, history, knobs, probe
+from plexiac.media.cache import Pins
 from plexiac.media.caption import compose_still
 from plexiac.media.context import MediaContext
+from plexiac.media.imagesafe import ImageTooLarge, open_image_safely
 from plexiac.media.paths import MediaMissing, MediaOutsideRoots
 from plexiac.media.runner import Busy, Cancelled, FFmpegError
 from plexiac.media.strip import compose_strip
 from plexiac.models import CaptionBox, CaptionStyle
 
 UPLOAD_LIMIT = 64 * 1024 * 1024
+UPLOAD_OVERHEAD = 1_000_000            # multipart framing and the small fields, on top of the file
+UPLOAD_MAX_FIELDS = 8
+UPLOAD_IDLE_S = 20.0                   # a body that sends nothing for this long is dropped (408)
+UPLOAD_CHUNK = 1024 * 1024
 MAX_BOXES = 6
 MAX_TEXT = 300
 H_MIN, H_MAX = 90, 1080
@@ -150,6 +157,8 @@ def _translate(e: Exception) -> JSONResponse:
         return _fail(404, "There is no such item.")
     if isinstance(e, MediaMissing):
         return _fail(404, "The media file for this item is not available.")
+    if isinstance(e, history.GalleryFull):
+        return _fail(507, str(e))
     if isinstance(e, MediaOutsideRoots):
         return _fail(409, "The media file for this item is outside the folders Plexiac may read.")
     if isinstance(e, ValueError):
@@ -200,6 +209,20 @@ async def _serve(request: Request, work: Callable[[asyncio.Event], Awaitable[Res
             await watcher
 
 
+class PinnedFileResponse(FileResponse):
+    """A file response that holds cache pins until the file has been sent (or the client has gone)."""
+
+    def __init__(self, *args: Any, hold: Pins, **kw: Any):
+        super().__init__(*args, **kw)
+        self._hold = hold
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self._hold.release()
+
+
 def _approx(headers: dict[str, str], approximate: bool) -> dict[str, str]:
     if approximate:
         headers[HEADER_APPROX] = "1"
@@ -212,14 +235,23 @@ def _approx(headers: dict[str, str], approximate: bool) -> dict[str, str]:
 async def frame(request: Request, item: int = Query(ge=1), t: int = Query(ge=0),
                 h: int | None = Query(None, ge=H_MIN, le=H_MAX), accurate: bool = True) -> Response:
     async def work(cancel: asyncio.Event) -> Response:
-        result = await frames.still(_ctx(request), item, t, height=h, accurate=accurate, cancel=cancel)
-        etag = '"' + result.path.name.split(".")[0] + '"'
-        headers = _approx({"ETag": etag, "Cache-Control": "private, max-age=86400"}, result.approximate_colour)
-        wanted = [v.strip().removeprefix("W/") for v in request.headers.get("if-none-match", "").split(",")]
-        if etag in wanted or "*" in wanted:
-            return Response(status_code=304, headers=headers)
-        return Response(await asyncio.to_thread(result.path.read_bytes), media_type=JPEG, headers=headers)
+        ctx = _ctx(request)
+        hold = ctx.cache.holder()
+        try:
+            return await _frame_response(request, await frames.still(ctx, item, t, height=h, accurate=accurate,
+                                                                     cancel=cancel, hold=hold))
+        finally:
+            hold.release()
     return await _serve(request, work)
+
+
+async def _frame_response(request: Request, result: frames.FrameResult) -> Response:
+    etag = '"' + result.path.name.split(".")[0] + '"'
+    headers = _approx({"ETag": etag, "Cache-Control": "private, max-age=86400"}, result.approximate_colour)
+    wanted = [v.strip().removeprefix("W/") for v in request.headers.get("if-none-match", "").split(",")]
+    if etag in wanted or "*" in wanted:
+        return Response(status_code=304, headers=headers)
+    return Response(await asyncio.to_thread(result.path.read_bytes), media_type=JPEG, headers=headers)
 
 
 @router.get("/api/strip")
@@ -238,29 +270,39 @@ async def strip_preview(request: Request, item: int = Query(ge=1), t: int = Quer
 # --- captioned renders ------------------------------------------------------------------------------------------
 
 async def _meme(ctx: MediaContext, body: MemeIn, cancel: asyncio.Event) -> tuple[bytes, bool]:
-    result = await frames.still(ctx, body.item, body.t, height=body.height, cancel=cancel)
-    data = await asyncio.to_thread(compose_still, result.path, _boxes(body.boxes), _style(body.style))
-    return data, result.approximate_colour
+    hold = ctx.cache.holder()
+    try:
+        result = await frames.still(ctx, body.item, body.t, height=body.height, cancel=cancel, hold=hold)
+        async with ctx.gates.decode.enter():
+            data = await asyncio.to_thread(compose_still, result.path, _boxes(body.boxes), _style(body.style))
+        return data, result.approximate_colour
+    finally:
+        hold.release()
 
 
 async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tuple[bytes, bool]:
-    async with asyncio.TaskGroup() as group:
-        tasks = [group.create_task(frames.still(ctx, p.item, p.t, cancel=cancel)) for p in body.panels]
-    results = [task.result() for task in tasks]
-    panels = [(r.path, _boxes(p.boxes)) for r, p in zip(results, body.panels, strict=True)]
-    data = await asyncio.to_thread(compose_strip, panels, _style(body.style), width=body.width)
-    return data, any(r.approximate_colour for r in results)
+    hold = ctx.cache.holder()
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(frames.still(ctx, p.item, p.t, cancel=cancel, hold=hold)) for p in body.panels]
+        results = [task.result() for task in tasks]
+        panels = [(r.path, _boxes(p.boxes)) for r, p in zip(results, body.panels, strict=True)]
+        async with ctx.gates.decode.enter():
+            data = await asyncio.to_thread(compose_strip, panels, _style(body.style), width=body.width)
+        return data, any(r.approximate_colour for r in results)
+    finally:
+        hold.release()
 
 
-async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event) -> clips.ClipResult:
+async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins) -> clips.ClipResult:
     if body.end <= body.start:
         raise ValueError("The end of the clip must come after its start.")
-    cap = (await _db(request, lambda con: settings.get(con, "clip_max_s")))[body.format]
+    cap = (await _db(request, lambda con: knobs.get(con, "clip_max_s")))[body.format]
     if body.end - body.start > cap * 1000:
         raise ValueError(f"A {body.format} clip can be at most {cap} seconds long.")
     return await clips.render_clip(_ctx(request), body.item, body.start, body.end, fmt=body.format,
                                    preset=body.preset, boxes=_boxes(body.boxes), style=_style(body.style),
-                                   cancel=cancel)
+                                   cancel=cancel, hold=hold)
 
 
 def _item_label(con: sqlite3.Connection, item_id: int | None) -> str | None:
@@ -317,22 +359,28 @@ async def strip_image(request: Request, body: StripIn, download: bool = False) -
     return await _serve(request, work)
 
 
-def _clip_response(result: clips.ClipResult, fmt: str, label: str | None, start: int, download: bool) -> Response:
+def _clip_response(result: clips.ClipResult, fmt: str, label: str | None, start: int, download: bool,
+                   hold: Pins) -> Response:
     headers = {"Content-Disposition": _disposition(f"{_clean_name(f'{label or 'clip'} {_stamp(start)}')}.{fmt}",
                                                    download),
                "X-Plexiac-Attempts": str(result.attempts),
                "X-Plexiac-Over-Budget": "1" if result.over_budget else "0",
                "Cache-Control": "private, no-store"}
     _approx(headers, result.approximate_colour)
-    return FileResponse(result.path, media_type=CLIP_TYPES[fmt], headers=headers)
+    return PinnedFileResponse(result.path, media_type=CLIP_TYPES[fmt], headers=headers, hold=hold)
 
 
 @router.post("/api/clip")
 async def clip(request: Request, body: ClipIn, download: bool = False) -> Response:
     async def work(cancel: asyncio.Event) -> Response:
-        result = await _clip(request, body, cancel)
-        label = await _db(request, lambda con: _item_label(con, body.item))
-        return _clip_response(result, body.format, label, body.start, download)
+        hold = _ctx(request).cache.holder()
+        try:
+            result = await _clip(request, body, cancel, hold)
+            label = await _db(request, lambda con: _item_label(con, body.item))
+            return _clip_response(result, body.format, label, body.start, download, hold)    # the response releases the pins
+        except BaseException:
+            hold.release()
+            raise
     return await _serve(request, work)
 
 
@@ -359,21 +407,101 @@ def _save(con: sqlite3.Connection, cfg: Any, **kw: Any) -> dict:
     return _entry(entry)
 
 
-def _check_image(data: bytes, mime: str) -> None:
+def _check_image(data: bytes | Path, mime: str) -> None:
+    """Refuse a file that is not a readable image of a sane size; reads the header, decodes nothing."""
     if not mime.startswith("image/"):
         return
-    import io
     try:
-        with Image.open(io.BytesIO(data)) as img:
+        with open_image_safely(data) as img:
             img.verify()
+    except ImageTooLarge as e:
+        raise ValueError("The uploaded picture is too large to process.") from e
     except Exception as e:
         raise ValueError("The uploaded file is not a readable image.") from e
 
 
-async def _save_upload(request: Request) -> Response:
-    if int(request.headers.get("content-length") or 0) > UPLOAD_LIMIT + 1_000_000:
+class _UploadTooLarge(MultiPartException):
+    """The body went past the limit while being read."""
+
+
+class _UploadStalled(MultiPartException):
+    """No chunk arrived for `UPLOAD_IDLE_S` seconds."""
+
+
+def _bounded(stream: Any, limit: int) -> Any:
+    """The request body with a running byte count; reading stops with `_UploadTooLarge` past `limit`."""
+    async def chunks() -> Any:
+        seen = 0
+        source = aiter(stream)
+        while True:
+            try:
+                chunk = await asyncio.wait_for(anext(source), UPLOAD_IDLE_S)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                raise _UploadStalled("The upload stalled.") from None
+            seen += len(chunk)
+            if seen > limit:
+                raise _UploadTooLarge("The file is larger than 64 MB.")
+            yield chunk
+    return chunks()
+
+
+def _declared_length(request: Request) -> int | None:
+    """The Content-Length header as a number, None when absent; ValueError when it is not a plain number."""
+    raw = request.headers.get("content-length")
+    if raw is None:
+        return None
+    if not raw.strip().isascii() or not raw.strip().isdecimal():
+        raise ValueError(raw)
+    return int(raw)
+
+
+async def _read_upload(request: Request) -> FormData | Response:
+    """Parse the multipart body from a bounded stream: one file, a few small fields, at most 64 MB of file."""
+    try:
+        declared = _declared_length(request)
+    except ValueError:
+        return _fail(400, "The Content-Length header is not valid.")
+    if declared is not None and declared > UPLOAD_LIMIT + UPLOAD_OVERHEAD:
         return _fail(413, "The file is larger than 64 MB.")
-    form = await request.form(max_part_size=1_000_000)
+    parser = MultiPartParser(request.headers, _bounded(request.stream(), UPLOAD_LIMIT + UPLOAD_OVERHEAD),
+                             max_files=1, max_fields=UPLOAD_MAX_FIELDS, max_part_size=1_000_000)
+    try:
+        return await parser.parse()
+    except _UploadTooLarge:
+        return _fail(413, "The file is larger than 64 MB.")
+    except _UploadStalled:
+        return _fail(408, "The upload stalled and was dropped.")
+    except MultiPartException as e:
+        return _fail(422, f"The upload is not valid: {str(e.message).rstrip('.')}.")
+
+
+async def _save_upload(request: Request) -> Response:
+    try:
+        async with _ctx(request).gates.upload.enter():
+            return await _save_upload_gated(request)
+    except Busy as e:
+        return _translate(e)
+
+
+def _spool_to_file(upload: Any, target: Path) -> int:
+    """Copy the uploaded file (already spooled by the parser, on disk past 1 MB) to `target` in chunks."""
+    size = 0
+    upload.file.seek(0)
+    with target.open("wb") as out:
+        while chunk := upload.file.read(UPLOAD_CHUNK):
+            size += len(chunk)
+            if size > UPLOAD_LIMIT:
+                break
+            out.write(chunk)
+    return size
+
+
+async def _save_upload_gated(request: Request) -> Response:
+    form = await _read_upload(request)
+    if isinstance(form, Response):
+        return form
     try:
         upload = form.get("file")
         if upload is None or isinstance(upload, str):
@@ -395,23 +523,35 @@ async def _save_upload(request: Request) -> Response:
             return _fail(415, "That file type cannot be saved.")
         if upload.size is not None and upload.size > UPLOAD_LIMIT:
             return _fail(413, "The file is larger than 64 MB.")
-        data = await upload.read()    # shortcut: held in memory (64 MB at most); stream to disk if the limit grows
-        if len(data) > UPLOAD_LIMIT:
-            return _fail(413, "The file is larger than 64 MB.")
-        try:
-            await asyncio.to_thread(_check_image, data, mime)
-        except ValueError as e:
-            return _fail(422, str(e))
         cfg = request.app.state.media.cfg
-
-        def work(con: sqlite3.Connection) -> dict | None:
-            if item is not None and _item_label(con, item) is None:
-                return None
-            label = title or (_item_label(con, item) if item else None) or "Saved item"
-            return _save(con, cfg, kind=kind, title=label, item_id=item, params=params, data=data, mime=mime)
-        entry = await _db(request, work)
+        cfg.saved_dir.mkdir(parents=True, exist_ok=True)
+        pending = cfg.saved_dir / f".pending-upload-{uuid.uuid4().hex}"      # removed at start-up if a crash leaves it
+        try:
+            if await asyncio.to_thread(_spool_to_file, upload, pending) > UPLOAD_LIMIT:
+                return _fail(413, "The file is larger than 64 MB.")
+            async with _ctx(request).gates.decode.enter():
+                try:
+                    await asyncio.to_thread(_check_image, pending, mime)
+                except ValueError as e:
+                    return _fail(422, str(e))
+                return await _store_upload(request, cfg, pending, mime, kind, title, params, item)
+        finally:
+            pending.unlink(missing_ok=True)
     finally:
         await form.close()
+
+
+async def _store_upload(request: Request, cfg: Any, data: Path, mime: str, kind: Any, title: str, params: dict,
+                        item: int | None) -> Response:
+    def work(con: sqlite3.Connection) -> dict | None:
+        if item is not None and _item_label(con, item) is None:
+            return None
+        label = title or (_item_label(con, item) if item else None) or "Saved item"
+        return _save(con, cfg, kind=kind, title=label, item_id=item, params=params, data=data, mime=mime)
+    try:
+        entry = await _db(request, work)
+    except history.GalleryFull as e:
+        return _translate(e)
     if entry is None:
         return _fail(404, "There is no such item.")
     return JSONResponse(entry, status_code=201)
@@ -441,14 +581,22 @@ async def _save_render(request: Request, raw: dict) -> Response:
             data, _ = await _strip(_ctx(request), body, cancel)
             mime, item = JPEG, body.panels[0].item
         else:
-            result = await _clip(request, body, cancel)
-            data, thumb, mime, item = result.path, result.poster, CLIP_TYPES[body.format], body.item
+            hold = _ctx(request).cache.holder()      # the cached files stay put until they are copied
+            try:
+                result = await _clip(request, body, cancel, hold)
+                data, thumb, mime, item = result.path, result.poster, CLIP_TYPES[body.format], body.item
+                return await store_entry(data, thumb, mime, item)
+            finally:
+                hold.release()
+        return await store_entry(data, thumb, mime, item)
 
+    async def store_entry(data: bytes | Path, thumb: bytes | Path | None, mime: str, item: int) -> Response:
         def store(con: sqlite3.Connection) -> dict:
             label = (title or "").strip() or _item_label(con, item) or "Saved item"
             return _save(con, cfg, kind=source, title=label, item_id=item, params=params, data=data, mime=mime,
                          thumb=thumb)
-        return JSONResponse(await _db(request, store), status_code=201)
+        async with _ctx(request).gates.decode.enter():          # the thumbnail is decoded here
+            return JSONResponse(await _db(request, store), status_code=201)
     return await _serve(request, work)
 
 
@@ -517,8 +665,9 @@ async def saved_delete(request: Request, saved_id: int) -> Response:
 @router.get("/api/cache")
 async def cache_info(request: Request) -> Response:
     ctx = _ctx(request)
-    usage, entries = await asyncio.gather(asyncio.to_thread(ctx.cache.usage), asyncio.to_thread(ctx.cache.entries))
-    return JSONResponse({"usage": usage, "entries": entries, "runner": ctx.runner.stats()})
+    usage, entries, saved = await asyncio.gather(asyncio.to_thread(ctx.cache.usage), asyncio.to_thread(ctx.cache.entries),
+                                                 _db(request, history.usage))
+    return JSONResponse({"usage": usage, "entries": entries, "runner": ctx.runner.stats(), "saved": saved})
 
 
 @router.post("/api/cache/clear")
@@ -540,12 +689,14 @@ async def item_media(request: Request, item_id: int) -> Response:
 @router.get("/api/media/limits")
 async def media_limits(request: Request) -> Response:
     ctx = _ctx(request)
-    values = await _db(request, lambda con: (settings.get(con, "clip_max_s"), settings.get(con, "still_height")))
+    values = await _db(request, lambda con: (knobs.get(con, "clip_max_s"), knobs.get(con, "still_height"),
+                                             history.usage(con)))
     return JSONResponse({
         "presets": [{"name": p.name, "budget_bytes": p.budget_bytes, "width": p.width, "fps": p.fps}
                     for p in clips.PRESETS.values()],
         "clip_max_s": values[0],
         "still_height": values[1],
+        "saved": values[2],
         "frame_height": {"min": H_MIN, "max": H_MAX},
         "max_boxes": MAX_BOXES,
         "max_text": MAX_TEXT,

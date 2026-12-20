@@ -11,7 +11,7 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
-from plexiac import settings
+from plexiac.media import knobs
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import FFmpegError, Runner
 from plexiac.models import MediaFacts
@@ -81,8 +81,8 @@ def _fingerprint(path: Path) -> str:
     return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
 
 
-async def facts(ctx: MediaContext, item_id: int) -> MediaFacts:
-    """MediaFacts for an item, from the `probe` table while the file is unchanged, else from one ffprobe call."""
+def _lookup(ctx: MediaContext, item_id: int) -> tuple[MediaFacts | None, Path, str, int]:
+    """(cached facts when still valid, the file, its fingerprint, the item's duration). Blocking: run in a thread."""
     con = ctx.connect()
     try:
         item = con.execute("SELECT * FROM item WHERE id = ?", (item_id,)).fetchone()
@@ -93,18 +93,38 @@ async def facts(ctx: MediaContext, item_id: int) -> MediaFacts:
             raise FileNotFoundError(f"item {item_id} has no readable media file")
         fingerprint = _fingerprint(path)
         row = con.execute("SELECT fingerprint, facts FROM probe WHERE item_id = ?", (item_id,)).fetchone()
-        if row is not None and row["fingerprint"] == fingerprint:
-            return MediaFacts(**json.loads(row["facts"]))
-        data = await ctx.runner.probe_json(["-show_streams", "-show_format", "-i", str(path)])
-        found = facts_from_ffprobe(data, path=str(path), fingerprint=fingerprint,
-                                   fallback_duration_ms=item["duration_ms"])
+        cached = MediaFacts(**json.loads(row["facts"])) if row is not None and row["fingerprint"] == fingerprint else None
+        return cached, path, fingerprint, item["duration_ms"]
+    finally:
+        con.close()
+
+
+def _store(ctx: MediaContext, item_id: int, fingerprint: str, found: MediaFacts) -> None:
+    con = ctx.connect()
+    try:
         con.execute("INSERT INTO probe(item_id, fingerprint, facts, crop, probed_at) VALUES (?, ?, ?, NULL, ?) "
                     "ON CONFLICT(item_id) DO UPDATE SET fingerprint = excluded.fingerprint, facts = excluded.facts, "
                     "crop = NULL, probed_at = excluded.probed_at",
                     (item_id, fingerprint, json.dumps(asdict(found)), int(time.time())))
-        return found
     finally:
         con.close()
+
+
+async def facts(ctx: MediaContext, item_id: int) -> MediaFacts:
+    """MediaFacts for an item, from the `probe` table while the file is unchanged, else from one ffprobe call.
+
+    Single flight per item: callers asking at the same time share one lookup and one ffprobe run."""
+    return await ctx.flights.run(f"probe:{item_id}", lambda: _facts(ctx, item_id))
+
+
+async def _facts(ctx: MediaContext, item_id: int) -> MediaFacts:
+    cached, path, fingerprint, duration_ms = await asyncio.to_thread(_lookup, ctx, item_id)
+    if cached is not None:
+        return cached
+    data = await ctx.runner.probe_json(["-show_streams", "-show_format", "-i", str(path)])
+    found = facts_from_ffprobe(data, path=str(path), fingerprint=fingerprint, fallback_duration_ms=duration_ms)
+    await asyncio.to_thread(_store, ctx, item_id, fingerprint, found)
+    return found
 
 
 def _last_crop(text: str) -> str | None:
@@ -138,28 +158,42 @@ async def detect_crop(runner: Runner, f: MediaFacts) -> str | None:
     return best if (f.height - int(best.split(":")[1])) / f.height >= CROP_MIN_REMOVED else None
 
 
-async def crop(ctx: MediaContext, item_id: int) -> str | None:
-    """"w:h:x:y" when black bars were found, else None. Honours `auto_crop`; the answer is kept per file version."""
+def _auto_crop_on(ctx: MediaContext) -> bool:
     con = ctx.connect()
     try:
-        if not settings.get(con, "auto_crop"):
-            return None
+        return knobs.get(con, "auto_crop")
     finally:
         con.close()
-    f = await facts(ctx, item_id)
+
+
+def _stored_crop(ctx: MediaContext, item_id: int, fingerprint: str) -> str | None:
+    """The stored answer, or None when detection has not run. Blocking: run in a thread."""
     con = ctx.connect()
     try:
         row = con.execute("SELECT crop FROM probe WHERE item_id = ? AND fingerprint = ?",
-                          (item_id, f.fingerprint)).fetchone()
-        if row is not None and row["crop"] is not None:
-            return row["crop"] or None
+                          (item_id, fingerprint)).fetchone()
+        return row["crop"] if row is not None else None
     finally:
         con.close()
-    found = await detect_crop(ctx.runner, f)       # no connection is held while FFmpeg runs
+
+
+def _save_crop(ctx: MediaContext, item_id: int, fingerprint: str, found: str | None) -> None:
     con = ctx.connect()
     try:
         con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ?",
-                    (found or NO_CROP, item_id, f.fingerprint))
+                    (found or NO_CROP, item_id, fingerprint))
     finally:
         con.close()
+
+
+async def crop(ctx: MediaContext, item_id: int) -> str | None:
+    """"w:h:x:y" when black bars were found, else None. Honours `auto_crop`; the answer is kept per file version."""
+    if not await asyncio.to_thread(_auto_crop_on, ctx):
+        return None
+    f = await facts(ctx, item_id)
+    stored = await asyncio.to_thread(_stored_crop, ctx, item_id, f.fingerprint)
+    if stored is not None:
+        return stored or None
+    found = await detect_crop(ctx.runner, f)       # no connection is held while FFmpeg runs
+    await asyncio.to_thread(_save_crop, ctx, item_id, f.fingerprint, found)
     return found

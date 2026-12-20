@@ -54,15 +54,14 @@ jobs:
     name: lint and tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    # Same base as the image (tests/test_base_image.py keeps them equal), so the FFmpeg and SQLite under test are
+    # the ones that ship.
+    container: python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
     steps:
+      - name: Install FFmpeg and git
+        run: apt-get update && apt-get install -y --no-install-recommends ffmpeg git
       - uses: actions/checkout@v7.0.1
-      - uses: actions/setup-python@v7.1.0
-        with:
-          python-version: "3.13"
-          cache: pip
-          cache-dependency-path: pyproject.toml
-      - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: ffmpeg -hide_banner -version | head -n 1
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - run: pytest -q

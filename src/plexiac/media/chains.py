@@ -31,8 +31,17 @@ def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True) -> tuple[list[
     return ["-ss", _seconds(t_ms)], []
 
 
+def render_modes(hdr: str, placebo: bool) -> list[str]:
+    """The attempts for one render, in order. A Dolby Vision profile 5 file may fail the Vulkan path, and its plain
+    tone-map chain needs a signalled transfer that such files can lack; the last resort is no tone mapping at all.
+    Anything else gets one plain attempt."""
+    if hdr != "DV5":
+        return ["plain"]
+    return [*(["placebo"] if placebo else []), "plain", "none"]
+
+
 def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonemap: str = "hable",
-                  dv5_placebo: bool = False) -> str:
+                  dv5_placebo: bool = False, no_tonemap: bool = False) -> str:
     """The `-vf` string: deinterlace, crop, square pixels, scale down, tone map, yuv420p."""
     if tonemap not in CURVES:
         raise ValueError(f"unknown tone map curve: {tonemap}")
@@ -47,7 +56,9 @@ def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonema
         parts.append(f"scale=trunc(iw*{f.sar:.6g}/2)*2:ih,setsar=1")
     if height is not None and height < current_height:
         parts.append(f"scale=-2:{height}")
-    if f.hdr == "DV5" and dv5_placebo:
+    if no_tonemap:
+        pass
+    elif f.hdr == "DV5" and dv5_placebo:
         parts.append(PLACEBO)
     elif f.hdr == "DV5" or f.hdr in TONEMAPPED:
         parts.append(f"zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap={tonemap}:desat=0,"
@@ -57,10 +68,12 @@ def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonema
 
 
 def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: str | None, accurate: bool = True,
-              tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False) -> list[str]:
+              tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
+              no_tonemap: bool = False) -> list[str]:
     """Arguments for one JPEG frame. The media path appears only after `-i`."""
     before, after = seek_args(f, t_ms, accurate=accurate)
-    vf = video_filters(f, height=height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo)
+    vf = video_filters(f, height=height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
+                       no_tonemap=no_tonemap)
     return [*before, "-threads", str(threads), "-i", f.path, *after,
             "-map", "0:v:0", "-an", "-sn", "-dn",
             "-vf", vf + ",scale=out_range=pc",      # JPEG is full range; newer encoders refuse limited range

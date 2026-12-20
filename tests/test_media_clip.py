@@ -51,7 +51,7 @@ def builders(f: MediaFacts, caption_png: str | None):
 
 def test_mp4_command() -> None:
     cmd = clip.mp4_cmd(facts(), 5_000, 4_000, "out.mp4", maxrate_kbps=400, **COMMON, caption_png="cap.png")
-    assert cmd[:6] == ["-ss", "5.000", "-threads", "4", "-i", "/media/a.mkv"]
+    assert cmd[:8] == ["-ss", "5.000", "-t", "4.000", "-threads", "4", "-i", "/media/a.mkv"]
     assert cmd[cmd.index("-c:v"):cmd.index("-c:v") + 2] == ["-c:v", "libx264"]
     for pair in (["-preset", "medium"], ["-crf", "23"], ["-maxrate", "400k"], ["-bufsize", "800k"],
                  ["-pix_fmt", "yuv420p"], ["-movflags", "+faststart"], ["-t", "4.000"], ["-map", "[o]"]):
@@ -195,8 +195,7 @@ def sources(tmp_path_factory) -> dict[str, Path]:
     return {
         "h264": make_source(root / "plain.mp4", *H264, "-g", "50"),
         "mpeg2": make_source(root / "old.mpg", *MPEG2_INTERLACED, size="320x240", seconds=14),
-        "hdr": make_source(root / "tagged.mp4", *H264, "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-                           "-colorspace", "bt2020nc", seconds=6),
+        "hdr": make_source(root / "tagged.mp4", *H264, "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc", seconds=6),
         "big": make_source(root / "big.mp4", *H264, size="1920x1080", seconds=20),
     }
 
@@ -467,7 +466,8 @@ class TestRender:
         assert ffmpeg_children() == []
         assert tmp_files(ctx) == []
 
-    async def test_timeout_cleans_up(self, tmp_path, sources) -> None:
+    async def test_timeout_cleans_up(self, tmp_path, sources, monkeypatch) -> None:
+        monkeypatch.setitem(settings.BOUNDS, "clip_timeout_s", (0.1, 600))      # the real floor is 10 s
         ctx, item = make_ctx(tmp_path, sources["big"])
         await probe.facts(ctx, item)
         set_setting(ctx, "clip_timeout_s", 0.3)

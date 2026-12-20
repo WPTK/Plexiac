@@ -38,6 +38,7 @@ DEFAULTS: dict[str, Any] = {
     "tonemap": "hable",                # hable | mobius | reinhard
     "still_height": 720,
     "clip_max_s": {"gif": 8, "webp": 10, "mp4": 20},
+    "saved_cap_mb": 2000,              # the saved gallery in total; saving is refused beyond it
     # web ui: the look every device starts with (a device can override it in its own browser)
     "default_theme": "amber",
     "default_layout": "rows",
@@ -67,16 +68,19 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "slow_readrate": (1, 1000),
     "idle_workers": (1, 16),
     "sessions_poll_s": (1, 3600),
+    # media: the media code clamps what it reads to these same bounds (media/knobs.py)
     "ffmpeg_workers": (1, 8),
     "ffmpeg_threads": (1, 16),
     "still_timeout_s": (5, 120),
     "clip_timeout_s": (10, 600),
     "cache_cap_mb": (100, 200_000),
     "still_height": (90, 1080),
+    "saved_cap_mb": (50, 200_000),
 }
-
 CLIP_FORMATS = ("gif", "webp", "mp4")
 CLIP_MAX_S = (1, 60)
+MEDIA_INTEGERS = frozenset({"ffmpeg_workers", "ffmpeg_threads", "cache_cap_mb",
+                            "still_height", "saved_cap_mb"})
 
 
 def validate(name: str, value: Any) -> Any:
@@ -96,6 +100,18 @@ def validate(name: str, value: Any) -> Any:
         low, high = BOUNDS[name]
         if not low <= value <= high:
             raise ValueError(f"{name} must be between {low:g} and {high:g}.")
+    if name in MEDIA_INTEGERS and isinstance(value, float) and value != int(value):
+        raise ValueError(f"{name} must be a whole number.")
+    if name == "tonemap":
+        from plexiac.media.chains import CURVES
+        if value not in CURVES:
+            raise ValueError(f"tonemap must be one of {', '.join(sorted(CURVES))}.")
+    if name == "clip_max_s":
+        low, high = CLIP_MAX_S
+        ok = (isinstance(value, dict) and builtins.set(value) == builtins.set(CLIP_FORMATS)
+              and builtins.all(type(v) in (int, float) and low <= v <= high for v in value.values()))
+        if not ok:
+            raise ValueError(f"clip_max_s needs gif, webp and mp4, each a number of seconds between {low} and {high}.")
     if name == "quiet_hours":
         if not isinstance(value, list) or not builtins.all(isinstance(x, str) for x in value):
             raise ValueError("quiet_hours expects a list of ranges like 22:00-06:00.")

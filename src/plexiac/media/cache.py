@@ -1,15 +1,50 @@
 """Bounded disk cache for frames and renders. Rows in `cache_entry` describe files under one directory."""
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
 import shutil
 import sqlite3
+import threading
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from pathlib import Path
+
+
+class Pins:
+    """Pins taken for one request; `release()` lets them go (call it once the response has been sent)."""
+
+    def __init__(self, cache: DiskCache):
+        self._cache = cache
+        self._keys: list[str] = []
+
+    async def add(self, key: str) -> bool:
+        """Pin `key`. The pin is counted and recorded here before the first await, so a cancellation at any point
+        leaves either nothing pinned or a key that `release()` lets go; the slow check runs in a thread."""
+        if not self._cache.reserve(key):
+            return False
+        self._keys.append(key)
+        try:
+            ok = await asyncio.to_thread(self._cache.confirm, key)
+        except BaseException:
+            self._drop(key)
+            raise
+        if not ok:
+            self._drop(key)
+        return ok
+
+    def _drop(self, key: str) -> None:
+        self._keys.remove(key)
+        self._cache.unpin(key)
+
+    def release(self) -> None:
+        keys, self._keys = self._keys, []
+        for key in keys:
+            self._cache.unpin(key)
 
 
 class DiskCache:
@@ -18,6 +53,13 @@ class DiskCache:
         self.directory = Path(directory)
         self.cap_bytes = cap_bytes
         self._last_tick = 0
+        self._tick_lock = threading.Lock()
+        # The pin table and its marks. Memory only: this lock is never held across file or SQLite work.
+        self._cond = threading.Condition()
+        self._pins: dict[str, int] = {}        # key -> holders; a pinned entry is never evicted or cleared
+        self._removing: set[str] = set()       # keys whose file is being deleted: a pin of them fails
+        self._writing: dict[str, int] = {}     # keys a `put` is replacing: eviction leaves them alone
+        self._sweep: threading.Thread | None = None
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def key(self, *parts) -> str:
@@ -27,8 +69,9 @@ class DiskCache:
 
     def _tick(self) -> int:
         """A strictly increasing microsecond clock, so entries touched in the same instant keep their order."""
-        self._last_tick = max(self._last_tick + 1, time.time_ns() // 1000)
-        return self._last_tick
+        with self._tick_lock:
+            self._last_tick = max(self._last_tick + 1, time.time_ns() // 1000)
+            return self._last_tick
 
     def get(self, key: str) -> Path | None:
         """The cached file, marked as just used. A row whose file has vanished is dropped."""
@@ -48,6 +91,20 @@ class DiskCache:
 
     def put(self, key: str, kind: str, data: bytes | Path, suffix: str) -> Path:
         """Store bytes, or move the file at `data` into the cache. The final name appears only when complete."""
+        with self._cond:                        # wait out a deletion of this key, then keep eviction away from it
+            while key in self._removing:
+                self._cond.wait()
+            self._writing[key] = self._writing.get(key, 0) + 1
+        try:
+            return self._put(key, kind, data, suffix)
+        finally:
+            with self._cond:
+                if self._writing[key] <= 1:
+                    del self._writing[key]
+                else:
+                    self._writing[key] -= 1
+
+    def _put(self, key: str, kind: str, data: bytes | Path, suffix: str) -> Path:
         relative = Path(key[:2]) / (key + suffix)
         dest = self.directory / relative
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -72,33 +129,142 @@ class DiskCache:
         finally:
             con.close()
         if old is not None and old["path"] != relative.as_posix():
-            (self.directory / old["path"]).unlink(missing_ok=True)
+            self._remove(old["path"])
         if self.usage()["bytes"] > self.cap_bytes:
             self.evict(keep=key)
         return dest
+
+    def reserve(self, key: str) -> bool:
+        """Count a pin on `key` at once, in memory only (safe on the event loop). False while its file is being
+        deleted. Pair with `confirm` (which does the file and row check) or `unpin`."""
+        with self._cond:
+            if key in self._removing:
+                return False
+            self._pins[key] = self._pins.get(key, 0) + 1
+            return True
+
+    def confirm(self, key: str) -> bool:
+        """Whether the entry and its file exist. Blocking (SQLite): run in a thread. Call it after `reserve`."""
+        con = self._connect()
+        try:
+            row = con.execute("SELECT path FROM cache_entry WHERE key = ?", (key,)).fetchone()
+        finally:
+            con.close()
+        return row is not None and (self.directory / row["path"]).is_file()
+
+    def pin(self, key: str) -> bool:
+        """Protect `key` from eviction. False (and nothing pinned) when the entry or its file is gone."""
+        if not self.reserve(key):
+            return False
+        try:
+            ok = self.confirm(key)
+        except BaseException:
+            self.unpin(key)
+            raise
+        if not ok:
+            self.unpin(key)
+        return ok
+
+    def unpin(self, key: str) -> None:
+        """Let one pin go. Memory only. When the last pin of the cache goes and the cache is over its cap, one
+        eviction pass is started in the background (entries kept while pinned may have pushed it over)."""
+        with self._cond:
+            left = self._pins.get(key, 0) - 1
+            if left > 0:
+                self._pins[key] = left
+                return
+            self._pins.pop(key, None)
+            if self._sweep is not None and self._sweep.is_alive():
+                return
+            self._sweep = threading.Thread(target=self._sweep_if_over, name="cache-sweep", daemon=True)
+            self._sweep.start()
+
+    def _sweep_if_over(self) -> None:
+        try:
+            if self.usage()["bytes"] > self.cap_bytes:
+                self.evict()
+        except Exception:                       # a sweep is best effort; the next put or unpin tries again
+            pass
+
+    @contextmanager
+    def pinned(self, *keys: str) -> Iterator[None]:
+        """`with cache.pinned(key):` keeps the entries on disk inside the block. KeyError when one is gone."""
+        done: list[str] = []
+        try:
+            for key in keys:
+                if not self.pin(key):
+                    raise KeyError(key)
+                done.append(key)
+            yield
+        finally:
+            for key in done:
+                self.unpin(key)
+
+    def holder(self) -> Pins:
+        """A set of pins to release together, e.g. when a response has been sent."""
+        return Pins(self)
+
+    def _claim(self, key: str) -> bool:
+        """Mark `key` as being deleted, unless it is pinned, being written or already claimed."""
+        with self._cond:
+            if key in self._pins or key in self._writing or key in self._removing:
+                return False
+            self._removing.add(key)
+            return True
+
+    def _release_claim(self, key: str) -> None:
+        with self._cond:
+            self._removing.discard(key)
+            self._cond.notify_all()
+
+    def _delete_if_unchanged(self, con: sqlite3.Connection, row: sqlite3.Row) -> bool:
+        """Delete one chosen entry, if it is still the same one. The row goes first, and only when its tick and path
+        are what was chosen, so an entry `put` has replaced since is left alone; then the file."""
+        if not self._claim(row["key"]):
+            return False
+        try:
+            gone = con.execute("DELETE FROM cache_entry WHERE key = ? AND last_used = ? AND path = ?",
+                               (row["key"], row["last_used"], row["path"])).rowcount
+            if gone != 1:
+                return False
+            if not self._remove(row["path"]):   # a file that cannot be deleted now (open on Windows) keeps its row
+                con.execute("INSERT OR IGNORE INTO cache_entry(key, path, kind, bytes, created_at, last_used) "
+                            "VALUES (?, ?, ?, ?, ?, ?)", tuple(row[c] for c in
+                                                               ("key", "path", "kind", "bytes", "created_at", "last_used")))
+                return False
+            return True
+        finally:
+            self._release_claim(row["key"])
 
     def evict(self, keep: str | None = None) -> int:
         """Delete least recently used entries until the total is under the cap. Returns how many were removed.
 
         `keep` protects the entry just written, so `put` never hands back a deleted file;
         shortcut: a single entry larger than the cap stays until the next write, when it can be evicted.
+        The pin lock is held only to claim one entry at a time, never across file or database work.
         """
         con = self._connect()
         removed = 0
         try:
             total = con.execute("SELECT COALESCE(SUM(bytes), 0) FROM cache_entry").fetchone()[0]
-            for row in con.execute("SELECT key, path, bytes FROM cache_entry ORDER BY last_used ASC").fetchall():
+            for row in con.execute("SELECT * FROM cache_entry ORDER BY last_used ASC").fetchall():
                 if total <= self.cap_bytes:
                     break
                 if row["key"] == keep:
                     continue
-                (self.directory / row["path"]).unlink(missing_ok=True)
-                con.execute("DELETE FROM cache_entry WHERE key = ?", (row["key"],))
-                total -= row["bytes"]
-                removed += 1
+                if self._delete_if_unchanged(con, row):
+                    total -= row["bytes"]
+                    removed += 1
         finally:
             con.close()
         return removed
+
+    def _remove(self, relative: str) -> bool:
+        try:
+            (self.directory / relative).unlink(missing_ok=True)
+            return True
+        except OSError:
+            return False
 
     def usage(self) -> dict:
         con = self._connect()
@@ -111,14 +277,14 @@ class DiskCache:
     def clear(self) -> int:
         """Delete every cached file and row. Returns how many entries were removed; saved items are elsewhere."""
         con = self._connect()
+        removed = 0
         try:
-            rows = con.execute("SELECT key, path FROM cache_entry").fetchall()
-            for row in rows:
-                (self.directory / row["path"]).unlink(missing_ok=True)
-            con.execute("DELETE FROM cache_entry")
+            for row in con.execute("SELECT * FROM cache_entry").fetchall():
+                if self._delete_if_unchanged(con, row):
+                    removed += 1
         finally:
             con.close()
-        return len(rows)
+        return removed
 
     def entries(self, limit: int = 200) -> list[dict]:
         """The most recently used entries, newest first, without file names."""
