@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 FACETS = ("library", "kind", "show", "season", "decade", "year", "genre", "actor", "director", "collection",
-          "studio", "resolution", "hdr", "watched", "sub_source")
+          "studio", "resolution", "hdr", "watched", "sub_source", "title")
 MULTI_VALUED = frozenset({"genre", "actor", "director", "collection"})
 
 

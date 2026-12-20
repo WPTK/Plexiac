@@ -1,4 +1,5 @@
-"""The saved gallery: things the user chose to keep. Files live under `<data>/saved/` and are never evicted."""
+"""The saved gallery: everything made. Files live under `<data>/saved/`. Past `saved_cap_mb` the oldest entries are
+removed to make room for a new one."""
 from __future__ import annotations
 
 import json
@@ -39,10 +40,6 @@ def _thumbnail(source: bytes | Path, target: Path) -> bool:
     return True
 
 
-class GalleryFull(Exception):
-    """The saved gallery has reached `saved_cap_mb`."""
-
-
 def usage(con: sqlite3.Connection) -> dict:
     """What the gallery holds and the cap in bytes: {bytes, entries, cap}."""
     count, size = con.execute("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM saved").fetchone()
@@ -55,15 +52,39 @@ def _row(row: sqlite3.Row) -> dict:
     return entry
 
 
-def _check_room(con: sqlite3.Connection, size: int) -> None:
+def _make_room(con: sqlite3.Connection, size: int) -> list[sqlite3.Row]:
+    """Delete the rows of the oldest entries until `size` more bytes fit under the cap; the rows are returned so the
+    caller can remove their files once the transaction has committed. `save` has already refused a file larger than the
+    whole cap, so removing every entry always makes room."""
     used = usage(con)
-    if used["bytes"] + size > used["cap"]:
-        raise GalleryFull("The saved gallery is full. Delete something or raise the limit in Settings.")
+    over = used["bytes"] + size - used["cap"]
+    victims: list[sqlite3.Row] = []
+    if over <= 0:
+        return victims
+    for row in con.execute("SELECT id, path, thumb_path, bytes FROM saved ORDER BY id ASC").fetchall():
+        victims.append(row)
+        over -= row["bytes"]
+        if over <= 0:
+            break
+    for row in victims:
+        con.execute("DELETE FROM saved WHERE id = ?", (row["id"],))
+    return victims
+
+
+def find_same(con: sqlite3.Connection, *, kind: str, item_id: int | None, params: dict) -> dict | None:
+    """The entry already holding exactly this piece (same kind, item and params), newest first, or None."""
+    row = con.execute("SELECT * FROM saved WHERE kind = ? AND item_id IS ? AND params = ? ORDER BY id DESC LIMIT 1",
+                      (kind, item_id, json.dumps(params))).fetchone()
+    return _row(row) if row else None
 
 
 def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id: int | None, params: dict,
-         data: bytes | Path, mime: str, thumb: bytes | Path | None = None) -> int:
-    """Store a result and its thumbnail; returns the new id. Raises GalleryFull past the gallery cap.
+         data: bytes | Path, mime: str, thumb: bytes | Path | None = None, reuse: bool = False) -> int:
+    """Store a result and its thumbnail; returns the new id. When the gallery would pass its cap
+    the oldest entries are removed first (rows and files), never the one being written. A single file larger than the
+    whole cap is refused with a ValueError before anything is removed. With `reuse`, an entry already holding the same
+    piece (see `find_same`) is returned instead of a copy; the check runs inside the write transaction, so two
+    identical saves arriving together store one.
 
     Pillow cannot read an MP4, so a clip passes `thumb` (a poster frame, bytes or a file); without it an MP4 gets
     no thumbnail. For image types `thumb` is optional: the first frame of the saved file is used by default.
@@ -75,11 +96,14 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
     if ext is None:
         raise ValueError(f"unsupported mime type: {mime}")
     size = len(data) if isinstance(data, bytes) else data.stat().st_size
-    _check_room(con, size)
+    cap = usage(con)["cap"]
+    if size > cap:
+        raise ValueError(f"This file is larger than the saved limit of {cap // (1024 * 1024)} MB.")
     cfg.saved_dir.mkdir(parents=True, exist_ok=True)
     tag = uuid.uuid4().hex
     pending, pending_thumb = cfg.saved_dir / f".pending-{tag}.{ext}", cfg.saved_dir / f".pending-{tag}.thumb.jpg"
     final: list[Path] = []
+    pruned: list[sqlite3.Row] = []
     try:
         if isinstance(data, bytes):
             pending.write_bytes(data)
@@ -87,7 +111,11 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
             shutil.copyfile(data, pending)
         has_thumb = _thumbnail(data if thumb is None else thumb, pending_thumb)
         with db.transaction(con):
-            _check_room(con, size)
+            if reuse and (same := find_same(con, kind=kind, item_id=item_id, params=params)) is not None:
+                pending.unlink(missing_ok=True)
+                pending_thumb.unlink(missing_ok=True)
+                return same["id"]
+            pruned = _make_room(con, size)
             saved_id = con.execute(
                 "INSERT INTO saved(kind, item_id, title, params, path, mime, bytes, created_at) "
                 "VALUES (?, ?, ?, ?, '', ?, ?, ?)",
@@ -104,6 +132,12 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
         for path in (pending, pending_thumb, *final):
             path.unlink(missing_ok=True)
         raise
+    for row in pruned:                    # the rows are gone for good; now their files
+        for rel in (row["path"], row["thumb_path"]):
+            # A row number freed by the removal can be reused by the new entry, and then both own one file name:
+            # the new file already replaced the old one, so it must not be unlinked.
+            if rel and _inside(cfg, rel) not in final:
+                _inside(cfg, rel).unlink(missing_ok=True)
     return saved_id
 
 

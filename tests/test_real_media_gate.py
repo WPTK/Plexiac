@@ -151,8 +151,10 @@ class Fake:
                 {"library_id": 1, "title": "Films", "enabled": True, "total": self.coverage_total, "states": {}},
                 {"library_id": 2, "title": "Shows", "enabled": True, "total": 6, "states": {}},
                 {"library_id": 3, "title": "Old", "enabled": False, "total": 5, "states": {}}]})
+        if path == "/":
+            return h._send(200, self.start_page().encode(), "text/html")
         if path == "/search":
-            return h._send(200, self.search_page(q.get("q", "")).encode(), "text/html")
+            return h._send(200, b"<h1>Search</h1>", "text/html")
         if path == "/api/search":
             return self.search(h, q)
         if path.startswith("/api/items/"):
@@ -171,17 +173,14 @@ class Fake:
             return self.frame(h, q)
         h._json({"error": "unknown"}, 404)
 
-    def search_page(self, text: str) -> str:
-        """Like the app: the notice only on a search with a query; plain /search says it only in the building state."""
+    def start_page(self) -> str:
+        """Like the app: the Start page says how many titles are read while jobs wait."""
         pending = self.waiting if self.page_pending is None else self.page_pending
-        page = "<h1>Search</h1>"
-        if text and not self.building and pending:
-            page += (f"<h3>Still indexing</h3><p>{self.indexed:,} of {self.indexed + pending:,} are searchable so far, "
-                     "so more results may appear.</p>")
+        page = "<h1>Plexiac</h1>"
+        if pending:
+            page += f'<a class="note">Still reading subtitles: {self.indexed:,} of {self.indexed + pending:,} titles</a>'
             if self.drop_after_page is not None:
                 self.waiting = self.drop_after_page
-        elif not text and self.building and pending:
-            page += f"<h2>Still indexing</h2><p>0 of {pending:,} items are ready. Results appear as they are indexed.</p>"
         return page
 
     def frame(self, h: BaseHTTPRequestHandler, q: dict) -> None:
@@ -258,22 +257,11 @@ def notice(card: dict) -> dict:
 
 
 def test_still_indexing_notice_agrees_with_waiting_jobs(fake, tmp_path):
-    fake.waiting = 3                          # 12 searchable, 3 waiting: the page says "12 of 15 are searchable so far"
+    fake.waiting = 3                          # 12 searchable, 3 waiting: the page says "12 of 15 titles"
     code, card = run(fake, tmp_path)
     assert code == 0, [c for c in card["checks"] if c["status"] == "fail"]
     assert notice(card)["status"] == "pass" and "3 waiting" in notice(card)["detail"]
-    assert ("GET", "/search") in fake.paths
-
-
-def test_notice_check_asks_for_a_query_page(fake, tmp_path):
-    """Plain /search never carries the notice mid-crawl; a gate that read it would report a false failure."""
-    fake.waiting = 3
-    seen: list[str] = []
-    original = fake.search_page
-    fake.search_page = lambda text: (seen.append(text), original(text))[1]
-    _code, card = run(fake, tmp_path)
-    assert notice(card)["status"] == "pass"
-    assert seen and all(t for t in seen)
+    assert ("GET", "/") in fake.paths
 
 
 def test_the_old_fault_is_named(fake, tmp_path):
@@ -310,13 +298,17 @@ def test_a_running_crawler_may_move_between_the_two_polls(fake, tmp_path):
         fake2.close()
 
 
-def test_building_state_has_its_own_rule(fake, tmp_path):
-    fake.building, fake.waiting = True, 8
-    _code, card = run(fake, tmp_path / "a")
-    assert notice(card)["status"] == "pass" and "building" in notice(card)["detail"]
-    fake.page_pending = 5
-    _code, card = run(fake, tmp_path / "b")
-    assert notice(card)["status"] == "fail" and "5 waiting" in notice(card)["detail"]
+def test_nothing_read_yet_and_jobs_waiting_fails_when_the_start_page_lacks_the_note(fake, tmp_path):
+    fake.building, fake.indexed, fake.done_jobs, fake.waiting = True, 0, 0, 8
+    fake.page_pending = 0                         # the Start page lacks the note while eight jobs wait
+    code, card = run(fake, tmp_path)
+    assert code == 1 and notice(card)["status"] == "fail" and "does not say" in notice(card)["detail"]
+
+
+def test_nothing_read_yet_and_jobs_waiting_passes_when_the_note_matches(fake, tmp_path):
+    fake.building, fake.indexed, fake.done_jobs, fake.waiting = True, 0, 0, 8
+    _code, card = run(fake, tmp_path)             # the note says "0 of 8 titles"
+    assert notice(card)["status"] == "pass" and "8 waiting" in notice(card)["detail"], notice(card)
 
 
 def disabled(card: dict) -> dict:

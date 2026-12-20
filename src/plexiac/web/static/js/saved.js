@@ -1,9 +1,8 @@
-// The saved gallery: "More" appends the next page; the item page has the output bar and a confirmed Delete.
+// The saved gallery: "More" appends the next page; the item page has the send row (share.js) and a confirmed Delete.
 
-import { fetchBlob, fetchText } from "./net.js";
+import { fetchText } from "./net.js";
 import { announce, openDialog } from "./ui.js";
-import { initOutputBar } from "./share.js";
-import { safeFileName } from "./make-core.js";
+import "./share.js";                              // wires the send row on the item page
 
 const base = document.body.dataset.root || "/";
 
@@ -44,19 +43,6 @@ function grid() {
 
 function itemPage(root) {
   const id = root.dataset.id;
-  const animated = root.dataset.animated === "true";
-  const mime = root.dataset.mime;
-  const ext = mime.split("/")[1].replace("jpeg", "jpg");
-  const fetchFile = () => fetchBlob(`${base}api/saved/${id}/file`, { key: "saved-file" });
-  const bar = initOutputBar(document.querySelector("[data-output]"), {
-    getBlob: fetchFile,
-    fileName: safeFileName(root.dataset.title, ext),
-    mime,
-    animated,
-    linkUrl: `${base}saved/${id}`,
-  });
-  if (bar.wants()) bar.prepare(fetchFile());      // have the file ready before anyone taps Share or Copy
-
   const dialog = document.getElementById("delete-dialog");
   const open = document.getElementById("delete-open");
   const error = document.getElementById("delete-error");

@@ -1,50 +1,42 @@
-"""HTML pages: the meme, strip and clip builders, and the saved gallery.
+"""HTML pages: the editor, and the saved gallery.
 
-Every page renders a complete first state on the server (the picture is a plain `<img>` pointing at `/api/frame`, the
-caption is prefilled with the line). The scripts in `static/js/make.js` and `clip.js` take over from there. The meme
-and strip forms also post to their own page, so they work as a plain document: the server renders the picture and
-puts it in the page as a data URI.
+The editor (`/edit/{item}`) renders its frame and the data its script needs on the server: the item, the moment, the
+caption and the lines round it. The scripts in `static/js/editor*.js` take over from there; the page needs script.
+The old maker addresses (`/make/meme`, `/make/strip`, `/make/clip`) answer 308 to the editor.
 """
 from __future__ import annotations
 
-import asyncio
-import base64
-import json
 import re
 import sqlite3
 from datetime import datetime
 from typing import Any
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
-from pydantic import ValidationError
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
-from plexiac import settings
 from plexiac.index import timing
-from plexiac.media import clip as clips
 from plexiac.media import history
 from plexiac.web import api, api_media
-from plexiac.web.params import Whole, scene_time, whole_or_none
-from plexiac.web.render import error_page, render, url
+from plexiac.web.params import MAX_CAPTION, MAX_PANELS, POSITIONS, SIZES, Whole, scene_time
+from plexiac.web.params import is_ms as _is_ms
+from plexiac.web.render import env, error_page, render, url
 
 router = APIRouter()
 
-CUE_WINDOW = 12             # lines kept on each side of the moment for the meme and strip pages
-CLIP_WINDOW = 50            # lines kept on each side for the clip page (the API allows 50)
-GRACE_MS = 2000             # a moment this close after a line ends still counts as that line
-MIN_CLIP_MS = 1000          # the shortest clip the page proposes
+CUE_WINDOW = 12             # lines kept on each side of the moment when the page opens
+LINES_PAGE = 20             # lines a "more lines" request answers with
 PAGE_SIZE = 24              # saved items per page
-STRIP_DEFAULT = 3           # panels a new strip starts with
-PRESET_LABELS = {"discord": "Discord", "universal": "Universal", "small": "Small", "full": "Full size"}
+GRACE_MS = 2000             # a moment this close after a line ends still counts as that line
 KINDS = {"meme": "Meme", "strip": "Strip", "clip": "Clip"}
-FORMAT_HELP = {
-    "mp4": "Smallest and sharpest. Plays almost everywhere, with no sound.",
-    "webp": "Loops like a picture in most chat apps. Larger than MP4.",
-    "gif": "Works everywhere, including old apps. The largest and roughest.",
-}
-NOT_FOUND = "That scene could not be found. It may have been removed from the library."
-NO_ITEM = "Choose a scene first. Search for a line, then pick Meme, Strip or Clip."
+MODES = ("meme", "strip", "gif")
+KIND_MODE = {"meme": "meme", "strip": "strip", "clip": "gif"}    # the mode a saved piece reopens in
+STRIP_WIDTHS = {"small": 480, "medium": 720, "large": 1080}      # the strip's width for each Size
+PRESET_SIZE = {"small": "small", "universal": "medium", "discord": "large", "full": "large"}   # the Size each clip preset stands for
+BUILT_MODES = MODES         # the modes the editor can open; an unknown word falls back to the first
+HEIGHTS = {"small": 480, "medium": 720, "large": 1080}
+NOT_FOUND = "That title could not be found. It may have been removed from the library."
 
 
 # --- moments and lines -------------------------------------------------------------------------------------------
@@ -53,6 +45,15 @@ def clock(ms: int) -> str:
     """12:41 or 1:02:15."""
     s = max(0, int(ms)) // 1000
     return f"{s // 3600}:{s // 60 % 60:02d}:{s % 60:02d}" if s >= 3600 else f"{s // 60}:{s % 60:02d}"
+
+
+def _mmss(ms: int, tenths: bool = False) -> str:
+    """The time as the editor shows it: 19:37, or 19:37.8 with tenths."""
+    ms = max(0, int(ms))
+    return f"{clock(ms)}.{ms % 1000 // 100}" if tenths else clock(ms)
+
+
+env.filters["mmss"] = _mmss
 
 
 def current_cue(cues: list[dict], t: int) -> dict | None:
@@ -66,328 +67,235 @@ def current_cue(cues: list[dict], t: int) -> dict | None:
     return best
 
 
-def snap_start(cues: list[dict], ms: int) -> int:
-    """Move a start time to the beginning of the line it falls in, or of the next line when it falls in a gap."""
-    for cue in cues:
-        if cue["start_ms"] <= ms < cue["end_ms"]:
-            return cue["start_ms"]
-    for cue in cues:
-        if cue["start_ms"] >= ms:
-            return cue["start_ms"]
-    return ms
+_DASH = r"[-\u2013\u2014]"
 
 
-def snap_end(cues: list[dict], ms: int) -> int:
-    """Move an end time to the end of the line it falls in, or of the line before it when it falls in a gap."""
-    previous = None
-    for cue in cues:
-        if cue["start_ms"] < ms <= cue["end_ms"]:
-            return cue["end_ms"]
-        if cue["end_ms"] <= ms:
-            previous = cue
-    return previous["end_ms"] if previous else ms
+def caption_from_line(text: str) -> str:
+    """The words of a line as a caption: speaker dashes removed, each speaker's part on its own row.
+
+    "- I support you. - How?" becomes two rows. A dash inside a line that does not begin with one is left alone.
+    shortcut: a hyphen between spaces inside a dialogue line also splits; real lines rarely have one, revisit if they do.
+    """
+    rows: list[str] = []
+    for row in str(text).replace("\r", "").split("\n"):
+        row = row.strip()
+        if re.match(rf"{_DASH}\s*\S", row):
+            parts = re.split(rf"\s+{_DASH}\s+", re.sub(rf"^{_DASH}\s*", "", row))
+            rows.extend(p.strip() for p in parts if p.strip())
+        elif row:
+            rows.append(row)
+    return "\n".join(rows)
 
 
-def neighbours(cues: list[dict], t: int, cue: dict | None) -> tuple[int, int]:
-    """Start times of the line before and the line after the current one (`t` itself when there is none)."""
-    before = [c for c in cues if c["start_ms"] < (cue["start_ms"] if cue else t)]
-    after = [c for c in cues if c["start_ms"] > (cue["start_ms"] if cue else t)]
-    return (before[-1]["start_ms"] if before else t), (after[0]["start_ms"] if after else t)
-
-
-def covered(cues: list[dict], start: int, end: int) -> list[dict]:
-    return [c for c in cues if c["end_ms"] > start and c["start_ms"] < end]
-
-
-def _load(request: Request, item_id: int, t: int, radius: int) -> dict[str, Any]:
-    """The item and the lines around `t`, through the same functions the JSON API uses. Runs in a worker thread."""
-    info = api.item(request, item_id)
-    con = api._read(request)
-    offset = info["sub_offset_ms"] or 0
-    around = timing.seq_at(con, item_id, t, offset)
-    if around is None:
-        row = con.execute("SELECT MIN(seq) AS seq FROM cue WHERE item_id = ?", (item_id,)).fetchone()
-        around = row["seq"] if row is not None and row["seq"] is not None else None
-    lines = api.cues(request, item_id, around=around, radius=radius)["cues"] if around is not None else []
-    return {"info": info, "cues": lines, "limits": _limits(con)}
-
-
-def _limits(con: sqlite3.Connection) -> dict[str, Any]:
-    """The same facts `/api/media/limits` answers, read in process."""
-    return {
-        "presets": [{"name": p.name, "label": PRESET_LABELS.get(p.name, p.name.title()),
-                     "budget_bytes": p.budget_bytes, "width": p.width, "fps": p.fps}
-                    for p in clips.PRESETS.values()],
-        "clip_max_s": settings.get(con, "clip_max_s"),
-        "max_boxes": api_media.MAX_BOXES,
-        "max_text": api_media.MAX_TEXT,
-        "strip_panels": {"min": 2, "max": 4},
-    }
+def _clamp(t: int, duration: int) -> int:
+    return max(0, min(t, duration - 1)) if duration else max(0, t)
 
 
 def _describe(info: dict[str, Any]) -> dict[str, Any]:
     episode = info["kind"] == "episode"
-    se = f"Season {info['season']}, episode {info['episode']}" if episode and info["season"] is not None else None
-    return {
-        "id": info["id"], "kind": info["kind"], "duration_ms": info["duration_ms"] or 0,
-        "title": (info["show_title"] or info["title"]) if episode else info["title"],
-        "se": se,
-        "short_se": f"S{info['season']:02d} E{info['episode']:02d}" if se and info["episode"] is not None else None,
-        "year": None if episode else info["year"],
-    }
+    short_se = f"S{info['season']} E{info['episode']}" if episode and info["season"] is not None \
+        and info["episode"] is not None else None
+    title = (info["show_title"] or info["title"]) if episode else info["title"]
+    year = None if episode else info["year"]
+    return {"id": info["id"], "kind": info["kind"], "duration_ms": info["duration_ms"] or 0, "title": title,
+            "where": " \u00b7 ".join(str(p) for p in (title, short_se or year) if p)}
 
 
-async def _moment(request: Request, item: int | None, t: int, radius: int):
-    """(data, None) for a found item, or (None, page). No item is a friendly page (200); an unknown one is a 404."""
-    if item is None or item < 1:
-        return None, render(request, "error.html", title="Choose a scene", nav="search", heading="Choose a scene first",
-                            message=NO_ITEM)
-    try:
-        data = await run_in_threadpool(_load, request, item, max(0, t), radius)
-    except api.ApiError as e:
-        if e.status == 404:
-            return None, error_page(request, 404, NOT_FOUND)
-        raise
-    return data, None
+def _lines(con: sqlite3.Connection, item_id: int, offset: int, *, around_t: int | None = None, after: int | None = None,
+           before: int | None = None, limit: int = LINES_PAGE) -> dict[str, Any]:
+    """Lines as the script shows them (offset applied) and whether more exist on either side."""
+    if after is not None:
+        rows = con.execute("SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? AND seq > ? ORDER BY seq LIMIT ?",
+                           (item_id, after, limit)).fetchall()
+    elif before is not None:
+        rows = con.execute("SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? AND seq < ? "
+                           "ORDER BY seq DESC LIMIT ?", (item_id, before, limit)).fetchall()[::-1]
+    else:
+        centre = timing.seq_at(con, item_id, around_t or 0, offset)
+        if centre is None:
+            first = con.execute("SELECT MIN(seq) FROM cue WHERE item_id = ?", (item_id,)).fetchone()[0]
+            centre = first if first is not None else 0
+        rows = con.execute("SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? AND seq BETWEEN ? AND ? "
+                           "ORDER BY seq", (item_id, centre - CUE_WINDOW, centre + CUE_WINDOW)).fetchall()
+    lines = [{"seq": r["seq"], "start_ms": timing.shown(r["start_ms"], offset), "end_ms": timing.shown(r["end_ms"], offset),
+              "text": r["text"]} for r in rows]
+    if not lines:
+        return {"lines": [], "more_before": False, "more_after": False}
+    low, high = con.execute("SELECT MIN(seq), MAX(seq) FROM cue WHERE item_id = ?", (item_id,)).fetchone()
+    return {"lines": lines, "more_before": lines[0]["seq"] > low, "more_after": lines[-1]["seq"] < high}
 
 
-def _clamp(t: int, info: dict[str, Any]) -> int:
-    duration = info["duration_ms"] or 0
-    return max(0, min(t, duration - 1)) if duration else max(0, t)
+# --- what a saved piece remembers ------------------------------------------------------------------------------------
+
+def _box_text(boxes: Any) -> tuple[str, str | None]:
+    """The words and the position of the first caption box of a render body ("", None when it has none)."""
+    box = boxes[0] if isinstance(boxes, list) and boxes and isinstance(boxes[0], dict) else None
+    if box is None:
+        return "", None
+    return str(box.get("text", ""))[:MAX_CAPTION], box.get("position") if box.get("position") in POSITIONS else None
 
 
-def _page_data(item: dict, t: int, cues: list[dict], current: dict | None, limits: dict, **extra: Any) -> dict:
-    return {"item": item, "t": t, "cues": cues, "current_seq": current["seq"] if current else None,
-            "limits": limits, **extra}
+def restore_from_params(params: Any) -> dict[str, Any]:
+    """The editor state a saved entry reopens with: t, caption, position, size (each only when the entry has it), and
+    for a strip its `frames` ({t, caption} each), for a GIF its `end` and `file` ("gif" or "video").
 
-
-def _frame_url(request: Request, item: int, t: int) -> str:
-    return f"{url(request, '/api/frame')}?item={item}&t={t}"
-
-
-# --- meme ---------------------------------------------------------------------------------------------------------
-
-DEFAULT_STYLE = {"font": "anton", "uppercase": True, "outline": 7}
-
-
-def _meme_boxes(line: str) -> list[dict]:
-    return [{"position": "top", "text": "", "size": 1.0, "align": "center", "x": 0.5, "y": 0.1},
-            {"position": "bottom", "text": line, "size": 1.0, "align": "center", "x": 0.5, "y": 0.9}]
-
-
-async def _meme_response(request: Request, item: int | None, t: int, form: dict[str, Any] | None = None):
-    data, failure = await _moment(request, item, t, CUE_WINDOW)
-    if failure:
-        return failure
-    info = data["info"]
-    t = _clamp(t, info)
-    cue = current_cue(data["cues"], t)
-    line = cue["text"] if cue else ""
-    boxes, style, result = _meme_boxes(line), dict(DEFAULT_STYLE), None
-    if form is not None:
-        boxes, style = _boxes_from_form(form), _style_from_form(form)
-        result = await _render_posted(request, "meme", item, t, boxes, style, form)
-    desc = _describe(info)
-    prev_line_t, next_line_t = neighbours(data["cues"], t, cue)
-    return render(request, "meme.html", title="Make a meme", nav="search", item=desc, t=t, tc=clock(t), line=line,
-                  boxes=boxes, style=style, result=result, frame_src=_frame_url(request, desc["id"], t),
-                  prev_line_t=prev_line_t, next_line_t=next_line_t, max_boxes=api_media.MAX_BOXES,
-                  data=_page_data(desc, t, data["cues"], cue, data["limits"], boxes=boxes, style=style))
-
-
-@router.get("/make/meme", response_class=HTMLResponse)
-async def meme_page(request: Request, item: Whole | None = None, t: Whole = 0) -> HTMLResponse:
-    return await _meme_response(request, item, t)
-
-
-@router.post("/make/meme", response_class=HTMLResponse)
-async def meme_post(request: Request) -> HTMLResponse:
-    form = dict((await request.form()).multi_items())
-    return await _meme_response(request, _int(form.get("item")), _int(form.get("t")) or 0, form)
-
-
-# --- form fields (the page without scripts) -----------------------------------------------------------------------
-
-_int = whole_or_none
-
-
-def _float(value: Any, default: float, low: float, high: float) -> float:
-    try:
-        return max(low, min(high, float(str(value))))
-    except (TypeError, ValueError):
-        return default
-
-
-def _boxes_from_form(form: dict[str, Any], prefix: str = "") -> list[dict]:
-    """Boxes are numbered: text-0, size-0, align-0, pos-0, x-0, y-0, text-1, ..."""
-    indexes = sorted({int(m.group(1)) for k in form if (m := re.fullmatch(rf"{prefix}text-(\d{{1,3}})", k))})
-    boxes = []
-    for i in indexes[:api_media.MAX_BOXES]:
-        position = form.get(f"{prefix}pos-{i}")
-        align = form.get(f"{prefix}align-{i}")
-        boxes.append({
-            "position": position if position in ("top", "bottom", "custom") else "bottom",
-            "text": str(form.get(f"{prefix}text-{i}", ""))[:api_media.MAX_TEXT],
-            "size": _float(form.get(f"{prefix}size-{i}"), 1.0, 0.3, 3.0),
-            "align": align if align in ("left", "center", "right") else "center",
-            "x": _float(form.get(f"{prefix}x-{i}"), 0.5, 0, 1),
-            "y": _float(form.get(f"{prefix}y-{i}"), 0.9, 0, 1),
-        })
-    return boxes
-
-
-def _style_from_form(form: dict[str, Any]) -> dict[str, Any]:
-    return {"font": form.get("font") if form.get("font") in ("anton", "noto") else "anton",
-            "uppercase": "uppercase" in form,
-            "outline": int(_float(form.get("outline"), 7, 0, 20))}
-
-
-def _api_style(style: dict[str, Any]) -> dict[str, Any]:
-    return {"font": style["font"], "uppercase": style["uppercase"], "stroke_ratio": style["outline"] / 100}
-
-
-def _api_boxes(boxes: list[dict]) -> list[dict]:
-    return [b for b in boxes if b["text"].strip()]
-
-
-async def _render_posted(request: Request, kind: str, item: int | None, t: int, boxes: list[dict],
-                         style: dict[str, Any], form: dict[str, Any], panels: list[dict] | None = None) -> dict:
-    """Render a posted form in process. The answer is a data URI the page shows, or a message for a notice."""
-    try:
-        if kind == "meme":
-            body = api_media.MemeIn.model_validate({"item": item, "t": t, "boxes": _api_boxes(boxes),
-                                                    "style": _api_style(style)})
-            data, _ = await api_media._meme(request.app.state.media, body, asyncio.Event())
-        else:
-            body = api_media.StripIn.model_validate({
-                "panels": [{"item": item, "t": p["t"], "boxes": _api_boxes(p["boxes"])} for p in panels or []],
-                "style": _api_style(style)})
-            data, _ = await api_media._strip(request.app.state.media, body, asyncio.Event())
-    except ValidationError as e:
-        return {"error": api_media._describe(list(e.errors()))}
-    except Exception as e:  # shortcut: any render failure becomes the API's own plain message; revisit if it hides bugs
-        failure = api_media._translate(e)
-        try:
-            message = json.loads(failure.body)["error"]
-        except (ValueError, KeyError):
-            message = "The picture could not be made. Try again."
-        return {"error": message}
-    uri = "data:image/jpeg;base64," + base64.b64encode(data).decode("ascii")
-    return {"src": uri, "name": f"{kind}.jpg"}
-
-
-# --- strip --------------------------------------------------------------------------------------------------------
-
-def _strip_panels(cues: list[dict], cue: dict | None, t: int) -> list[dict]:
-    """The matched line and the lines after it (up to three), at least two panels."""
-    index = cues.index(cue) if cue in cues else -1
-    chosen = cues[index:index + STRIP_DEFAULT] if index >= 0 else []
-    panels = []
-    for n, c in enumerate(chosen):
-        at = t if n == 0 else c["start_ms"] + (c["end_ms"] - c["start_ms"]) // 3
-        panels.append({"t": at, "seq": c["seq"], "text": c["text"]})
-    if index > 0 and len(panels) < 2:
-        before = cues[index - 1]
-        panels.insert(0, {"t": before["start_ms"] + (before["end_ms"] - before["start_ms"]) // 3,
-                          "seq": before["seq"], "text": before["text"]})
-    while len(panels) < 2:
-        last = panels[-1]["t"] if panels else t
-        panels.append({"t": last + 1500, "seq": None, "text": ""})
-    return panels
-
-
-def _panels_from_form(form: dict[str, Any], limit: int) -> list[dict]:
-    indexes = sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"ptext-(\d{1,3})", k))})
-    out = []
-    for i in indexes[:limit]:
-        t = _int(form.get(f"pt-{i}")) or 0
-        out.append({"t": max(0, t), "seq": _int(form.get(f"pseq-{i}")), "text": str(form.get(f"ptext-{i}", ""))})
+    Entries come in two shapes: the editor's own (the render body: boxes, height, panels, preset) and the plain keys of
+    an upload (caption, position, size, panels with a caption each). Rows from before any of it existed give less, never
+    an error."""
+    out: dict[str, Any] = {}
+    if not isinstance(params, dict):
+        return out
+    t = scene_time(params)
+    if t is not None:
+        out["t"] = t
+    boxes = params.get("boxes")
+    if isinstance(boxes, list):
+        out["caption"], position = _box_text(boxes)
+        if position:
+            out["position"] = position
+    panels = params.get("panels")
+    if isinstance(panels, list):
+        frames = []
+        for panel in panels[:MAX_PANELS]:
+            if not isinstance(panel, dict) or not _is_ms(panel.get("t")):
+                continue
+            text, position = _box_text(panel.get("boxes"))
+            if not text and isinstance(panel.get("caption"), str):
+                text = panel["caption"][:MAX_CAPTION]
+            frames.append({"t": panel["t"], "caption": text})
+            if position and "position" not in out:
+                out["position"] = position
+        if len(frames) >= 2:
+            out["frames"] = frames
+            out["t"] = frames[0]["t"]
+            out["caption"] = frames[0]["caption"]
+    if isinstance(params.get("caption"), str):
+        out["caption"] = params["caption"][:MAX_CAPTION]
+    if params.get("position") in POSITIONS:
+        out["position"] = params["position"]
+    if params.get("size") in SIZES:
+        out["size"] = params["size"]
+    elif isinstance(params.get("height"), int):
+        out["size"] = min(HEIGHTS, key=lambda name: abs(HEIGHTS[name] - params["height"]))
+    elif isinstance(params.get("width"), int):
+        out["size"] = min(STRIP_WIDTHS, key=lambda name: abs(STRIP_WIDTHS[name] - params["width"]))
+    elif params.get("preset") in PRESET_SIZE:
+        out["size"] = PRESET_SIZE[params["preset"]]
+    if _is_ms(params.get("start")) and _is_ms(params.get("end")) and params["end"] > params["start"]:
+        out["end"] = params["end"]
+    if params.get("format") in ("gif", "webp", "mp4"):
+        out["file"] = "video" if params["format"] == "mp4" and params.get("sound") is True else "gif"
     return out
 
 
-async def _strip_response(request: Request, item: int | None, t: int, form: dict[str, Any] | None = None):
-    data, failure = await _moment(request, item, t, CUE_WINDOW)
-    if failure:
-        return failure
-    info = data["info"]
-    t = _clamp(t, info)
-    cue = current_cue(data["cues"], t)
-    style, result = dict(DEFAULT_STYLE), None
-    panels = _strip_panels(data["cues"], cue, t)
-    if form is not None:
-        style = _style_from_form(form)
-        panels = _panels_from_form(form, 4) or panels
-        result = await _render_posted(
-            request, "strip", item, t, [], style, form,
-            [{"t": p["t"], "boxes": [{"position": "bottom", "text": p["text"], "size": 1.0, "align": "center",
-                                       "x": 0.5, "y": 0.9}]} for p in panels])
-    desc = _describe(info)
-    for p in panels:
-        p["frame_src"] = _frame_url(request, desc["id"], p["t"])
-        p["tc"] = clock(p["t"])
-    return render(request, "strip.html", title="Make a strip", nav="search", item=desc, t=t, tc=clock(t),
-                  panels=panels, style=style, result=result, max_panels=4,
-                  data=_page_data(desc, t, data["cues"], cue, data["limits"], panels=panels, style=style))
+def _edit_load(request: Request, item_id: int, t: int | None, saved_id: int | None) -> dict[str, Any]:
+    """Everything the editor opens with. Runs in a worker thread. Raises api.ApiError(404) for an unknown item."""
+    info = api.item(request, item_id)
+    con = api._read(request)
+    offset = info["sub_offset_ms"] or 0
+    restored: dict[str, Any] = {}
+    if saved_id is not None:
+        own = request.app.state.con_factory()
+        try:
+            entry, _ = history.get(own, request.app.state.media.cfg, saved_id)
+            if entry.get("item_id") == item_id:
+                restored = restore_from_params(entry["params"])
+                restored["mode"] = KIND_MODE.get(entry.get("kind"), "meme")
+        except KeyError:
+            pass
+        finally:
+            own.close()
+    if t is None:
+        t = restored.get("t", 0)
+    t = _clamp(t, info["duration_ms"] or 0)
+    around = _lines(con, item_id, offset, around_t=t)
+    caption = restored.get("caption")
+    if caption is None:
+        cue = current_cue(around["lines"], t)
+        caption = caption_from_line(cue["text"]) if cue else ""
+    return {"info": info, "t": t, "around": around, "caption": caption, "restored": restored, "offset": offset}
 
 
-@router.get("/make/strip", response_class=HTMLResponse)
-async def strip_page(request: Request, item: Whole | None = None, t: Whole = 0) -> HTMLResponse:
-    return await _strip_response(request, item, t)
-
-
-@router.post("/make/strip", response_class=HTMLResponse)
-async def strip_post(request: Request) -> HTMLResponse:
-    form = dict((await request.form()).multi_items())
-    return await _strip_response(request, _int(form.get("item")), _int(form.get("t")) or 0, form)
-
-
-# --- clip ---------------------------------------------------------------------------------------------------------
-
-def clip_defaults(cues: list[dict], t: int, start: int | None, end: int | None, duration: int) -> tuple[int, int]:
-    """Start and end snapped to line boundaries. Without a start the clip begins at the line at `t`; without an end
-    it runs to the end of that line (at least a second long)."""
-    if start is None:
-        cue = current_cue(cues, t)
-        start = cue["start_ms"] if cue else t
-    else:
-        start = snap_start(cues, start)
-    if end is None:
-        end = snap_end(cues, start + 1)
-        end = max(end, start + MIN_CLIP_MS)
-    else:
-        end = snap_end(cues, end)
-        if end <= start:
-            end = start + MIN_CLIP_MS
-    if duration:
+def _edit_data(request: Request, loaded: dict[str, Any], mode: str, end: int | None = None) -> dict[str, Any]:
+    desc = _describe(loaded["info"])
+    restored = loaded["restored"]
+    t = loaded["t"]
+    duration = loaded["info"]["duration_ms"] or 0
+    end = end if end is not None else restored.get("end")
+    if mode != "gif" or end is None or end <= t:
+        end = None
+    elif duration:
         end = min(end, duration)
-        start = min(start, max(0, end - 100))
-    return start, end
+    return {"item": desc, "t": t, "mode": mode, "modes": list(BUILT_MODES),
+            "caption": loaded["caption"], "captionAuto": "caption" not in restored,
+            "position": restored.get("position"), "size": restored.get("size"), "file": restored.get("file"),
+            "frames": restored.get("frames"), "end": end,
+            "restored": bool(restored), "offsetMs": loaded["offset"], "heights": HEIGHTS, **loaded["around"]}
 
 
-@router.get("/make/clip", response_class=HTMLResponse)
-async def clip_page(request: Request, item: Whole | None = None, start: Whole | None = None, end: Whole | None = None,
-                    t: Whole | None = None) -> HTMLResponse:
-    anchor = start if start is not None else (t or 0)
-    data, failure = await _moment(request, item, anchor, CLIP_WINDOW)
-    if failure:
-        return failure
-    info, limits = data["info"], data["limits"]
-    desc = _describe(info)
-    s, e = clip_defaults(data["cues"], anchor, start, end, desc["duration_ms"])
-    lines = covered(data["cues"], s, e)
-    first = lines[0]["text"] if lines else ""
-    caps = limits["clip_max_s"]
-    cap_s = caps["mp4"]
-    length_ms = e - s
-    boxes = [{"position": "top", "text": "", "size": 1.0, "align": "center", "x": 0.5, "y": 0.1},
-             {"position": "bottom", "text": first, "size": 1.0, "align": "center", "x": 0.5, "y": 0.9}]
-    return render(request, "clip.html", title="Make a clip", nav="search", item=desc, start=s, end=e, tc=clock(s),
-                  start_clock=clock(s), end_clock=clock(e), length_s=length_ms / 1000, cap_s=cap_s,
-                  over_cap=length_ms > cap_s * 1000, lines=lines, caps=caps, presets=limits["presets"],
-                  format_help=FORMAT_HELP, boxes=boxes, style=dict(DEFAULT_STYLE),
-                  frame_src=_frame_url(request, desc["id"], s), clock=clock,
-                  data=_page_data(desc, s, data["cues"], current_cue(data["cues"], s), limits, start=s, end=e,
-                                  boxes=boxes, style=dict(DEFAULT_STYLE)))
+@router.get("/edit/{item}", response_class=HTMLResponse)
+async def editor_page(request: Request, item: Whole, t: Whole | None = None, mode: str | None = None,
+                      end: Whole | None = None, saved: Whole | None = None) -> HTMLResponse:
+    try:
+        loaded = await run_in_threadpool(_edit_load, request, item, t, saved)
+    except api.ApiError as e:
+        if e.status == 404:
+            return error_page(request, 404, NOT_FOUND)
+        raise
+    if mode not in BUILT_MODES:                      # no word, or one we do not know: a saved piece's own mode, else Meme
+        mode = loaded["restored"].get("mode", BUILT_MODES[0])
+    data = _edit_data(request, loaded, mode, end)
+    # The app sends Referrer-Policy: no-referrer, so the page before is not readable here. The browser still says,
+    # in Sec-Fetch-Site, whether this navigation came from a page of this site; the back arrow uses that.
+    data["fromSite"] = request.headers.get("sec-fetch-site") == "same-origin"
+    response = render(request, "edit.html", title=data["item"]["title"], nav="search", data=data,
+                      caption=data["caption"],
+                      frame_src=f"{url(request, '/api/frame')}?item={item}&t={data['t']}&h=720",
+                      hold_label="Press and hold the picture to share or copy it.")
+    response.headers["Vary"] = "Sec-Fetch-Site"
+    return response
+
+
+@router.get("/edit/{item}/lines")
+async def editor_lines(request: Request, item: Whole, t: Whole | None = None, after: Whole | None = None,
+                       before: Whole | None = None) -> Response:
+    """Lines for the script: round a moment (`t`), after a line (`after`) or before one (`before`), by seq."""
+    def work() -> dict[str, Any]:
+        info = api.item(request, item)
+        return _lines(api._read(request), item, info["sub_offset_ms"] or 0, around_t=max(0, t or 0), after=after,
+                      before=before)
+    try:
+        return JSONResponse(await run_in_threadpool(work))
+    except api.ApiError as e:
+        return JSONResponse({"error": e.message}, status_code=e.status)
+
+
+# --- the old addresses ---------------------------------------------------------------------------------------------
+
+def _to_editor(request: Request, mode: str, item: int | None, t: int | None, start: int | None = None,
+               end: int | None = None) -> Response:
+    if item is None or item < 1:
+        return RedirectResponse(url(request, "/"), status_code=303)
+    at = start if start is not None else t
+    query = urlencode({k: v for k, v in (("t", at), ("end", end if start is not None else None), ("mode", mode))
+                       if v is not None})
+    return RedirectResponse(f"{url(request, '/edit/' + str(item))}?{query}", status_code=308)
+
+
+@router.get("/make/meme")
+async def old_meme(request: Request, item: Whole | None = None, t: Whole | None = None) -> Response:
+    return _to_editor(request, "meme", item, t)
+
+
+@router.get("/make/strip")
+async def old_strip(request: Request, item: Whole | None = None, t: Whole | None = None) -> Response:
+    return _to_editor(request, "strip", item, t)
+
+
+@router.get("/make/clip")
+async def old_clip(request: Request, item: Whole | None = None, t: Whole | None = None,
+                   start: Whole | None = None, end: Whole | None = None) -> Response:
+    return _to_editor(request, "gif", item, t, start, end)
 
 
 # --- saved --------------------------------------------------------------------------------------------------------
@@ -466,7 +374,7 @@ def _scene_link(request: Request, entry: dict) -> str | None:
     t = scene_time(entry.get("params") or {})
     if t is None:                       # a row saved before params were checked; no link beats a 500 page
         return None
-    return f"{url(request, '/scene/' + str(entry['item']))}?t={t}"
+    return f"{url(request, '/edit/' + str(entry['item']))}?t={t}&saved={entry['id']}"
 
 
 @router.get("/saved/{saved_id}", response_class=HTMLResponse)
