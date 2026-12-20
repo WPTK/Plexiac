@@ -1,0 +1,56 @@
+name: Bug report
+description: Something is broken or behaves differently from what the docs say.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you paste anything: remove Plex tokens, server addresses and anything else private.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, what you got.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Search for ...
+        2. Open the scene ...
+        3. Press ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Plexiac version
+      description: Shown in the page footer and on the Status page, for example 2026.12.19.67092445a1ab.
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Search and facets
+        - Subtitles and indexing
+        - Frames, memes, strips, clips
+        - Web interface
+        - Plex connection
+        - Install and Docker
+    validations:
+      required: true
+  - type: textarea
+    id: env
+    attributes:
+      label: Environment
+      description: Host OS, Docker version, browser and device. For media problems add the video codec and subtitle format.
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Relevant lines from `docker compose logs plexiac`, with private values removed.
+      render: text

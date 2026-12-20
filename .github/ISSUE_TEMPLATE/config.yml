@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Question or idea
+    url: https://github.com/WPTK/Plexiac/discussions
+    about: Ask questions and float ideas in Discussions.
+  - name: Security report
+    url: https://github.com/WPTK/Plexiac/security/advisories/new
+    about: Report a vulnerability privately. Please do not open a public issue.
