@@ -1,13 +1,23 @@
 /* Plexiac design tokens.
-   A theme is a row of seeds on :root[data-theme="<id>"] (the same row also matches [data-theme="<id>"] so a
-   swatch can preview a theme without changing the page). The tokens are derived from the seeds below with
-   oklch() inside light-dark(), so one block serves both modes. A theme that cannot reach the contrast targets
-   gets a per-token override in its own row; tests/test_themes.py checks every theme in both modes.
+   A theme is a row of seeds on :root[data-theme="<id>"] (the same row also matches [data-theme="<id>"] so a swatch
+   can preview a theme without changing the page). The tokens are derived from the seeds with oklch() inside
+   light-dark(), so one block serves both modes. Light and dark follow the device (color-scheme: light dark); there is
+   no per-device override. The household theme is one setting: the server writes it as data-theme on <html>.
 
    Seeds: --bgl / --bgd  page lightness (light / dark)      --nlh / --ndh  neutral hue (light / dark)
           --nc           neutral chroma                       --ah / --ac    accent hue / chroma
-          --al / --ad    accent fill lightness (light/dark)  --aol / --aod  lightness of text on the fill */
-@layer reset, tokens, base, components, layouts, utilities;
+          --al / --ad    accent fill lightness (light/dark)  --aol / --aod  lightness of text on the fill
+
+   The amber row (the default) states the approved mock-up colours outright; every other theme gets the same full
+   token set from the derivation below. A theme that cannot reach the contrast targets gets a per-token override in
+   its own row. tests/test_themes.py checks every theme in both modes: text 4.5:1 on every surface, the accent fill
+   with its text 4.5:1, and the text-input ring 3:1 against the page (--line is only a divider and may be fainter).
+
+   Tokens: --bg page   --surface button, field and chip fill   --surface-2 second tint   --raise pressed segment
+           --line divider   --ring text-input outline   --text --muted   --accent --on-accent --accent-edge
+           --focus   --danger --ok --warn   --pic picture backdrop   --burn --burn-edge burned-caption fill and
+           outline   --scrim --shade overlays. Type steps --fs-1..5, spacing steps --space-1..7, --radius, --font. */
+@layer reset, tokens, base, components, utilities;
 
 @layer tokens {
   :root {
@@ -19,39 +29,38 @@
     --ah: 75; --ac: .16;
     --al: .78; --ad: .78; --aol: .2; --aod: .2;
 
+    --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", sans-serif;
+    --fs-1: 13px; --fs-2: 15px; --fs-3: 17px; --fs-4: 22px; --fs-5: 44px;
+    --fw-1: 400; --fw-2: 600;
+    --space-1: 4px; --space-2: 8px; --space-3: 12px; --space-4: 16px; --space-5: 24px; --space-6: 32px; --space-7: 48px;
+    --radius: 10px;
     --radius-pill: 999px;
-    --radius: 8px;
+
+    --pic: #000;
+    --burn: #fff;
+    --burn-edge: #000;
+    --scrim: rgb(0 0 0 / .55);
+    --shade: rgb(0 0 0 / .62);
   }
 
-  /* The mode override: the meta is only a hint, so map it back into the property. The root default stays
-     "light dark"; with no script the page follows the system. */
-  :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
-  :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
-
-  /* The derivation. Declared on :root and on any [data-theme] element (the theme grid previews). */
+  /* The derivation. Declared on :root and on any [data-theme] element (the theme swatches preview a theme). */
   :root, [data-theme] {
     --bg: light-dark(oklch(var(--bgl) var(--nc) var(--nlh)), oklch(var(--bgd) var(--nc) var(--ndh)));
-    --surface: light-dark(oklch(calc(var(--bgl) + .02) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .04) var(--nc) var(--ndh)));
-    --field: light-dark(oklch(calc(var(--bgl) + .03) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .07) var(--nc) var(--ndh)));
-    --nav: light-dark(oklch(calc(var(--bgl) + .025) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .03) var(--nc) var(--ndh)));
-    --line: light-dark(oklch(calc(var(--bgl) - .35) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .38) var(--nc) var(--ndh)));
+    --surface: light-dark(oklch(calc(var(--bgl) - .035) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .045) var(--nc) var(--ndh)));
+    --surface-2: light-dark(oklch(calc(var(--bgl) - .09) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .11) var(--nc) var(--ndh)));
+    --raise: light-dark(oklch(1 var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .22) var(--nc) var(--ndh)));
+    --line: light-dark(oklch(calc(var(--bgl) - .15) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .2) var(--nc) var(--ndh)));
+    --ring: light-dark(oklch(calc(var(--bgl) - .35) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .38) var(--nc) var(--ndh)));
     --text: light-dark(oklch(.22 var(--nc) var(--nlh)), oklch(.95 var(--nc) var(--ndh)));
     --muted: light-dark(oklch(.45 var(--nc) var(--nlh)), oklch(.76 var(--nc) var(--ndh)));
     --accent: light-dark(oklch(var(--al) var(--ac) var(--ah)), oklch(var(--ad) var(--ac) var(--ah)));
     --on-accent: light-dark(oklch(var(--aol) 0 0), oklch(var(--aod) 0 0));
-    --accent-text: light-dark(oklch(.46 calc(var(--ac) * .9) var(--ah)), oklch(.84 var(--ac) var(--ah)));
-    --mark-bg: light-dark(oklch(.9 calc(var(--ac) * .55) var(--ah)), oklch(calc(var(--bgd) + .2) calc(var(--ac) * .7) var(--ah)));
-    --mark-fg: light-dark(oklch(.28 calc(var(--ac) * .6) var(--ah)), oklch(.94 calc(var(--ac) * .35) var(--ah)));
-    --focus: light-dark(oklch(.48 calc(var(--ac) + .05) var(--ah)), oklch(.82 var(--ac) var(--ah)));
+    --accent-edge: oklch(.22 0 0);
+    --focus: var(--text);
     --danger: light-dark(oklch(.5 .19 27), oklch(.76 .15 27));
     --ok: light-dark(oklch(.47 .12 150), oklch(.8 .14 150));
     --warn: light-dark(oklch(.48 .1 65), oklch(.84 .13 85));
   }
-
-  /* Results layouts change the shape of things, never the colours. */
-  :root[data-layout="rows"] { --radius: 8px; }
-  :root[data-layout="cards"] { --radius: 14px; }
-  :root[data-layout="panels"] { --radius: 10px; }
 }
 
 @layer tokens {
@@ -60,6 +69,17 @@
   --nlh: 90; --ndh: 265; --nc: 0.007;
   --ah: 75; --ac: 0.16;
   --al: 0.78; --ad: 0.78; --aol: 0.2; --aod: 0.2;
+  /* the approved mock-up, token by token (light, dark) */
+  --bg: light-dark(#f7f6f3, #0e0e0f);
+  --text: light-dark(#161615, #f1f0ec);
+  --muted: light-dark(#5f5e5a, #a3a29c);
+  --surface: light-dark(#ebeae5, #1c1c1e);
+  --surface-2: light-dark(#d9d7d0, #2c2c2f);
+  --line: light-dark(#c4c2ba, #3d3d41);
+  --raise: light-dark(#ffffff, #3a3a3e);
+  --accent: #f5c400;
+  --on-accent: #161615;
+  --accent-edge: #1a1a1a;
 }
 
 :root[data-theme="cobalt"], [data-theme="cobalt"] {
@@ -224,16 +244,14 @@
   --al: 0.4; --ad: 0.8; --aol: 1; --aod: 0.2;
   --bg: light-dark(#fff, #000);
   --surface: light-dark(#fff, #000);
-  --field: light-dark(#fff, #000);
-  --nav: light-dark(#fff, #000);
+  --surface-2: light-dark(#fff, #000);
+  --raise: light-dark(#e6e6e6, #262626);
   --text: light-dark(#000, #fff);
   --muted: light-dark(#262626, #e6e6e6);
   --line: light-dark(#000, #fff);
+  --ring: light-dark(#000, #fff);
   --accent: light-dark(#0b3fd1, #ffd400);
   --on-accent: light-dark(#fff, #000);
-  --accent-text: light-dark(#0b3fd1, #ffd400);
-  --mark-bg: light-dark(#ffe94d, #ffd400);
-  --mark-fg: #000;
-  --focus: light-dark(#0b3fd1, #ffd400);
+  --danger: light-dark(#a00000, #ff9a9a);
 }
 }
