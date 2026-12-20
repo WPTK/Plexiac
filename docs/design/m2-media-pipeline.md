@@ -228,6 +228,9 @@ async def render_clip(ctx, item_id: int, start_ms: int, end_ms: int, *, fmt: Lit
   every frame in memory and can exceed a 2 GB container; a test asserts that no built command contains `split`.
   The palette pass uses a plain input seek: `palettegen` emits its one frame at the end of the stream with an early
   timestamp, so an output-side `-ss` (the second half of a hybrid seek) would discard it.
+  **Every clip pass bounds its input:** `-t` sits before `-i` and equals the decoder run-in (`min(T, 10 s)` for a hybrid
+  seek, else 0) plus the clip length, so no filter that waits for end of stream (`palettegen`) can pull in the rest of
+  the file. The output `-t` stays only to fix the exact frame count; the input limit is the bound (`clip._inputs`).
 - **Size loop:** after encoding, compare with the preset budget. If over, re-encode with a smaller width (attempt 2),
   then a smaller width, a lower frame rate and, for GIF, 128 colours (attempt 3). At most three attempts in all; the
   result reports `attempts`; if the last is still over it is returned with `over_budget=True`.

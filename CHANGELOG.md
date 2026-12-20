@@ -19,6 +19,9 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- A GIF clip no longer hangs on a long film: every clip pass now limits its input to the requested range, so the
+  palette pass stops after the clip instead of reading the rest of the file (which also gave a palette made from the
+  wrong scenes). MP4 and WebP take the same limit.
 - Two identical clip or still requests at the same time no longer delete each other's scratch files (HTTP 500): the
   whole render now runs once per cache key, with one private scratch directory, and a request that goes away leaves
   the render running while another still waits.

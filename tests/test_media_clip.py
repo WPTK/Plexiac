@@ -51,7 +51,7 @@ def builders(f: MediaFacts, caption_png: str | None):
 
 def test_mp4_command() -> None:
     cmd = clip.mp4_cmd(facts(), 5_000, 4_000, "out.mp4", maxrate_kbps=400, **COMMON, caption_png="cap.png")
-    assert cmd[:6] == ["-ss", "5.000", "-threads", "4", "-i", "/media/a.mkv"]
+    assert cmd[:8] == ["-ss", "5.000", "-t", "4.000", "-threads", "4", "-i", "/media/a.mkv"]
     assert cmd[cmd.index("-c:v"):cmd.index("-c:v") + 2] == ["-c:v", "libx264"]
     for pair in (["-preset", "medium"], ["-crf", "23"], ["-maxrate", "400k"], ["-bufsize", "800k"],
                  ["-pix_fmt", "yuv420p"], ["-movflags", "+faststart"], ["-t", "4.000"], ["-map", "[o]"]):
