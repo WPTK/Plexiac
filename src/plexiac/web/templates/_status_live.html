@@ -73,7 +73,7 @@
   {% if error_count %}<p>The indexer has hit {{ error_count }} unexpected {{ "problem" if error_count == 1 else "problems" }} since Plexiac started. The log has the details.</p>{% endif %}
   {% if failed %}
   <ul class="plain" role="list">
-    {% for f in failed %}<li><strong>{{ f.name }}</strong>{% if f.episode %} <span class="tc">{{ f.episode }}</span>{% endif %}<span class="muted"> {{ f.library }}{% if f.reason %}: {{ f.reason }}{% endif %}</span></li>{% endfor %}
+    {% for f in failed %}<li><strong>{{ f.name }}</strong>{% if f.episode %} <span class="tc">{{ f.episode }}</span>{% endif %}{% if f.sub %} {{ f.sub }}{% endif %}<span class="muted"> in {{ f.library }}{% if f.reason %}: {{ f.reason }}{% endif %}</span></li>{% endfor %}
   </ul>
   {% endif %}
   {% endif %}

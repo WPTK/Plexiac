@@ -22,19 +22,17 @@ document.body.addEventListener("htmx:afterRequest", (event) => {
   }
 });
 
-// Validation answers are 422 with the form markup that explains them: show it.
-document.body.addEventListener("htmx:beforeSwap", (event) => {
-  if (event.detail.xhr.status === 422) {
-    event.detail.shouldSwap = true;
-    event.detail.isError = false;
-  }
-});
-
 document.body.addEventListener("htmx:afterSwap", (event) => {
-  const target = event.detail.target;
+  // an outerHTML swap leaves the old element behind: look the new one up by id
+  const old = event.detail.target;
+  const target = (old?.id && document.getElementById(old.id)) || old;
   const note = target?.matches?.("[data-announce]") ? target : target?.querySelector?.("[data-announce]");
   if (note) announce(note.getAttribute("data-announce"));
-  else if (target?.querySelector?.(".field-error[data-show]")) announce("Nothing was saved. Fix the fields marked in the form.");
+  const bad = target?.querySelector?.("[aria-invalid=true]");
+  if (bad) {                                  // a refused save: say so and put the person on the first problem
+    announce("Nothing was saved. Fix the fields marked in the form.");
+    bad.focus();
+  }
 });
 
 // Coming back to the tab refreshes the status straight away.

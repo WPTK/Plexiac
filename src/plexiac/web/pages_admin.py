@@ -161,7 +161,7 @@ async def setup_connect_manual(request: Request) -> Response:
         await api_plex.choose_server(_as_json(request, {"url": address, "token": token}))
     except ApiError as e:
         # The token is never put back in the page; the person types it again.
-        return _connect_page(request, 422, errors={e.field or "url": e.message}, address=address.strip(), manual_open=True)
+        return _connect_page(request, 200, errors={e.field or "url": e.message}, address=address.strip(), manual_open=True)
     return _redirect(request, "/setup/libraries")
 
 
@@ -204,7 +204,7 @@ async def setup_server_save(request: Request) -> Response:
     try:
         await api_plex.choose_server(_as_json(request, {"uri": uri}))
     except ApiError as e:
-        return await _server_page(request, 422, {e.field or "uri": e.message}, uri)
+        return await _server_page(request, 200, {e.field or "uri": e.message}, uri)
     return _redirect(request, "/setup/libraries")
 
 
@@ -247,7 +247,7 @@ async def setup_libraries_save(request: Request) -> Response:
     libs = (await api.list_libraries(request))["libraries"]
     on = {lib["id"] for lib in libs if f"lib_{lib['id']}" in form}
     if not on:
-        return await _libraries_page(request, 422, error="Turn on at least one library to continue.", enabled=on)
+        return await _libraries_page(request, 200, error="Turn on at least one library to continue.", enabled=on)
     for lib in libs:
         await api.update_library(_as_json(request, {"enabled": lib["id"] in on}), lib["id"])
     needs_sync = any(lib["id"] in on and lib["synced_at"] is None for lib in libs)
@@ -257,7 +257,7 @@ async def setup_libraries_save(request: Request) -> Response:
         await api.start_sync(request)
     except ApiError as e:
         if e.status != 409:      # already running is fine: the page shows its progress
-            return await _libraries_page(request, 422, error=e.message, enabled=on)
+            return await _libraries_page(request, 200, error=e.message, enabled=on)
     return _redirect(request, "/setup/libraries")
 
 
@@ -330,11 +330,11 @@ async def setup_files_save(request: Request) -> Response:
     form = await _read_form(request)
     pairs, errors = _parse_mappings(form)
     if errors:
-        return _setup(request, "setup_files.html", 4, 422, **await _files_ctx(request, form, errors, test=False))
+        return _setup(request, "setup_files.html", 4, 200, **await _files_ctx(request, form, errors, test=False))
     try:
         await api.put_settings(_as_json(request, {"path_mappings": pairs}))
     except ApiError as e:
-        return _setup(request, "setup_files.html", 4, 422, **await _files_ctx(request, form, {0: {"plex": e.message}}, test=False))
+        return _setup(request, "setup_files.html", 4, 200, **await _files_ctx(request, form, {0: {"plex": e.message}}, test=False))
     return _redirect(request, "/setup/files")
 
 
@@ -359,7 +359,7 @@ async def setup_start_go(request: Request) -> Response:
     except ApiError as e:
         if e.status != 409:
             libs = [lib for lib in (await api.list_libraries(request))["libraries"] if lib["enabled"]]
-            return _setup(request, "setup_start.html", 5, 422, libraries=libs, items=sum(lib["items"] for lib in libs),
+            return _setup(request, "setup_start.html", 5, 200, libraries=libs, items=sum(lib["items"] for lib in libs),
                           unreadable=0, server_name=None, error=e.message)
     return _redirect(request, "/status?done=started")
 
@@ -802,7 +802,7 @@ def _section_answer(request: Request, ctx: dict[str, Any], sid: str, status_code
 async def _respond(request: Request, sid: str, ctx: dict[str, Any], ok: bool) -> Response:
     if ok and not _is_htmx(request):
         return _redirect(request, f"/settings?saved={sid}#sec-{sid}")
-    status = 200 if ok else 422
+    status = 200  # shortcut: validation failures answer 200 so browsers log no console error; use 422 if a client needs the status
     if _is_htmx(request):
         return render(request, "_settings_one.html", status_code=status, s=ctx)
     return await _settings_page(request, {sid: ctx}, status_code=status)

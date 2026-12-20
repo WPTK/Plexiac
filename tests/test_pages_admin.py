@@ -142,7 +142,7 @@ async def test_whole_wizard_with_posts_only(site):
     assert "Step 2 of 5" in html
     # a made-up choice is refused beside the choice
     bad = await c.post("/setup/server", data={"uri": "http://203.0.113.9:32400"})
-    assert bad.status_code == 422 and "Pick a server from the list." in bad.text
+    assert bad.status_code == 200 and "Pick a server from the list." in bad.text
     chosen = await c.post("/setup/server", data={"uri": "http://192.0.2.10:32400"})
     assert chosen.status_code == 303 and chosen.headers["location"] == "/setup/libraries"
     assert (await c.get("/api/setup")).json() == {"step": "libraries"}
@@ -153,7 +153,7 @@ async def test_whole_wizard_with_posts_only(site):
     lib_inputs = re.findall(r'<input[^>]*name="lib_\d+"[^>]*>', html)
     assert len(lib_inputs) == 2 and all(" checked" in tag for tag in lib_inputs)
     none = await c.post("/setup/libraries", data={})
-    assert none.status_code == 422 and "at least one library" in none.text
+    assert none.status_code == 200 and "at least one library" in none.text
     r = await c.post("/setup/libraries", data={"lib_1": "1", "lib_2": "1"})
     assert r.status_code == 303 and r.headers["location"] == "/setup/libraries"
     await settle(c)
@@ -165,7 +165,7 @@ async def test_whole_wizard_with_posts_only(site):
     assert "weekend.mkv" in html and PLEX_FILES + "/weekend" not in html      # the file name only
     assert "Cannot open the file" in html and "Plex says the files are in" in html
     half = await c.post("/setup/files", data={"map_plex_0": PLEX_FILES, "map_local_0": ""})
-    assert half.status_code == 422 and "Enter the folder where those files are on this machine." in half.text
+    assert half.status_code == 200 and "Enter the folder where those files are on this machine." in half.text
     media = c.cfg.media_root / "films"
     media.mkdir(parents=True)
     (media / "weekend.mkv").write_bytes(b"x")
@@ -190,7 +190,7 @@ async def test_whole_wizard_with_posts_only(site):
 async def test_wrong_token_is_explained_beside_the_field_and_never_echoed(site):
     site.app.state.plex_transport = httpx.MockTransport(FakePlexServer(SERVER))
     r = await site.post("/setup/connect/manual", data={"url": "http://192.0.2.10:32400", "token": TYPED})
-    assert r.status_code == 422
+    assert r.status_code == 200
     assert "The Plex server refused that token." in r.text
     assert 'id="m-token-err"' in r.text and "m-token-err" in re.search(r'<input[^>]*name="token"[^>]*>', r.text).group(0)
     assert TYPED not in r.text and "192.0.2.10:32400" in r.text      # the address is kept, the token is not
@@ -208,14 +208,14 @@ async def test_good_typed_token_connects_and_is_not_echoed(site):
 
 async def test_bad_address_is_explained_beside_the_address(site):
     r = await site.post("/setup/connect/manual", data={"url": "ftp://nope", "token": TYPED})
-    assert r.status_code == 422 and "must start with http://" in r.text and 'id="m-url-err"' in r.text
+    assert r.status_code == 200 and "must start with http://" in r.text and 'id="m-url-err"' in r.text
     assert TYPED not in r.text
 
 
 async def test_unreachable_server_says_so_and_offers_another_try(site):
     site.app.state.plex_transport = httpx.MockTransport(unreachable)
     r = await site.post("/setup/connect/manual", data={"url": "http://192.0.2.10:32400", "token": TYPED})
-    assert r.status_code == 422 and "Could not reach a Plex server at that address" in r.text
+    assert r.status_code == 200 and "Could not reach a Plex server at that address" in r.text
     assert "192.0.2.10:32400/" not in r.text and TYPED not in r.text
     # the same through the sign-in route: choosing a server that does not answer
     await site.post("/setup/connect/pin")
@@ -224,7 +224,7 @@ async def test_unreachable_server_says_so_and_offers_another_try(site):
     await site.get("/setup/server")
     site.app.state.plex_transport = httpx.MockTransport(unreachable)
     r = await site.post("/setup/server", data={"uri": "http://192.0.2.10:32400"})
-    assert r.status_code == 422 and "Could not reach a Plex server" in r.text and "Try again" in r.text
+    assert r.status_code == 200 and "Could not reach a Plex server" in r.text and "Try again" in r.text
     clean(r)
 
 
@@ -408,7 +408,7 @@ async def test_bad_values_are_refused_beside_the_field_and_other_values_are_kept
     form.update(typed)
     before = settings.all(site.app.state.con)
     r = await site.post(f"/settings/{section}", data=form)
-    assert r.status_code == 422, r.text
+    assert r.status_code == 200, r.text
     assert message in r.text
     page_ok(r.text)
     # the message sits in the error paragraph that the bad field points at
@@ -420,7 +420,7 @@ async def test_bad_values_are_refused_beside_the_field_and_other_values_are_kept
         assert f'value="{v}"' in r.text or f'<option value="{v}" selected>' in r.text, k
     assert settings.all(site.app.state.con) == before
     htmx = await site.post(f"/settings/{section}", data=form, headers={"hx-request": "true"})
-    assert htmx.status_code == 422 and message in htmx.text and "<html" not in htmx.text
+    assert htmx.status_code == 200 and message in htmx.text and "<html" not in htmx.text
 
 
 async def test_quiet_hours_add_remove_and_reject_half_a_row(site):
@@ -432,7 +432,7 @@ async def test_quiet_hours_add_remove_and_reject_half_a_row(site):
     await site.post("/settings/indexing", data=data)
     assert settings.get(site.app.state.con, "quiet_hours") == ["01:00-02:00"]
     bad = await site.post("/settings/indexing", data={**SECTION_FORMS["indexing"][0], "qh_from_0": "22:00", "qh_to_0": ""})
-    assert bad.status_code == 422 and "Fill in both times" in bad.text and 'value="22:00"' in bad.text
+    assert bad.status_code == 200 and "Fill in both times" in bad.text and 'value="22:00"' in bad.text
 
 
 async def test_mapping_rows_are_removable_and_a_half_row_is_refused(site):
@@ -443,7 +443,7 @@ async def test_mapping_rows_are_removable_and_a_half_row_is_refused(site):
     bad = await site.post("/settings/files", data={"map_plex_0": "/c", "map_local_0": "/d", "map_plex_1": "", "map_local_1": ""})
     assert bad.status_code == 303      # an empty extra row is not an error
     half = await site.post("/settings/files", data={"map_plex_0": "", "map_local_0": "/d"})
-    assert half.status_code == 422 and "Enter the folder Plex reports" in half.text and 'value="/d"' in half.text
+    assert half.status_code == 200 and "Enter the folder Plex reports" in half.text and 'value="/d"' in half.text
 
 
 async def test_files_test_reports_a_sample_name_only(site):
@@ -493,3 +493,10 @@ async def test_unknown_section_is_404_and_pages_leak_no_token(site):
     for path in ("/setup", "/setup/connect", "/setup/libraries", "/setup/files", "/setup/start", "/status", "/status/live", "/settings"):
         r = await site.get(path)
         assert ACCOUNT not in r.text
+
+
+@pytest.mark.parametrize("path", ["/setup/connect", "/status", "/settings"])
+async def test_form_pages_keep_the_origin_header_on_same_site_posts(site, path):
+    """Chromium sends `Origin: null` for a form POST under `Referrer-Policy: no-referrer`, which the origin guard
+    refuses. These pages relax the policy to same-origin so their plain forms work."""
+    assert '<meta name="referrer" content="same-origin">' in (await site.get(path)).text
