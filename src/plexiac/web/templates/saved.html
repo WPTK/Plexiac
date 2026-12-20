@@ -1,47 +1,22 @@
 {% extends "base.html" %}
-{% from "_ui.html" import icon %}
+{% from "_ui.html" import page_bar %}
 
-{% macro source_line(e) -%}
-{% if e.source %}<span class="saved-source">{% if e.source.se %}<span>{{ e.source.se }}</span>{% elif e.source.year %}<span>{{ e.source.year }}</span>{% endif %}<span class="tc">{{ e.source.tc }}</span></span>{% endif %}
+{% macro cell(e) -%}
+<div class="hit"><a class="go" href="{{ url('/saved/' ~ e.id) }}"><span class="pic">{% if e.thumb_url %}<img src="{{ url(e.thumb_url) }}" alt="{{ e.alt }}" width="320" height="180" loading="lazy" decoding="async">{% else %}<span class="vh">{{ e.alt }}</span>{% endif %}{% if e.moving %}<span class="kind">GIF</span>{% endif %}</span></a></div>
 {%- endmacro %}
-{% macro card(e) %}
-<li class="saved-card">
-  <a class="saved-link" href="{{ url('/saved/' ~ e.id) }}">
-    <span class="thumb">{% if e.thumb_url %}<img src="{{ url(e.thumb_url) }}" alt="" width="320" height="180" loading="lazy" decoding="async">{% endif %}{% if e.animated %}<span class="thumb-badge">{{ e.kind_label }}</span>{% endif %}</span>
-    <span class="saved-title" dir="auto" data-title>{{ e.source.title if e.source else e.title }}</span>
-    {{ source_line(e) }}
-    <span class="saved-meta"><span data-kind>{{ e.kind_label }}</span> <span aria-hidden="true">·</span> <time datetime="{{ e.iso }}" data-when>{{ e.when }}</time></span>
-  </a>
-</li>
-{% endmacro %}
 
+{% block css %}<link rel="stylesheet" href="{{ static('css/saved.css') }}">{% endblock %}
+{% block body_class %}p-saved{% endblock %}
+{% block bar %}{{ page_bar("Saved", url("/")) }}{% endblock %}
 {% block main %}
-<div class="page saved" data-saved-grid>
-  <div class="page-head">
-    <h1>Saved</h1>
-    <p>The memes, strips and clips you kept. They stay here until you delete them.</p>
-  </div>
-
-  {% if deleted %}
-  <div class="notice notice-ok" id="deleted-note">{{ icon("check") }}<div class="notice-body"><span class="notice-title">Deleted</span><span>That item is gone from Saved. Your library is not changed.</span></div></div>
-  {% endif %}
-
-  {% if entries %}
-  <ul class="saved-grid" id="saved-grid" role="list">
-    {% for e in entries %}{{ card(e) }}{% endfor %}
-  </ul>
-  <div id="saved-more-wrap" class="saved-more">
-    {% if more %}<a class="btn" id="saved-more" href="{{ url('/saved') }}?before={{ more }}" data-before="{{ more }}" data-limit="{{ page_size }}">More</a>{% endif %}
-  </div>
-  <p class="notice notice-danger" id="saved-error" role="alert" hidden></p>
-  {% else %}
-  <div class="empty">
-    {{ icon("saved", "icon-lg") }}
-    <h2>Nothing kept yet</h2>
-    <p>When you make a meme, strip or clip you like, it shows up here. Find a line to start.</p>
-    <a class="btn btn-primary" href="{{ url('/') }}">{{ icon("search") }}<span>Find a line</span></a>
-  </div>
-  {% endif %}
+{% if entries %}
+<div class="wall" id="wall" data-saved-wall>
+{%- for e in entries %}{{ cell(e) }}{% endfor -%}
 </div>
+<p class="more" id="more-wrap">{% if more %}<a class="btn" id="more" href="{{ url('/saved') }}?before={{ more }}">Show more</a>{% endif %}</p>
+{% else %}
+<div class="empty"><p class="none">Nothing saved yet.</p></div>
+{% endif %}
+<p class="err" id="more-error" role="alert" hidden></p>
 {% endblock %}
 {% block js %}<script type="module" src="{{ static('js/saved.js') }}"></script>{% endblock %}

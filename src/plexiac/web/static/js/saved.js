@@ -1,77 +1,49 @@
-// The saved gallery: "More" appends the next page; the item page has the send row (share.js) and a confirmed Delete.
+// Saved: "Show more" adds the next pieces in place, "Removed" is said after a removal, and the Remove link opens its
+// sheet. Without this file every one of them still works as a plain link or form.
 
 import { fetchText } from "./net.js";
-import { announce, openDialog } from "./ui.js";
-import "./share.js";                              // wires the send row on the item page
+import { announce } from "./ui.js";
+import "./share.js";                              // wires the send row of the page of one piece
 
-const base = document.body.dataset.root || "/";
+const wall = document.getElementById("wall");
+const error = document.getElementById("more-error");
 
-function grid() {
-  if (document.getElementById("deleted-note")) announce("Deleted");
-  // Elements are looked up when the button is pressed, so nothing here can hold on to a removed one.
-  document.addEventListener("click", async (event) => {
-    const more = event.target instanceof Element ? event.target.closest("#saved-more") : null;
-    if (!more) return;
-    event.preventDefault();
-    const list = document.getElementById("saved-grid");
-    const error = document.getElementById("saved-error");
-    more.setAttribute("aria-busy", "true");
-    error.hidden = true;
-    try {
-      // The next page is the server's own page, so a card looks exactly as it does on first load.
-      const html = await fetchText(more.href, { key: "saved-more" });
-      const doc = new DOMParser().parseFromString(html, "text/html");
-      const cards = [...doc.querySelectorAll("#saved-grid > li")].map((card) => document.adoptNode(card));
-      list.append(...cards);
-      announce(`${cards.length} more loaded`);
-      const next = doc.getElementById("saved-more");
-      if (next) {
-        more.href = next.getAttribute("href");
-        more.removeAttribute("aria-busy");
-      } else {
-        more.remove();            // the button had focus: it moves to the first new card below
-      }
-      cards[0]?.querySelector("a")?.focus();
-    } catch (e) {
-      if (e.aborted) return;
+if (new URLSearchParams(location.search).has("deleted")) {
+  announce("Removed");
+  const clean = new URL(location.href);
+  clean.searchParams.delete("deleted");
+  history.replaceState(history.state, "", clean);
+}
+
+// The Remove link is a page (?confirm=1) for browsers without script; with script ui.js opens its sheet instead.
+document.querySelector("a[data-open-sheet]")?.addEventListener("click", (event) => event.preventDefault());
+
+// Looked up when pressed, so nothing holds on to a removed element.
+document.addEventListener("click", async (event) => {
+  const more = event.target instanceof Element ? event.target.closest("#more") : null;
+  if (!more || !wall) return;
+  event.preventDefault();
+  more.setAttribute("aria-busy", "true");
+  error.hidden = true;
+  try {
+    // The next page is the server's own page, so a cell looks exactly as it does on first load.
+    const html = await fetchText(more.href, { key: "saved-more" });
+    const doc = new DOMParser().parseFromString(html, "text/html");
+    const cells = [...doc.querySelectorAll("#wall > .hit")].map((cell) => document.adoptNode(cell));
+    wall.append(...cells);
+    announce(`${cells.length} more`);
+    const next = doc.getElementById("more");
+    if (next) {
+      more.href = next.getAttribute("href");
       more.removeAttribute("aria-busy");
-      error.textContent = e.message;
-      error.hidden = false;
+    } else {
+      more.remove();                              // it had focus: focus moves to the first new cell below
     }
-  });
-}
-
-function itemPage(root) {
-  const id = root.dataset.id;
-  const dialog = document.getElementById("delete-dialog");
-  const open = document.getElementById("delete-open");
-  const error = document.getElementById("delete-error");
-  open?.addEventListener("click", (event) => {
-    event.preventDefault();
-    error.hidden = true;
-    openDialog(dialog);
-  });
-  document.getElementById("delete-confirm").addEventListener("click", async (event) => {
-    const button = event.currentTarget;
-    button.setAttribute("aria-busy", "true");
-    button.disabled = true;
-    try {
-      try {
-        await fetchText(`${base}api/saved/${id}`, { method: "DELETE", key: "saved-delete", retries: 0 });
-      } catch (e) {
-        if (e.status !== 404) throw e;      // already gone is fine
-      }
-      window.location.assign(`${base}saved?deleted=1`);
-    } catch (e) {
-      button.removeAttribute("aria-busy");
-      button.disabled = false;
-      button.focus();                        // disabling it dropped focus
-      error.textContent = e.message || "It could not be deleted. Try again.";
-      error.hidden = false;
-    }
-  });
-  dialog.addEventListener("close", () => open?.focus());
-}
-
-const item = document.querySelector("[data-saved-item]");
-if (item) itemPage(item); else grid();
+    cells[0]?.querySelector("a")?.focus();
+  } catch (e) {
+    if (e.aborted) return;
+    more.removeAttribute("aria-busy");
+    error.textContent = "Couldn't show more. Try again.";
+    error.hidden = false;
+  }
+});
