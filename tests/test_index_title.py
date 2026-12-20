@@ -7,6 +7,7 @@ from plexiac.index import store
 from plexiac.index.facets import ItemFacets
 from plexiac.index.search import Searcher
 from plexiac.index.sqlite_engine import SqliteTextIndex
+from plexiac.models import FACETS
 from test_index_support import add_item, add_library, index, say
 
 
@@ -42,7 +43,8 @@ def test_the_title_filter_narrows_films_and_shows_together(world):
     searcher, ids = world
     both = searcher.search("harbor", {"title": ["Example Show", "Harbor Film (2001)"]})
     assert {h.item_id for h in both.hits} == {ids["film"], ids["e1"], ids["e2"]}
-    assert dict(both.facets["title"])["Example Show"] == 2
+    assert "title" not in both.facets                                      # a filter only, never a counted facet
+    assert set(searcher.search("harbor", {}).facets) <= set(FACETS) - {"title"}
 
 
 def test_the_sheet_lists_every_title_with_its_matching_lines(world):

@@ -10,7 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
-from plexiac import db, settings
+from plexiac import db, models, settings
 from plexiac.config import Config
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.crawler.worker import Crawler, Deps, open_connection
@@ -142,6 +142,19 @@ async def test_start_names_the_reading_progress_while_titles_wait(site):
     assert numbers and int(numbers.group(2).replace(",", "")) >= int(numbers.group(1).replace(",", ""))
 
 
+async def test_start_names_the_reading_progress_when_nothing_is_read_yet(site):
+    con = site.app.state.con
+    site.app.state.crawler.pause()
+    con.execute("UPDATE item SET indexed_at = NULL")
+    con.execute("UPDATE job SET state = 'pending'")
+    con.commit()
+    html = (await site.get("/")).text
+    shown = re.search(r'<a class="note" href="/status">Still reading subtitles: 0 of ([\d,]+) titles</a>', html)
+    assert shown and int(shown.group(1).replace(",", "")) > 0
+    numbers = gate_real_media.NOTICE_NUMBERS.search(html)
+    assert numbers and numbers.group(1) == "0"
+
+
 async def test_not_connected_goes_to_setup(site):
     site.app.state.cfg = dataclasses.replace(site.app.state.cfg, plex_url=None, plex_token=None)
     r = await site.get("/", follow_redirects=False)
@@ -178,7 +191,7 @@ async def test_a_cell_opens_the_editor_at_the_middle_of_its_line(site):
 
 async def test_a_title_with_more_matching_lines_has_an_n_lines_link_to_that_title(site):
     html = (await site.get("/search", params={"q": ROBOT}, headers=HX)).text
-    links = re.findall(r'<a class="lk" href="([^"]+)">(\d+) lines</a>', html)
+    links = re.findall(r'<a class="lk" href="([^"]+)" aria-label="[^"]+">(\d+) lines</a>', html)
     assert len(links) == 1                                  # one episode says it three times, the other once
     href, n = links[0]
     assert n == "3" and href.startswith("/search?") and "q=never+trust+a+robot" in href and re.search(r"item=\d+", href)
@@ -187,22 +200,22 @@ async def test_a_title_with_more_matching_lines_has_an_n_lines_link_to_that_titl
 async def test_an_n_lines_link_from_a_looser_search_keeps_the_stem_so_its_lines_are_found(site):
     stem = "never trust a rob"                      # nothing as typed; the page falls back to a stem search
     html = (await site.get("/search", params={"q": stem})).text
-    href = re.search(r'<a class="lk" href="([^"]+)">3 lines</a>', html).group(1).replace("&amp;", "&")
+    href = re.search(r'<a class="lk" href="([^"]+)" aria-label="[^"]+">3 lines</a>', html).group(1).replace("&amp;", "&")
     assert "prefix=1" in href
     assert len(cells((await site.get(href)).text)) == 3
     typed = (await site.get("/search", params={"q": stem, "prefix": "1"})).text
-    assert "prefix=1" in re.search(r'<a class="lk" href="([^"]+)">3 lines</a>', typed).group(1)
+    assert "prefix=1" in re.search(r'<a class="lk" href="([^"]+)" aria-label="[^"]+">3 lines</a>', typed).group(1)
 
 
 async def test_an_n_lines_link_keeps_exact_when_the_search_was_exact_without_quotes(site):
     html = (await site.get("/search", params={"q": ROBOT, "exact": "1"})).text
-    href = re.search(r'<a class="lk" href="([^"]+)">3 lines</a>', html).group(1).replace("&amp;", "&")
+    href = re.search(r'<a class="lk" href="([^"]+)" aria-label="[^"]+">3 lines</a>', html).group(1).replace("&amp;", "&")
     assert "exact=1" in href and len(cells((await site.get(href)).text)) == 3
 
 
 async def test_lines_view_lists_every_line_of_one_title_with_the_title_as_a_chip(site):
     first = (await site.get("/search", params={"q": ROBOT}, headers=HX)).text
-    href = re.search(r'<a class="lk" href="([^"]+)">', first).group(1).replace("&amp;", "&")
+    href = re.search(r'<a class="lk" href="([^"]+)"', first).group(1).replace("&amp;", "&")
     item = int(re.search(r"item=(\d+)", href).group(1))
     page = await site.get(href)
     assert page.status_code == 200
@@ -221,7 +234,7 @@ async def test_lines_view_lists_every_line_of_one_title_with_the_title_as_a_chip
 async def test_the_lines_of_a_title_page_like_results(site, monkeypatch):
     monkeypatch.setattr(pages_search, "PAGE_SIZE", 2)
     first = (await site.get("/search", params={"q": ROBOT})).text
-    href = re.search(r'<a class="lk" href="([^"]+)">', first).group(1).replace("&amp;", "&")
+    href = re.search(r'<a class="lk" href="([^"]+)"', first).group(1).replace("&amp;", "&")
     one = await site.get(href)
     assert len(cells(one.text)) == 2 and "2 of 3" in one.text and "Show more" in one.text
     more = await site.get(href + "&page=2", headers=MORE)
@@ -285,6 +298,28 @@ async def test_nothing_found_names_the_reading_progress_as_a_link_to_status(site
     con.commit()
     html = (await site.get("/search", params={"q": "qqqqzzzz"}, headers=HX)).text
     assert re.search(r'<a class="note" href="/status">Still reading subtitles: [\d,]+ of [\d,]+ titles</a>', html)
+
+
+async def test_looser_results_name_the_reading_progress_under_the_nothing_line(site):
+    con = site.app.state.con
+    site.app.state.crawler.pause()
+    for headers in (HX, {}):
+        con.execute("UPDATE job SET state = 'pending' WHERE rowid IN (SELECT rowid FROM job LIMIT 1)")   # a tick in flight may finish one
+        con.commit()
+        html = (await site.get("/search", params={"q": '"harbr"'}, headers=headers)).text
+        assert cells(html) and html.count("Nothing for") == 1
+        assert re.search(r'Nothing for[^<]*</p>\s*<a class="note" href="/status">Still reading subtitles: [\d,]+ of [\d,]+ titles</a>\s*<div class="wall"', html)
+    con.execute("UPDATE job SET state = 'done'")
+    con.commit()
+    assert "Still reading subtitles" not in (await site.get("/search", params={"q": '"harbr"'}, headers=HX)).text
+
+
+async def test_a_later_page_of_a_search_with_no_exact_hits_does_not_run_the_looser_search(site, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 1)
+    first = await site.get("/search", params={"q": '"harbr"'}, headers=HX)
+    assert len(cells(first.text)) == 1 and "Nothing for" in first.text and "Show more" in first.text
+    later = await site.get("/search", params={"q": '"harbr"', "page": "2"}, headers=MORE)
+    assert later.status_code == 200 and cells(later.text) == [] and "Show more" not in later.text
 
 
 async def test_a_suggestion_is_one_short_line_that_keeps_filters(site):
@@ -399,6 +434,34 @@ async def test_the_filter_sheet_says_when_its_list_is_cut_and_when_it_failed(sit
     monkeypatch.setattr(site.app.state.searcher, "title_counts", boom)
     failed = (await site.get("/search/filter", params={"q": "the", "fragment": "1"})).text
     assert "Could not list the titles." in failed
+
+
+async def test_the_filter_number_counts_a_chosen_title_that_ranks_below_the_cut(site, monkeypatch):
+    from plexiac.index import search as index_search
+    listed = (await site.get("/search/filter", params={"q": "the", "fragment": "1"})).text
+    rows = re.findall(r'data-lines="(\d+)" data-name="([^"]+)"', listed)
+    assert len(rows) >= 2
+    last_lines, last_name = rows[-1]
+    value = re.search(r'name="f\.title" value="([^"]+)"[^>]*> <span dir="auto">' + re.escape(last_name), listed, re.I).group(1)
+    monkeypatch.setattr(index_search, "TITLE_LIST_MAX", 1)
+    cut = (await site.get("/search/filter", params=[("q", "the"), ("f.title", value), ("fragment", "1")])).text
+    assert cut.count("<li ") == 1 and f"Show {int(last_lines):,} " in cut, (last_lines, cut[-300:])
+
+
+async def test_every_n_lines_link_says_which_title_it_is_for(site):
+    html = (await site.get("/search", params={"q": ROBOT}, headers=HX)).text
+    label = re.search(r'<span class="ttl" dir="auto">([^<]+)</span>(?:<span[^>]*>[^<]*</span>)?<a class="lk"', html).group(1)
+    assert f'aria-label="3 lines in {label}"' in html and ">3 lines</a>" in html
+
+
+async def test_search_output_carries_no_title_facet_but_the_title_filter_still_narrows(site):
+    plain = (await site.get("/api/search", params={"q": "ships"})).json()
+    shows = (await site.get("/search/filter", params={"q": "ships", "fragment": "1"})).text
+    value = re.search(r'name="f\.title" value="([^"]+)"', shows).group(1)
+    narrowed = (await site.get("/api/search", params=[("q", "ships"), ("f.title", value)])).json()
+    assert "title" not in plain["facets"] and "title" not in narrowed["facets"]
+    assert set(plain["facets"]) <= set(models.FACETS) - {"title"}
+    assert 0 < narrowed["total_items"] <= plain["total_items"]
 
 
 async def test_titles_with_no_line_count_are_counted_as_titles(site):

@@ -254,12 +254,14 @@ class Searcher:
         counted = match.mode in ("exact", "corrected")
         rows = facets.title_rows(matched, occurrences if counted else None)
         entries = [{"value": v, "kind": k, "lines": n} for v, k, n in rows]
+        chosen = set(filters.get("title") or [])
+        chosen_lines = sum(e["lines"] for e in entries if e["value"] in chosen)      # before the list is cut
         totals = {"all": sum(e["lines"] for e in entries)}
         for kind in ("movie", "episode"):
             totals[kind] = sum(e["lines"] for e in entries if e["kind"] == kind)
         return {"unit": "lines" if counted else "titles",
                 "titles": entries[:TITLE_LIST_MAX], "totals": totals,
-                "cut": len(entries) > TITLE_LIST_MAX, "limit": TITLE_LIST_MAX}
+                "cut": len(entries) > TITLE_LIST_MAX, "chosen_lines": chosen_lines, "limit": TITLE_LIST_MAX}
 
     def lines(self, text: str, item_id: int, *, prefix: bool = False, exact: bool = False, limit: int = 36) -> dict:
         """Every matching line of one item, the first `limit`: {"mode", "used_text", "total", "lines": [Occurrence]}.

@@ -167,6 +167,8 @@ class ItemFacets:
         the facet's own. Sorted by count then value, cut to `top`; selected values are always listed."""
         out: dict[str, list[tuple[str, int]]] = {}
         for name, facet in self._facets.items():
+            if name == "title":      # a filter only: the Filter sheet counts titles itself (title_rows), search output has no such facet
+                continue
             others = self.mask(filters, skip=name)
             m = matched if others is None else matched & others
             if facet.codes is not None:

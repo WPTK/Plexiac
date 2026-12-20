@@ -5,5 +5,5 @@
 {% macro hit(c) -%}
 {% set b = c.best %}
 <div class="hit"><a class="go" href="{{ url('/edit/' ~ c.id) }}?t={{ b.mid }}"><img width="640" height="360" alt="" decoding="async" data-src="{{ url('/api/frame') }}?item={{ c.id }}&amp;t={{ b.mid }}&amp;h=360"><noscript><img width="640" height="360" alt="" decoding="async" loading="lazy" src="{{ url('/api/frame') }}?item={{ c.id }}&amp;t={{ b.mid }}&amp;h=360"></noscript><span class="line" dir="auto">{{ line(b.text, b.marks) }}</span></a>
-<p class="src"><span class="ttl" dir="auto">{{ c.label }}</span>{% if c.tc %}<span class="tc">{{ c.tc }}</span>{% endif %}{% if c.lines_url %}<a class="lk" href="{{ c.lines_url }}">{{ c.n_lines }} lines</a>{% endif %}</p></div>
+<p class="src"><span class="ttl" dir="auto">{{ c.label }}</span>{% if c.tc %}<span class="tc">{{ c.tc }}</span>{% endif %}{% if c.lines_url %}<a class="lk" href="{{ c.lines_url }}" aria-label="{{ c.n_lines }} lines in {{ c.label }}">{{ c.n_lines }} lines</a>{% endif %}</p></div>
 {%- endmacro %}

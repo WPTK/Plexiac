@@ -15,7 +15,7 @@
 {% if view.suggestion %}<p class="note aside" id="suggestion" data-announce>Did you mean <a href="{{ view.suggestion.url }}">{{ view.suggestion.text }}</a>?</p>{% endif %}
 {% endif %}
 {% if st == "results" or (st == "none" and view.hits) %}
-{% if view.nothing %}<p class="none loose" data-announce>Nothing for &ldquo;{{ view.q }}&rdquo;</p>{% else %}<span class="vh" data-announce>{{ "{:,}".format(view.total) }} {{ "lines" if view.mode == "lines" else "titles" }}</span>{% endif %}
+{% if view.nothing %}<p class="none loose" data-announce>Nothing for &ldquo;{{ view.q }}&rdquo;</p>{% if view.note %}<a class="note" href="{{ view.note.url }}">{{ view.note.text }}</a>{% endif %}{% else %}<span class="vh" data-announce>{{ "{:,}".format(view.total) }} {{ "lines" if view.mode == "lines" else "titles" }}</span>{% endif %}
 <div class="wall" id="wall">{% for c in view.hits %}{{ hit(c) }}{% endfor %}</div>
 {{ more_row(view) }}
 {% elif st == "none" %}

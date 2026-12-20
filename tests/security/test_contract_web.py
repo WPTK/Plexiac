@@ -114,7 +114,8 @@ async def test_every_get_route_changes_nothing(site):
 
 async def test_hostile_titles_and_queries_are_escaped_on_every_page(site):
     client, _, _, hostile = site
-    pages = [f"/scene/{hostile}?t=1000", f"/scene/{hostile}/cues", f"/make/meme?item={hostile}&t=1000",
+    pages = [f"/scene/{hostile}?t=1000", f"/search?q=x&item={hostile}", f"/search/filter?q={hostile}",
+             f"/make/meme?item={hostile}&t=1000",
              f"/make/strip?item={hostile}&t=1000", f"/make/clip?item={hostile}&start=1000&end=3000",
              "/search?q=%3Cscript%3Ealert(1)%3C/script%3E", '/search?q="><img src=x onerror=alert(2)>',
              "/saved", "/status", "/settings", "/setup/server"]

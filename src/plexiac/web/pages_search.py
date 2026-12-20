@@ -236,7 +236,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
     if suggestion and not exact:
         view["suggestion"] = {"text": suggestion["text"], "url": _link(request, suggestion["text"], filters)}
     cell_prefix, cell_exact = prefix, exact_param
-    if not res["hits"] and q:
+    if not res["hits"] and q and first == 1:
         # Nothing for the words as typed: try a looser search, and say so on the page.
         for loose_exact, loose_prefix in ((False, prefix), (False, True)):
             if (loose_exact, loose_prefix) == (exact, prefix):
@@ -427,7 +427,7 @@ async def filter_page(request: Request) -> Response:
     chosen = set(filters.get("title", []))
     others = [(f"f.{k}", v) for k, vs in filters.items() if k not in ("kind", "title") for v in vs]
     totals = counts["totals"]
-    shown = sum(t["lines"] for t in counts["titles"] if t["value"] in chosen) if chosen else totals.get(kind or "all", 0)
+    shown = counts.get("chosen_lines", 0) if chosen else totals.get(kind or "all", 0)
     ctx = {"q": q, "kind": kind, "chosen": chosen, "others": others, "unit": counts["unit"], "totals": totals,
            "titles": counts["titles"], "shown": shown, "back": _link(request, q, filters),
            "exact": exact_param, "title": "Filter", "failed": counts.get("failed", False),

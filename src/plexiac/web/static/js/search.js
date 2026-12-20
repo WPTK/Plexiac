@@ -65,7 +65,7 @@ if (field() && results()) {
     if (target.id === "more") appendFrom = cells().length;
   });
 
-  let lastCount = "";
+  let lastAnswer = "";       // the address of the last answer announced: the same words for a new query are still news
   document.body.addEventListener("htmx:afterSettle", (event) => {
     const t = event.detail.target;
     const reg = region();
@@ -80,8 +80,9 @@ if (field() && results()) {
       return;
     }
     const text = [...reg.querySelectorAll("[data-announce]")].map((n) => n.textContent.trim()).filter(Boolean).join(". ");
-    if (text && text !== lastCount) announce(text);
-    lastCount = text;
+    const answer = event.detail.pathInfo?.finalRequestPath || event.detail.xhr?.responseURL || "";
+    if (text && (answer !== lastAnswer || !answer)) announce(text);
+    lastAnswer = answer;
   });
 
   const showError = (message) => {

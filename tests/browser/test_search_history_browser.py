@@ -168,9 +168,32 @@ def test_a_settled_search_is_one_entry_and_back_steps_over_searches(page_wide, a
     assert page.locator("#q").input_value() == "harbor"
     page.go_back()
     page.wait_for_function("() => !new URL(location.href).searchParams.get('q')")
+    assert page.evaluate("location.pathname") == "/" and page.locator("#q").input_value() == ""
     page.go_forward()
     at_query(page, "harbor")
     assert hist(page) == start + 2
+
+
+def test_a_new_search_with_the_same_count_is_still_announced(page_wide, app_url):
+    """"the" and "THE" are two searches (two addresses) with the same words on the screen; the second answer must reach
+    the live region too."""
+    page = page_wide
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=the")
+    wait_wall(page)
+    said = page.locator("#results [data-announce]").first.inner_text()
+    assert re.fullmatch(r"[\d,]+ titles", said), said
+    page.evaluate("""() => {
+      window.__live = [];
+      const live = document.getElementById('live');
+      new MutationObserver(() => { if (live.textContent) window.__live.push(live.textContent); })
+        .observe(live, {childList: true, characterData: true, subtree: true});
+    }""")
+    for text in ("THE", "the", "The"):
+        page.evaluate("window.__live.length = 0")
+        page.locator("#q").fill(text)
+        press_enter(page)
+        page.wait_for_function("(t) => window.__live.includes(t)", arg=said, timeout=5000)
 
 
 def test_enter_before_the_results_arrive_is_one_entry_and_back_shows_the_page_before(page_wide, app_url):
@@ -389,16 +412,21 @@ def test_a_show_more_answer_that_arrives_after_a_newer_search_is_not_drawn(page_
         page.wait_for_timeout(50)
         deadline -= 1
     assert held, "Show more never went out"
+    hrefs = lambda: page.eval_on_selector_all("#wall .hit a.go", "(a) => a.map((x) => x.getAttribute('href'))")  # noqa: E731
+    older = hrefs()
     page.locator("#q").fill("")
     page.keyboard.type("harbor", delay=0)
     page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
     wait_wall(page)
+    harbor = hrefs()
     page.unroute("**/search?*page=2*")
     for route in held:
         with contextlib.suppress(Exception):        # a request the page already cancelled has no answer to give
             route.continue_()
     page.wait_for_timeout(500)
     assert page.locator("#wall .hit").count() <= 2, "the older search's cells were drawn into the newer wall"
+    assert hrefs() == harbor, "the wall changed after the held answer was released"
+    assert not (set(older) - set(harbor)) & set(hrefs()), "a cell of the old answer is present"
     page.guard.problems.clear()
 
 

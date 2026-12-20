@@ -298,6 +298,19 @@ def test_a_running_crawler_may_move_between_the_two_polls(fake, tmp_path):
         fake2.close()
 
 
+def test_nothing_read_yet_and_jobs_waiting_fails_when_the_start_page_lacks_the_note(fake, tmp_path):
+    fake.building, fake.indexed, fake.done_jobs, fake.waiting = True, 0, 0, 8
+    fake.page_pending = 0                         # the Start page lacks the note while eight jobs wait
+    code, card = run(fake, tmp_path)
+    assert code == 1 and notice(card)["status"] == "fail" and "does not say" in notice(card)["detail"]
+
+
+def test_nothing_read_yet_and_jobs_waiting_passes_when_the_note_matches(fake, tmp_path):
+    fake.building, fake.indexed, fake.done_jobs, fake.waiting = True, 0, 0, 8
+    _code, card = run(fake, tmp_path)             # the note says "0 of 8 titles"
+    assert notice(card)["status"] == "pass" and "8 waiting" in notice(card)["detail"], notice(card)
+
+
 def disabled(card: dict) -> dict:
     return check(card, "disabled_libraries_stay_out")
 
