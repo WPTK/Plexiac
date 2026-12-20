@@ -77,6 +77,16 @@ SPANS_THE_SCREEN = """
 }
 """
 
+# True when the band's background has no transparency at all (so nothing beneath it shows through).
+IS_OPAQUE = r"""
+() => {
+  const c = getComputedStyle(document.querySelector('.make .stage-band')).backgroundColor;
+  const m = c.match(/\/\s*([\d.]+)(%?)\s*\)|rgba\([^)]*,\s*([\d.]+)\)/);
+  const a = m ? parseFloat(m[1] || m[3]) / (m[2] ? 100 : 1) : 1;
+  return c !== 'transparent' && a === 1;
+}
+"""
+
 OF_PANEL_UNDER_BAND = """
 (i) => {
   const band = document.querySelector('.make .stage-band').getBoundingClientRect();
@@ -93,9 +103,14 @@ OF_PANEL_UNDER_BAND = """
 
 
 @pytest.mark.parametrize("height", [844, 508])
-def test_the_phone_preview_band_never_shows_controls_beside_or_partly_under_it(page_phone, app_url, height):
+@pytest.mark.parametrize("width", [360, 390, 600, 800])
+def test_the_phone_preview_band_never_shows_controls_beside_or_partly_under_it(page_phone, app_url, width, height):
+    """At each phone-layout width (the stylesheet's phone layout runs up to 899px) and two heights: the band is sticky,
+    has a 1px bottom border and is exactly the viewport wide. At every scroll step its left edge is at 0, its right edge
+    at the viewport width and its background is opaque, so no control can show beside or through it. With each panel's
+    text field focused, every visible control of that panel sits fully below the band."""
     page = page_phone
-    page.set_viewport_size({"width": 390, "height": height})
+    page.set_viewport_size({"width": width, "height": height})
     page.set_default_timeout(60_000)
     page.goto(app_url + "/make/strip?item=2&t=3000", wait_until="domcontentloaded")
     page.wait_for_function("() => document.getElementById('preview').complete")
@@ -108,8 +123,7 @@ def test_the_phone_preview_band_never_shows_controls_beside_or_partly_under_it(p
     alpha = re.search(r"/\s*([\d.]+)(%?)\s*\)|rgba\([^)]*,\s*([\d.]+)\)", colour)
     assert colour != "transparent" and (alpha is None or float(alpha.group(1) or alpha.group(3)) / (100 if alpha.group(2) else 1) == 1), colour
     assert band.evaluate("el => getComputedStyle(el).position") == "sticky"
-    width = band.evaluate("el => el.getBoundingClientRect().width")
-    assert width == 390, width
+    assert band.evaluate("el => el.getBoundingClientRect().width") == width
     top = band.evaluate("el => getComputedStyle(el).borderBottomWidth")
     assert top == "1px"
     last = page.evaluate("document.documentElement.scrollHeight - innerHeight")
@@ -117,6 +131,7 @@ def test_the_phone_preview_band_never_shows_controls_beside_or_partly_under_it(p
         page.evaluate("y => window.scrollTo(0, y)", y)
         page.wait_for_function("y => Math.abs(window.scrollY - y) < 2 || window.scrollY >= document.documentElement.scrollHeight - innerHeight - 2", arg=y)
         assert page.evaluate(SPANS_THE_SCREEN), y        # nothing can show beside the band, at any scroll position
+        assert page.evaluate(IS_OPAQUE), y                # and nothing shows through it
     texts = page.locator("[data-ptext]")
     for i in range(4):
         texts.nth(i).focus()
@@ -127,7 +142,7 @@ def test_the_phone_preview_band_never_shows_controls_beside_or_partly_under_it(p
         # the panel being edited is entirely below the band (the ones above it scroll under it, whole width)
         assert page.evaluate(OF_PANEL_UNDER_BAND, i) == [], i
         if i == 3:
-            shot(page, f"d2-phone-390x{height}-panel4")
+            shot(page, f"d2-phone-{width}x{height}-panel4")
 
 
 # ---- D13: the scene picture says it is loading ------------------------------------------------------------------------

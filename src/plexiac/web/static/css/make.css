@@ -125,8 +125,8 @@
   .stage-band {
     position: sticky; inset-block-start: calc(3.5rem + env(safe-area-inset-top)); z-index: 5; display: grid;
     background: var(--bg); border-block-end: 1px solid var(--line); padding-block: var(--space-2);
-    margin-inline: calc(-1 * max(var(--space-4), env(safe-area-inset-left))) calc(-1 * max(var(--space-4), env(safe-area-inset-right)));
-    padding-inline: max(var(--space-4), env(safe-area-inset-left)) max(var(--space-4), env(safe-area-inset-right));
+    margin-inline: calc(-1 * var(--pad-start)) calc(-1 * var(--pad-end));
+    padding-inline: var(--pad-start) var(--pad-end);
   }
 }
 @media (min-width: 900px) {
