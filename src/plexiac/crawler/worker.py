@@ -14,13 +14,12 @@ import time
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
 from plexiac import settings
 from plexiac.config import Config
-from plexiac.crawler.throttle import Decision, ThrottleSettings, decide
+from plexiac.crawler.throttle import ORDER, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
 
 log = logging.getLogger(__name__)
@@ -37,6 +36,8 @@ LANES = ("api", "embedded")
 WORKABLE = ("FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
             "JOIN library l ON l.id = i.library_id AND l.enabled = 1 ")
 WAITING = WORKABLE + "WHERE j.state IN ('pending', 'running') "     # not yet read; finished and failed jobs are not
+REASONS = {"": "Reading at full speed.", "plex": "Reading slowly while Plex is playing.",
+           "machine": "Reading slowly while the machine is busy.", "blind": "Reading slowly while Plex is out of sight."}
 EMBEDDED_OFF = "Reading subtitles inside video files is switched off."
 
 
@@ -80,19 +81,20 @@ def default_client_factory(cfg: Config, con_factory: Callable[[], sqlite3.Connec
 
 class Crawler:
     def __init__(self, cfg: Config, con_factory: Callable[[], sqlite3.Connection], client_factory: Callable[[], Any],
-                 *, deps: Deps | None = None, now: Callable[[], datetime] = datetime.now,
+                 *, deps: Deps | None = None,
                  backoff: tuple[float, ...] = (30.0, 120.0), tick_s: float = 2.0):
         self._cfg = cfg
         self._con_factory = con_factory
         self._client_factory = client_factory
         self._deps = deps
-        self._now = now
         self._backoff = backoff
         self._tick_s = tick_s
         self._con: sqlite3.Connection | None = None
         self._client: Any = None
         self._manual_pause = False
         self._sessions: list[dict] = []
+        self._load: float | None = None
+        self._smoother = Smoother()
         self._sessions_at = float("-inf")
         self._retry_at: dict[int, float] = {}
         self._active: dict[int, str] = {}       # item id -> title, for the status page
@@ -101,6 +103,7 @@ class Crawler:
         self._done: deque[float] = deque()
         self._state = "starting"
         self._reason = ""
+        self._why = ""
         self._sessions_ok = True
         self._errors = 0
         self._error_delay_s = 5.0
@@ -131,7 +134,7 @@ class Crawler:
             if con is not self._con:
                 con.close()
         current = next(iter(self._active.items()), None)
-        return {"state": self._state, "reason": self._reason,
+        return {"state": self._state, "reason": self._reason, "why": self._why,
                 "current": {"item_id": current[0], "title": current[1]} if current else None,
                 "lanes": lanes, "embedded_lane_enabled": embedded_on,
                 "embedded_lane_note": None if embedded_on else EMBEDDED_OFF,
@@ -165,6 +168,8 @@ class Crawler:
 
     def _set(self, state: str, reason: str) -> None:
         self._state, self._reason = state, reason
+        if state not in ("running", "slowed"):
+            self._why = ""
 
     async def _tick(self, con: sqlite3.Connection) -> None:
         s = settings.all(con)
@@ -183,9 +188,8 @@ class Crawler:
         await self._poll_sessions(s)
         await self._sweep_stale()
         decision = self._decision(s)
-        lanes = [lane for lane, ok in (("api", decision.api),
-                                       ("embedded", decision.action != "pause" and s["embedded_lane_enabled"])) if ok]
-        n = 1 if decision.action == "slow" else int(s["idle_workers"])
+        lanes = [lane for lane, ok in (("api", decision.api), ("embedded", s["embedded_lane_enabled"])) if ok]
+        n = decision.files
         jobs: list[Claim] = []
         for lane in lanes:
             waiting = {i for i, t in list(self._retry_at.items()) if t > time.monotonic()}
@@ -196,17 +200,13 @@ class Crawler:
             await self._idle(con, decision)
             return
         self._announce(decision)
-        readrate = float(s["slow_readrate"]) if decision.action == "slow" else None
-        await self._run_jobs(con, jobs, decision, readrate, s)
+        await self._run_jobs(con, jobs, decision, decision.readrate, s)
         if self._since_vocab >= VOCAB_EVERY:
             await self._refresh_vocab()
 
     def _decision(self, s: dict[str, Any]) -> Decision:
-        """The throttle's verdict. When Plex's sessions cannot be read nobody can say who is watching: slow, not run."""
-        decision = decide(self._sessions, self._now(), ThrottleSettings.from_settings(s))
-        if not self._sessions_ok and decision.action == "run":
-            return Decision("slow", "Cannot see Plex playback, so file reading is slowed.", api=decision.api)
-        return decision
+        """The verdict of the last poll, with the numbers of the pace chosen now."""
+        return Decision.of(s["reading_pace"], self._smoother.action, self._smoother.why)
 
     async def _run_jobs(self, con: sqlite3.Connection, jobs: list[Claim], decision: Decision, readrate: float | None,
                         s: dict[str, Any]) -> None:
@@ -240,7 +240,8 @@ class Crawler:
                     self._claimed.discard(c.item_id)
 
     def _announce(self, decision: Decision) -> None:
-        self._set({"run": "running", "slow": "slowed", "pause": "paused"}[decision.action], decision.reason)
+        self._why = decision.why
+        self._set("running" if decision.action == "full" else "slowed", REASONS[decision.why])
 
     async def _idle(self, con: sqlite3.Connection, decision: Decision) -> None:
         if con.execute("SELECT 1 " + WAITING + "AND j.state = 'pending' LIMIT 1").fetchone() is None:
@@ -257,9 +258,23 @@ class Crawler:
         try:
             self._sessions = await self._client.sessions()
             self._sessions_ok = True
-        except Exception as e:   # cannot see playback: _decision slows the crawler instead of assuming nobody watches
+        except Exception as e:   # cannot see playback: reading is slowed instead of assuming nobody watches
             log.warning("could not read Plex sessions: %s", e)
             self._sessions, self._sessions_ok = [], False
+        self._load = await self._read_load()
+        asked = decide(self._sessions, self._load, s["reading_pace"], blind=not self._sessions_ok)
+        self._smoother.settle(asked)
+
+    async def _read_load(self) -> float | None:
+        """Processor use of the machine Plex runs on: Plex's own statistics, else the Linux pressure file, else
+        unknown. Never raises."""
+        try:
+            load = await self._client.host_cpu()
+            if load is not None:
+                return load
+        except Exception as e:
+            log.warning("could not read Plex resource statistics: %s", e)
+        return await asyncio.to_thread(read_pressure)
 
     async def _refresh_vocab(self) -> None:
         if self._since_vocab:
@@ -468,9 +483,8 @@ class Crawler:
 
 
 def _stricter(now: Decision, before: Decision) -> bool:
-    """True when the throttle has tightened: run to slow or pause, or slow to pause."""
-    order = {"run": 0, "slow": 1, "pause": 2}
-    return order[now.action] > order[before.action]
+    """True when reading has been slowed further than before."""
+    return ORDER[now.action] > ORDER[before.action]
 
 
 def open_connection(cfg: Config) -> sqlite3.Connection:

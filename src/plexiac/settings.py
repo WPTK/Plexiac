@@ -20,12 +20,7 @@ DEFAULTS: dict[str, Any] = {
     "path_mappings": [],               # [[plex prefix, local prefix], ...]
     # crawler
     "crawler_enabled": True,
-    "slow_at_streams": 1,
-    "pause_at_streams": 3,
-    "pause_on_transcode": True,
-    "slow_readrate": 16,               # read speed while slowed, as a multiple of real time
-    "idle_workers": 2,
-    "quiet_hours": [],                 # ["18:00-23:30", ...]: the embedded lane does not run in these ranges
+    "reading_pace": "normal",          # gentle | normal | fast: the table in crawler/throttle.py has the numbers
     "sessions_poll_s": 20,
     "embedded_lane_enabled": True,     # false: the crawler never reads subtitles inside video files (needs FFmpeg runs)
     # media
@@ -62,10 +57,6 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "rank_length_normalisation": (0, 1),
     "max_cue_span": (1, 10),
     "index_refresh_s": (0, 3600),
-    "slow_at_streams": (0, 50),
-    "pause_at_streams": (1, 50),
-    "slow_readrate": (1, 1000),
-    "idle_workers": (1, 16),
     "sessions_poll_s": (1, 3600),
     # media: the media code clamps what it reads to these same bounds (media/knobs.py)
     "ffmpeg_workers": (1, 8),
@@ -111,12 +102,10 @@ def validate(name: str, value: Any) -> Any:
               and builtins.all(type(v) in (int, float) and low <= v <= high for v in value.values()))
         if not ok:
             raise ValueError(f"clip_max_s needs gif, webp and mp4, each a number of seconds between {low} and {high}.")
-    if name == "quiet_hours":
-        if not isinstance(value, list) or not builtins.all(isinstance(x, str) for x in value):
-            raise ValueError("quiet_hours expects a list of ranges like 22:00-06:00.")
-        from plexiac.crawler.throttle import parse_range
-        for text in value:
-            parse_range(text)      # ValueError with a plain message
+    if name == "reading_pace":
+        from plexiac.crawler.throttle import PACE_NAMES
+        if value not in PACE_NAMES:
+            raise ValueError("Reading pace must be Gentle, Normal or Fast.")
     if name == "default_theme":
         from plexiac.web import themes
         if value not in themes.THEME_IDS:
@@ -139,16 +128,6 @@ def validate(name: str, value: Any) -> Any:
             raise ValueError("path_mappings expects a list of [Plex folder, folder here] pairs, both filled in.")
         return [[a.strip(), b.strip()] for a, b in value]
     return value
-
-
-def cross_check(values: dict[str, Any], changed: builtins.set[str] | frozenset[str] = frozenset()) -> tuple[str, str] | None:
-    """Rules that involve more than one setting, on the full set of values as they would be stored. Returns
-    (the field to blame, a plain message) or None. The field is a changed one when there is one to choose."""
-    if values["slow_at_streams"] > values["pause_at_streams"]:
-        field = "slow_at_streams" if "slow_at_streams" in changed or "pause_at_streams" not in changed else "pause_at_streams"
-        return field, ("slow_at_streams must not be more than pause_at_streams: "
-                       "file reading cannot be slowed after indexing has already paused.")
-    return None
 
 
 def set(con: sqlite3.Connection, name: str, value: Any) -> None:

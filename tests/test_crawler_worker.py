@@ -141,19 +141,20 @@ async def test_status_follows_pause_and_resume_at_once(path, con):
     assert crawler.status()["state"] != "paused"
 
 
-async def test_three_streams_pause_everything(path, con):
-    add_item(con, add_library(con), "A")
+async def test_three_streams_never_stop_reading_but_read_one_file_slowly(path, con):
+    lib = add_library(con)
+    for t in "AB":
+        add_item(con, lib, t, lane="embedded")
     fake = FakeDeps()
     client = FakeClient([{"rating_key": "1", "state": "playing", "transcode": False, "video_decision": "directplay"}] * 3)
     crawler = make(path, fake, client)
     async with running(crawler):
-        await until(lambda: crawler.status()["state"] == "paused")
-        await asyncio.sleep(0.1)
-        assert "3 streams" in crawler.status()["reason"]
-    assert fake.indexed == []
+        await until(lambda: len(fake.indexed) == 2)
+        assert crawler.status()["state"] in ("slowed", "idle")
+    assert {c[2] for c in fake.extract_calls} == {4.0}
 
 
-async def test_one_stream_slows_embedded_to_one_worker_with_readrate(path, con):
+async def test_one_stream_slows_embedded_to_one_file_with_the_slowed_readrate(path, con):
     lib = add_library(con)
     for t in "ABC":
         add_item(con, lib, t, lane="embedded")
@@ -196,19 +197,90 @@ async def test_embedded_runs_idle_workers_at_once(path, con):
     assert max(seen) == 2
 
 
-async def test_quiet_hours_stop_embedded_but_not_api(path, con):
-    from datetime import datetime
+@pytest.mark.parametrize(("pace", "files"), [("gentle", 1), ("normal", 2), ("fast", 4)])
+async def test_files_at_once_come_from_the_pace_table(path, con, pace, files):
     lib = add_library(con)
-    emb = add_item(con, lib, "Emb", lane="embedded")
-    api = add_item(con, lib, "Api", lane="api")
-    settings.set(con, "quiet_hours", ["22:00-06:00"])
+    for t in "ABCDEF":
+        add_item(con, lib, t, lane="embedded")
+    settings.set(con, "reading_pace", pace)
     fake = FakeDeps()
-    crawler = make(path, fake, now=lambda: datetime(2026, 1, 5, 23, 0))
+    seen: list[int] = []
+    inflight = 0
+
+    async def slow_extract(p, i, *, readrate, timeout_s):
+        nonlocal inflight
+        inflight += 1
+        seen.append(inflight)
+        await asyncio.sleep(0.05)
+        inflight -= 1
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = slow_extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(), deps=deps, tick_s=0.01)
     async with running(crawler):
+        await until(lambda: len(fake.indexed) == 6)
+    assert max(seen) == files
+
+
+@pytest.mark.parametrize(("pace", "cpu", "rate", "state"), [("normal", 75, 16.0, "slowed"), ("normal", 90, 4.0, "slowed"),
+                                                              ("gentle", 55, 8.0, "slowed"), ("fast", 96, 8.0, "slowed")])
+async def test_machine_load_slows_reading_but_never_stops_it(path, con, pace, cpu, rate, state):
+    add_item(con, add_library(con), "A", lane="embedded")
+    settings.set(con, "reading_pace", pace)
+    fake, client = FakeDeps(), FakeClient()
+    client.cpu = cpu
+    crawler = make(path, fake, client)
+    seen: list[dict] = []
+    real = fake.extract_embedded
+
+    async def extract(*a, **kw):
+        seen.append(crawler.status())            # what the status page shows while the file is being read
+        return await real(*a, **kw)
+
+    fake.extract_embedded = extract
+    crawler._deps = fake.deps()
+    async with running(crawler):
+        await until(lambda: seen)
+    assert (seen[0]["why"], seen[0]["state"]) == ("machine", state)
+    assert seen[0]["reason"] == "Reading slowly while the machine is busy."
+    assert fake.extract_calls[0][2] == rate
+
+
+async def test_unreadable_load_leaves_only_streams_counting(path, con):
+    add_item(con, add_library(con), "A", lane="embedded")
+
+    class Client(FakeClient):
+        async def host_cpu(self):
+            raise ConnectionError("down")
+
+    fake = FakeDeps()
+    async with running(make(path, fake, Client())):
+        await until(lambda: len(fake.extract_calls) == 1)
+    assert fake.extract_calls[0][2] is None
+
+
+async def test_a_busy_machine_still_runs_the_small_downloads(path, con):
+    api = add_item(con, add_library(con), "Api", lane="api")
+    fake, client = FakeDeps(), FakeClient()
+    client.cpu = 100
+    async with running(make(path, fake, client)):
         await until(lambda: fake.indexed == [api])
-        await asyncio.sleep(0.1)
-    assert fake.indexed == [api]
-    assert states(path)[emb] == "pending"
+
+
+async def test_slow_reading_waits_three_polls_to_speed_up(path, con):
+    lib = add_library(con)
+    for t in range(40):
+        add_item(con, lib, f"T{t}", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    fake, client = FakeDeps(), FakeClient()
+    client.cpu = 90
+    async with running(make(path, fake, client)):
+        await until(lambda: len(fake.extract_calls) >= 1)
+        client.cpu = None
+        await until(lambda: any(c[2] is None for c in fake.extract_calls), timeout=10)
+    rates = [c[2] for c in fake.extract_calls]
+    assert rates[0] == 4.0 and rates[-1] is None and rates.index(None) >= 1
 
 
 async def test_cancellation_leaves_the_job_pending(path, con):
