@@ -6,12 +6,86 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Fixed (search)
+
+- While typing, a corrected word's result opens on the line with that whole word, not on a longer word that starts
+  with it.
+- A "words close together" search with a filter no longer loses results, the counts beside filter values match what
+  you get after ticking them, and such results are no longer cut at 300 items. It is also faster (about 250 ms down
+  to 50 ms on an 8,000-item library).
+- A keystroke that finds nothing no longer runs a full prefix search of every subtitle to decide whether the last word
+  is a typo (about 300 ms down to under 1 ms).
+- Thumbnails wait until the result list has settled and share a limit of three loads across result swaps, so typing
+  no longer queues pictures for lists that have already been replaced. A refused thumbnail waits and tries again,
+  then leaves the placeholder, never a broken picture.
+- The warming poll and "Try again" on a numbered results page redraw the results instead of leaving only a "More"
+  button.
+- An empty search says "Nothing found" once; "Apply filters" appears only without scripts; a "Skip to results" link
+  lets keyboard users pass the filters.
+- History: every search you settle on is one entry. The first typed change after a settled page adds an entry, more
+  typing edits that entry, and Enter settles it without adding another, so Back takes one press per search.
+- Search-page thumbnails keep their exact frame but no longer wait for black-bar detection, which runs in the
+  background with at most three samples queued. A page of never-opened items no longer fills the render queue or
+  answers "busy" (four cold thumbnails took 7 to 9 s with one refused; now 2 to 4 s and none refused).
+
+### Fixed (scene and builders)
+
+- On wide screens the scene page's Meme, Strip and Clip row and the Copy, Share and Save bar no longer overlap the
+  picture and scrub controls when the page scrolls.
+- On wide screens the builders keep the picture in view while you edit lower fields. On phones the focused field or
+  button in the strip builder is never hidden under the sticky preview or the bottom bar, and tall strips get a
+  smaller preview. In short windows (about 500 px high or less, such as 200% zoom) the preview is not sticky and
+  takes at most a third of the height.
+- After Cancel in the clip builder the notice says the clip below is the earlier one and scrolls into view; the
+  Ctrl+Enter hint shows only with a mouse or keyboard; the clip range shows tenths of a second everywhere.
+
+### Fixed (media, review round 2)
+
+- Black-bar detection counts each decoded frame once: a file whose samples all land on one keyframe stores no crop
+  instead of a wrong one. It now also finds the bars of 10-bit sources (the black limit is scaled to the bit depth).
+- A cached picture that eviction takes at the same moment as a request is rendered again instead of answering 502.
+- An upload must arrive within 120 s overall (408 otherwise), so a slow trickle can no longer hold the upload slots.
+- Cache sweeps start only when the last pin is released, and an accurate still shares a running background
+  black-bar detection instead of starting its own.
+- Dolby Vision profile 5 stills no longer start with a tone-map attempt that always fails, which halved their time.
+- RealMedia, MXF, DV, NUT, WTV, GXF, IVF and the raw video formats are accepted by the input format list again; a
+  test decodes a generated file of each container through it.
+- A file whose frame size cannot be read is planned as the largest class (2160p, 10-bit, two decoder threads).
+
 ### Maintenance
 
+- A container gate (`scripts/container_gate.py`, run in CI) boots the built image with a 2 GB memory limit, a
+  read-only root and a non-root user, and enforces budgets for memory, first-thumbnail and render times, cancel and
+  stop behaviour. It proves its own preconditions: two FFmpeg jobs really overlapped, a live FFmpeg existed at cancel
+  and at stop, the sampler was alive to the end, and the daemon's out-of-memory flag is read after the stop.
 - The demo library can be built from real films: `scripts/demo_library.py --from-dir` reads video files with a
   `<name>.srt` or `<name>.<lang>.srt` next to them and a `films.json` (title, year, credit line). A film listed with
   `episodes` is cut into parts by stream copy (no re-encode) and shown as a show. `scripts/screenshots.py --set public`
   writes the README pictures into `docs/img/`.
+
+### Fixed (process lifecycle)
+
+- `docker stop` now ends with exit code 0. uvicorn re-raised the stop signal after a clean shutdown, so the process died
+  from SIGTERM (exit 143); `plexiac serve` now runs the server itself and returns 0 after a graceful stop. A start-up
+  failure or a crash still exits non-zero.
+- A stop no longer waits for renders. FFmpeg jobs, running or queued, are cancelled at once, the requests waiting for them
+  get 503 with `Retry-After` (or a closed connection), and no FFmpeg process or scratch file is left behind.
+- A data folder the process cannot use (missing parent, a file in its place, not writable, almost no free space) now
+  prints one sentence that names the folder, the user id and the fix, and exits with code 78, instead of a traceback.
+
+### Fixed (media)
+
+- FFmpeg work is admitted by estimated memory instead of a flat process count: each job states its peak (from the
+  frame size, bit depth, decoder threads, tone mapping and job kind) and starts when it fits a 1.1 GB budget, so
+  three 2160p renders no longer run together while three 1080p ones still do. Large jobs wait in line without being
+  starved, and a job larger than the budget runs alone. 2160p sources decode with 2 threads, which uses about a third
+  less memory.
+
+### Security (media)
+
+- Every FFmpeg and ffprobe input is limited to local files and pipes and to the container formats a library uses, so
+  a playlist, concat script or other file that only pretends to be a video cannot make FFmpeg open an address or
+  another file. Embedded subtitle extraction uses the same command prefix.
 
 ### Fixed (web interface)
 
@@ -165,8 +239,6 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
-- The near-words fallback reads at most 300 candidate transcripts per query (best score first) and says when its
-  total is a lower bound (`total_is_lower_bound`).
 - A sync that overlaps the crawler no longer leaves an item's old text searchable when its track goes away.
 - Quiet hours with a time zone are refused; a stored bad range is ignored and named in the crawler's status reason
   instead of stopping the crawler.

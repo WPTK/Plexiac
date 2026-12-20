@@ -13,7 +13,6 @@ from . import locator
 # FTS5's built-in bm25() constants. They cannot be changed, which is why ranking is redone in search.py.
 FTS_K1 = 1.2
 FTS_B = 0.75
-NEAR_VERIFY_LIMIT = 300   # most candidates of a near query whose transcript is read; the rest are dropped
 
 
 def _varint(buf: bytes, pos: int = 0) -> tuple[int, int]:
@@ -97,37 +96,44 @@ class SqliteTextIndex:
         tf = s * k / np.maximum(FTS_K1 + 1 - s, 1e-9)
         return ids, np.maximum(1, np.rint(tf)).astype(np.int32)
 
-    def match_near(self, words: list[str], distance: int,
-                   verify_limit: int = NEAR_VERIFY_LIMIT) -> tuple[np.ndarray, np.ndarray, bool]:
+    def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
         """Items with all the words within `distance` tokens, in any order, inside one scene.
 
-        FTS5's NEAR counts the scene-gap token like any other token, so it can match across a gap. Each candidate is
-        therefore checked against the stored transcript, and kept only when at least one gap-free window exists.
-        A query of common words matches nearly every item, so candidates are taken best score first and at most
-        `verify_limit` of them are read; the rest are dropped and the third value (a lower bound) is True.
+        FTS5's NEAR counts the scene-gap token like any other token, so a candidate may match only across a gap. A
+        clump of the words within k tokens that holds a gap is also a clump of the words and a GAP token within k, so
+        an item with a clump within k (k <= distance) and no clump of the words and a GAP within k has a gap-free
+        window. That is asked of FTS5 for a tight k (common words are usually decided there) and for `distance`; only
+        the candidates neither settles have their stored transcript checked. Every candidate is decided, so the
+        result never depends on how many there are or which ones a filter keeps.
         """
         phrases = " ".join(f'"{w}"' for w in words)
-        query = f"NEAR({phrases}, {max(0, int(distance))})" if len(words) > 1 else phrases
+        near = max(0, int(distance))
+        query = f"NEAR({phrases}, {near})" if len(words) > 1 else phrases
         rows = self.con.execute("SELECT rowid, bm25(doc) FROM doc WHERE doc MATCH ? ORDER BY bm25(doc)",
                                 (query,)).fetchall()
-        lower_bound = False
         if len(words) > 1 and rows:
-            stored = {r[0] for r in self.con.execute("SELECT item_id FROM transcript")}
-            kept, reads = [], 0
-            for r in rows:
-                if r[0] not in stored:
-                    kept.append(r)
-                    continue
-                if reads >= verify_limit:
-                    lower_bound = True
+            doubtful = {r[0] for r in rows}
+            for k in sorted({min(1, near), near}):
+                within = doubtful if k == near else self._ids(f"NEAR({phrases}, {k})")
+                doubtful -= within - self._ids(f'NEAR({phrases} "{textnorm.GAP}", {k})')
+                if not doubtful:
                     break
-                reads += 1
-                if locator.has_near_window(self.con, r[0], words, distance):
-                    kept.append(r)
-            rows = kept
+            if doubtful:
+                dropped = locator.items_without_near_window(self.con, sorted(doubtful), words, distance)
+                rows = [r for r in rows if r[0] not in dropped]
         ids = np.fromiter((r[0] for r in rows), np.int64, len(rows))
         scores = np.fromiter((-r[1] for r in rows), np.float32, len(rows))
-        return ids, scores, lower_bound
+        return ids, scores
+
+    def _ids(self, query: str) -> set[int]:
+        return {r[0] for r in self.con.execute("SELECT rowid FROM doc WHERE doc MATCH ?", (query,))}
+
+    def has_prefix(self, stem: str) -> bool:
+        if not stem:
+            return False
+        upper = stem[:-1] + chr(ord(stem[-1]) + 1)     # the first string after every term that starts with `stem`
+        return self.con.execute("SELECT 1 FROM temp.doc_terms WHERE term >= ? AND term < ? AND term != ? LIMIT 1",
+                                (stem, upper, textnorm.GAP)).fetchone() is not None
 
     def has_term(self, term: str) -> bool:
         if term == textnorm.GAP:

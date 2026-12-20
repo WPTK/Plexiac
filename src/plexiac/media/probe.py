@@ -10,7 +10,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from plexiac.media import knobs
+from plexiac.media import admission, knobs
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import FFmpegError, Runner
 from plexiac.models import MediaFacts
@@ -19,12 +19,16 @@ INTERLACED_ORDERS = frozenset({"tt", "bb", "tb", "bt"})
 DV_BY_COMPATIBILITY = {1: "DV-HDR10", 4: "DV-HLG", 6: "DV-HDR10", 2: "DV-SDR"}   # bl_signal_compatibility_id
 
 CROP_SAMPLES = 8                 # single keyframes, spread through the file
+CROP_PARALLEL = 3                # samples of one detection in the FFmpeg line together (the default worker count)
+CROP_THREADS = 2                 # decoder threads for one keyframe: more only multiplies frame buffers
 CROP_BOUND_S = 12                # input bound of one sample: about one keyframe interval, never the rest of the file
-CROP_MIN_AGREE = 3               # samples whose rectangle matches the answer
+CROP_MIN_AGREE = 3               # distinct frames whose rectangle matches the answer
+CROP_SAME_FRAME_S = 0.02         # samples whose frames are this close in file time decoded one and the same frame
 CROP_TOLERANCE = 4               # pixels an edge may differ from the answer and still count as agreeing
 CROP_MIN_REMOVED = 0.04          # of the height or of the width
 CROP_MIN_SIDE = 0.25             # a rectangle thinner than this fraction of the frame is a dark frame, not a picture
-CROP_FILTER = "cropdetect=limit=24:round=2:skip=0:reset=0,metadata=mode=print:file=-"
+CROP_BLACK = f"{24 / 255:.7f}"   # black threshold as a fraction of full range, so it is the same 24/255 at 8, 10 and 12 bits
+CROP_FILTER = f"cropdetect=limit={CROP_BLACK}:round=2:skip=0:reset=0,metadata=mode=print:file=-"
 NO_CROP = ""                     # stored in probe.crop once detection ran and found nothing; NULL means not run yet
 
 
@@ -136,18 +140,27 @@ def _last_crop(text: str) -> str | None:
     return ":".join(values[k] for k in "whxy") if len(values) == 4 else None
 
 
-async def _sample(runner: Runner, f: MediaFacts, index: int) -> tuple[int, int, int, int] | None:
-    """The picture's rectangle (x, y, w, h) in the keyframe at or before one position (`-noaccurate_seek`: a long
-    keyframe interval cannot leave a position without one), or None when the frame has no usable rectangle. A failed run raises: a sample that did not run is not a vote for "no bars"."""
+def _frame_time(text: str, start: float) -> float | None:
+    """File time of the decoded frame. The filter reports it relative to the input seek, so the seek is added back."""
+    found = re.search(r"pts_time:(-?[0-9.]+(?:e[-+]?\d+)?)", text)
+    return float(found.group(1)) + start if found else None
+
+
+async def _sample(runner: Runner, f: MediaFacts, index: int) -> tuple[float, tuple[int, int, int, int]] | None:
+    """(file time of the frame, its picture rectangle (x, y, w, h)) for the keyframe at or before one position
+    (`-noaccurate_seek`: a long keyframe interval cannot leave a position without one), or None when the frame has no
+    usable rectangle or time. A failed run raises: a sample that did not run is not a vote for "no bars"."""
     start = f.duration_ms * (index + 1) / (CROP_SAMPLES + 1) / 1000
-    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), "-i", f.path, "-an", "-sn", "-dn",
+    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), "-threads", str(CROP_THREADS), "-i", f.path, "-an", "-sn", "-dn",
             "-frames:v", "1", "-vf", CROP_FILTER, "-f", "null", "-"]
-    out = await runner.run(args, timeout_s=20, key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
-    found = _last_crop(out.decode("utf-8", "replace"))
-    if found is None:
+    out = await runner.run(args, weight_mb=admission.estimate_mb(f, kind="crop", threads=CROP_THREADS), timeout_s=20,
+                           key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
+    text = out.decode("utf-8", "replace")
+    found, at = _last_crop(text), _frame_time(text, start)
+    if found is None or at is None:
         return None
     w, h, x, y = (int(v) for v in found.split(":"))
-    return x, y, w, h
+    return at, (x, y, w, h)
 
 
 async def detect_crop(runner: Runner, f: MediaFacts) -> str | None:
@@ -160,13 +173,21 @@ async def detect_crop(runner: Runner, f: MediaFacts) -> str | None:
     (within a few pixels), so a dark source whose frames each show a different part gives no crop, and so does one odd
     frame with content in the bars. It must remove at least 4 percent of the height or the width.
     """
+    turn = asyncio.Semaphore(CROP_PARALLEL)    # one detection must not put eight jobs in the wait queue at once
+
+    async def one(index: int):
+        async with turn:
+            return await _sample(runner, f, index)
     try:
         async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(_sample(runner, f, i)) for i in range(CROP_SAMPLES)]
+            tasks = [group.create_task(one(i)) for i in range(CROP_SAMPLES)]
     except ExceptionGroup as group_error:
         raise group_error.exceptions[0] from None
-    boxes = [t.result() for t in tasks]
-    seen = [b for b in boxes if b and b[2] >= CROP_MIN_SIDE * f.width and b[3] >= CROP_MIN_SIDE * f.height]
+    frames: list[tuple[float, tuple[int, int, int, int]]] = []       # samples that decoded one keyframe vote once
+    for sample in sorted((t.result() for t in tasks if t.result()), key=lambda s: s[0]):
+        if not frames or sample[0] - frames[-1][0] > CROP_SAME_FRAME_S:
+            frames.append(sample)
+    seen = [b for _, b in frames if b[2] >= CROP_MIN_SIDE * f.width and b[3] >= CROP_MIN_SIDE * f.height]
     if not seen:
         return None
     left = min(b[0] for b in seen)
@@ -228,10 +249,14 @@ async def crop(ctx: MediaContext, item_id: int) -> str | None:
     f, stored = known
     if stored is not None:
         return stored or None
-    try:
-        found = await detect_crop(ctx.runner, f)       # no connection is held while FFmpeg runs
+    try:                                               # one detection per item, whoever asks (a preview's background run too)
+        return await ctx.flights.run(f"crop-detect:{item_id}", lambda: _detect_and_save(ctx, item_id, f))
     except FFmpegError:
         return None
+
+
+async def _detect_and_save(ctx: MediaContext, item_id: int, f: MediaFacts) -> str | None:
+    found = await detect_crop(ctx.runner, f)           # no connection is held while FFmpeg runs
     await asyncio.to_thread(_save_crop, ctx, item_id, f.fingerprint, found)
     return found
 

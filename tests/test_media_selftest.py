@@ -46,7 +46,7 @@ class TestWithFFmpeg:
 
     async def test_on_start_receives_the_process_id(self) -> None:
         runner, seen = Runner(workers=1), []
-        await runner.run(["-f", "lavfi", "-i", "color=c=black:s=16x16:d=0.1", "-f", "null", "-"], timeout_s=20,
+        await runner.run(["-f", "lavfi", "-i", "color=c=black:s=16x16:d=0.1", "-f", "null", "-"], weight_mb=10, timeout_s=20,
                          on_start=seen.append)
         assert len(seen) == 1 and isinstance(seen[0], int) and seen[0] > 0
 
@@ -55,4 +55,4 @@ class TestWithFFmpeg:
             raise RuntimeError("observer")
 
         await Runner(workers=1).run(["-f", "lavfi", "-i", "color=c=black:s=16x16:d=0.1", "-f", "null", "-"],
-                                    timeout_s=20, on_start=boom)
+                                    weight_mb=10, timeout_s=20, on_start=boom)

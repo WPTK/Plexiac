@@ -1,0 +1,177 @@
+"""Memory-weighted admission: one budget in megabytes decides how many FFmpeg processes run together.
+
+A job states its estimated peak (`estimate_mb`, the one place that knows how big a process gets) before it starts.
+It is admitted when the estimate fits in what is free and fewer than `max_jobs` run. The rules:
+
+1. First come, first served: the job at the head of the line is admitted as soon as it fits.
+2. A later job may start ahead of the head only when it fits now and the head has been passed fewer than `MAX_PASSES`
+   times. After that nothing passes until the head runs, so a large job cannot starve: only completions happen, so the
+   free memory only grows, and it fits at the latest when nothing else is running.
+3. A job larger than the whole budget is clamped to the budget: it waits until nothing else runs and then runs alone.
+   It is never rejected for its size.
+"""
+from __future__ import annotations
+
+import asyncio
+import math
+from collections import deque
+from dataclasses import dataclass, field
+
+from plexiac.media import chains
+from plexiac.models import MediaFacts
+
+MAX_PASSES = 3
+DEFAULT_BUDGET_MB = 1100          # sum of the estimates; they run about 1.3x the measured memory, the gate allows 1 GiB
+
+# --- the estimate ------------------------------------------------------------------------------------------------
+
+BASE_MB = 90                      # a process with nothing decoded yet: libraries, filter graph, encoder state
+POOL_FRAMES = 7.6                 # decoded frames held whatever the thread count (reference pictures, output queue)
+FRAMES_PER_THREAD = 2.4           # frame threading keeps about this many more decoded frames per thread
+TONEMAP_MB = 30                   # float buffers of the tone-map chain (it runs after the scale-down)
+CLIP_MB = 25                      # an encode: encoder lookahead, overlay and frame-rate buffers
+DEINTERLACE_FRAMES = 3            # bwdif keeps the previous, current and next frame
+SAFETY = 1.2                      # the model is fitted to measurements; estimates must not fall below them
+BIG_FRAME_PIXELS = 2_500_000      # above this (more than 1440p) decoder threads are capped
+BIG_FRAME_THREADS = 2             # 2160p: about 30% less memory than 4 threads for about 30% more time
+TEN_BIT_LIKELY = frozenset({"hevc", "av1", "vp9"})
+PROBE_MB = 40                     # ffprobe
+SELFTEST_MB = 300                 # the start-up self-test: a software Vulkan device is its own heavy library
+
+
+UNKNOWN_SIZE = (3840, 2160)       # a probe that reports no frame size is assumed to be the largest class
+
+
+def frame_size(f: MediaFacts) -> tuple[int, int]:
+    """The frame size to plan with: what the probe says, or 2160p when it says 0 (or nothing usable)."""
+    return UNKNOWN_SIZE if _unknown_size(f) else (f.width, f.height)
+
+
+def _unknown_size(f: MediaFacts) -> bool:
+    return f.width <= 0 or f.height <= 0
+
+
+def decoder_threads(f: MediaFacts, requested: int) -> int:
+    """Decoder threads to use for `f`: frame threading holds one more decoded frame per thread, which at 2160p is
+    the largest part of the process. Output is the same whatever the count."""
+    width, height = frame_size(f)
+    if width * height > BIG_FRAME_PIXELS:
+        return min(requested, BIG_FRAME_THREADS)
+    return requested
+
+
+def frame_mb(width: int, height: int, ten_bit: bool) -> float:
+    """One decoded 4:2:0 frame."""
+    return width * height * 1.5 * (2 if ten_bit else 1) / 2**20
+
+
+def estimate_mb(f: MediaFacts, *, kind: str, threads: int) -> int:
+    """Peak resident megabytes of one FFmpeg process for `f`, over-estimated on purpose. The one place that knows.
+
+    `kind` is "still" (one frame), "crop" (one keyframe) or "clip" (an encode, either GIF pass). Bit depth is not
+    in `MediaFacts`: every HDR and Dolby Vision class is 10-bit, and so are HEVC, AV1 and VP9 files that say SDR
+    (most 2160p SDR remuxes are; a real 2160p SDR file peaked 30% above the 8-bit estimate).
+    """
+    ten_bit = f.hdr != "SDR" or f.codec in TEN_BIT_LIKELY or _unknown_size(f)   # unknown: the largest class
+    frame = frame_mb(*frame_size(f), ten_bit)
+    total = BASE_MB + frame * (POOL_FRAMES + FRAMES_PER_THREAD * threads)
+    if f.interlaced:
+        total += DEINTERLACE_FRAMES * frame
+    if (f.hdr in chains.TONEMAPPED or f.hdr == "DV5") and kind != "crop":
+        total += TONEMAP_MB
+    if kind == "clip":
+        total += CLIP_MB
+    return math.ceil(total * SAFETY)
+
+
+# --- the budget --------------------------------------------------------------------------------------------------
+
+@dataclass
+class _Waiter:
+    weight: int
+    granted: bool = False
+    passed: int = 0
+    wake: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+class Admission:
+    """The budget. `acquire` returns once the job may start; `release` hands its share back."""
+
+    def __init__(self, budget_mb: int, max_jobs: int):
+        if budget_mb < 1 or max_jobs < 1:
+            raise ValueError("budget and job limit must be at least 1")
+        self.budget_mb = budget_mb
+        self.max_jobs = max_jobs
+        self.used_mb = 0
+        self.running = 0
+        self.peak_mb = 0
+        self._line: deque[_Waiter] = deque()
+
+    def waiting(self) -> int:
+        return len(self._line)
+
+    def _fits(self, w: _Waiter) -> bool:
+        return self.running < self.max_jobs and self.used_mb + w.weight <= self.budget_mb
+
+    def _grant(self, w: _Waiter) -> None:
+        w.granted = True
+        self.used_mb += w.weight
+        self.running += 1
+        self.peak_mb = max(self.peak_mb, self.used_mb)
+        w.wake.set()
+
+    def _pump(self) -> None:
+        """Admit what can start now, in the order the rules give."""
+        while self._line:
+            head = self._line[0]
+            if self._fits(head):
+                self._line.popleft()
+                self._grant(head)
+                continue
+            if head.passed >= MAX_PASSES:
+                return
+            for w in list(self._line)[1:]:
+                if self._fits(w):
+                    self._line.remove(w)
+                    head.passed += 1
+                    self._grant(w)
+                    break
+            else:
+                return
+
+    async def acquire(self, weight_mb: int, stop: asyncio.Event) -> int:
+        """Wait for a share of the budget. Returns the weight held (clamped to the budget); the caller must `release`
+        it. Raises `asyncio.CancelledError` or returns early with no share when `stop` fires first: then it returns 0
+        and nothing is held."""
+        w = _Waiter(max(1, min(int(weight_mb), self.budget_mb)))
+        self._line.append(w)
+        self._pump()
+        stopped = asyncio.ensure_future(stop.wait())
+        woke = asyncio.ensure_future(w.wake.wait())
+        try:
+            await asyncio.wait({woke, stopped}, return_when=asyncio.FIRST_COMPLETED)
+        except BaseException:
+            self._abandon(w)
+            raise
+        finally:
+            stopped.cancel()
+            woke.cancel()
+        if w.granted and not stop.is_set():
+            return w.weight
+        self._abandon(w)
+        return 0
+
+    def _abandon(self, w: _Waiter) -> None:
+        """Leave the line, handing back a share that was granted but will not be used."""
+        if w.granted:
+            self.release(w.weight)
+        else:
+            with_line = w in self._line
+            if with_line:
+                self._line.remove(w)
+                self._pump()
+
+    def release(self, weight_mb: int) -> None:
+        self.used_mb -= weight_mb
+        self.running -= 1
+        self._pump()

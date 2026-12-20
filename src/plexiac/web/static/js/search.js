@@ -41,9 +41,8 @@ function placePanel() {
 }
 wide.addEventListener("change", placePanel);
 
-// Script is running: the Apply button and the typed-filter boxes only make sense now.
+// Script is running: the typed-filter boxes only make sense now (the Apply button is inside <noscript>). Runs after every swap.
 function enhanceFacets() {
-  for (const apply of document.querySelectorAll("[data-apply]")) apply.hidden = true;
   for (const box of document.querySelectorAll(".facet-filter")) box.hidden = false;
 }
 
@@ -111,10 +110,28 @@ document.addEventListener("change", (event) => {
 let appendFrom = null;     // how many results were on the page when "More results" was pressed
 let refocus = false;       // a filter chip was pressed: its link is replaced, so focus goes to the results
 
+// History: every search the person settled on is one entry. The page tells the server whether the entry it is on is
+// settled (a load, Enter, a filter or chip change, a link, Back or Forward) or was made by typing and is still being
+// edited; the server picks HX-Push-Url or HX-Replace-Url from that (see `_history_header` in pages_search.py).
+// Reload, Back and Forward load the page again (htmx history cache is off), so the state starts settled.
+let settled = true;
+const kinds = new WeakMap();   // request config -> "typing" | "more" | "settled"
+
 document.body.addEventListener("htmx:configRequest", (event) => {
-  if (!event.detail.elt?.matches?.("[data-search-input]")) return;
-  const type = event.detail.triggeringEvent?.type;
-  if (type === "input") event.detail.parameters.prefix = "1";
+  const d = event.detail;
+  const field_ = d.elt?.matches?.("[data-search-input]");
+  const type = d.triggeringEvent?.type;
+  const typing = field_ && type === "input";
+  d.headers["Plexiac-Entry"] = settled ? "settled" : "open";
+  if (field_ && type === "submit-search") d.headers["Plexiac-Submit"] = "1";
+  if (typing) d.parameters.prefix = "1";
+  kinds.set(d, typing ? "typing" : d.target?.id === "more" ? "more" : "settled");
+});
+
+// The entry changes state only when its answer arrives; an aborted or failed request leaves it as it was.
+document.body.addEventListener("htmx:afterRequest", (event) => {
+  const kind = kinds.get(event.detail.requestConfig);
+  if (kind && event.detail.successful && kind !== "more") settled = kind !== "typing";
 });
 
 document.body.addEventListener("htmx:beforeRequest", (event) => {
@@ -160,10 +177,19 @@ function showError(message) {
 document.body.addEventListener("htmx:responseError", () => showError("Plexiac answered with an error. Wait a moment and try again."));
 document.body.addEventListener("htmx:sendError", () => showError("Could not reach Plexiac. Check that it is running, then try again."));
 document.addEventListener("click", (event) => {
-  if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "search");
+  if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "submit-search");
 });
 
 // ---- the search field ----------------------------------------------------------------------------------------------
+// Enter and the Search button submit the form. The search field already searches through htmx (and pushes the one
+// history entry), so the browser's own form submit is turned into that same request; otherwise one Enter navigated
+// the page and also pushed a second entry. Without script the form still submits normally.
+document.addEventListener("submit", (event) => {
+  if (event.target !== form() || !window.htmx) return;
+  event.preventDefault();
+  window.htmx.trigger(field(), "submit-search");
+});
+
 function syncClear() {
   const clear = $("[data-clear]");
   if (clear && field()) clear.hidden = field().value === "";
@@ -174,11 +200,12 @@ document.addEventListener("click", (event) => {
   field().value = "";
   syncClear();
   field().focus();
-  window.htmx.trigger(field(), "search");
+  window.htmx.trigger(field(), "submit-search");
 });
 
 // ---- after every results swap ---------------------------------------------------------------------------------------
 function afterResults() {
+  enhanceFacets();
   const first = $(".hit-more");
   if (first && wide.matches && !first.dataset.touched) first.open = true;
   syncClear();

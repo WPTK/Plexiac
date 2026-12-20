@@ -10,6 +10,7 @@ import contextlib
 import json
 import re
 import sqlite3
+import time
 import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable
@@ -41,6 +42,7 @@ UPLOAD_LIMIT = 64 * 1024 * 1024
 UPLOAD_OVERHEAD = 1_000_000            # multipart framing and the small fields, on top of the file
 UPLOAD_MAX_FIELDS = 8
 UPLOAD_IDLE_S = 20.0                   # a body that sends nothing for this long is dropped (408)
+UPLOAD_TOTAL_S = 120.0                # the whole body must arrive within this, however steadily it trickles (408)
 UPLOAD_CHUNK = 1024 * 1024
 MAX_BOXES = 6
 MAX_TEXT = 300
@@ -273,7 +275,8 @@ async def strip_preview(request: Request, item: int = Query(ge=1, le=MAX_INT), t
 async def _meme(ctx: MediaContext, body: MemeIn, cancel: asyncio.Event) -> tuple[bytes, bool]:
     hold = ctx.cache.holder()
     try:
-        result = await frames.still(ctx, body.item, body.t, height=body.height, cancel=cancel, hold=hold)
+        result = await frames.still(ctx, body.item, body.t, height=body.height, wait_for_crop=True,
+                                   cancel=cancel, hold=hold)
         async with ctx.gates.decode.enter():
             data = await asyncio.to_thread(compose_still, result.path, _boxes(body.boxes), _style(body.style))
         return data, result.approximate_colour
@@ -285,7 +288,7 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
     hold = ctx.cache.holder()
     try:
         async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(frames.still(ctx, p.item, p.t, cancel=cancel, hold=hold)) for p in body.panels]
+            tasks = [group.create_task(frames.still(ctx, p.item, p.t, wait_for_crop=True, cancel=cancel, hold=hold)) for p in body.panels]
         results = [task.result() for task in tasks]
         panels = [(r.path, _boxes(p.boxes)) for r, p in zip(results, body.panels, strict=True)]
         async with ctx.gates.decode.enter():
@@ -434,9 +437,10 @@ def _bounded(stream: Any, limit: int) -> Any:
     async def chunks() -> Any:
         seen = 0
         source = aiter(stream)
+        deadline = time.monotonic() + UPLOAD_TOTAL_S
         while True:
             try:
-                chunk = await asyncio.wait_for(anext(source), UPLOAD_IDLE_S)
+                chunk = await asyncio.wait_for(anext(source), max(0.0, min(UPLOAD_IDLE_S, deadline - time.monotonic())))
             except StopAsyncIteration:
                 return
             except TimeoutError:

@@ -11,7 +11,7 @@
     <div class="searchfield">
       {{ icon("search") }}
       <input id="q" type="search" name="q" value="{{ view.q }}" aria-label="Search the dialogue" placeholder="Search the dialogue" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-search-input
-             hx-get="{{ url('/search') }}" hx-trigger="input changed delay:180ms, search, facets" hx-include="#search-form" hx-sync="this:replace"
+             hx-get="{{ url('/search') }}" hx-trigger="input changed delay:180ms, submit-search, facets" hx-include="#search-form" hx-sync="this:replace"
              hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#results-region">
       <a class="btn btn-quiet btn-icon" href="{{ view.clear_q_url }}" data-clear{% if not view.q %} hidden{% endif %}>{{ icon("close") }}<span class="visually-hidden">Clear the search</span></a>
     </div>
@@ -20,6 +20,7 @@
   <div class="toolbar">
     <button class="chip" id="filters-chip" type="button" data-open-dialog="#filter-sheet" aria-haspopup="dialog" hidden>{{ icon("filter", "icon-sm") }}Filters <em id="filter-count" class="chip-count"{% if not view.active %} hidden{% endif %}>{{ view.active }}</em></button>
   </div>
+  <a class="skip-link" href="#results">Skip to results</a>
   <div class="with-rail">
     <aside class="facet-rail" id="facet-rail" aria-labelledby="facets-title">
       <h2 id="facets-title" class="facet-title">Filters</h2>

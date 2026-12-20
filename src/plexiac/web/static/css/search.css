@@ -82,5 +82,9 @@
   .timing .btn { min-block-size: 44px; }
   .timing-state { font-size: var(--step-0); }
   .notice-error { color: var(--danger); font-weight: 600; font-size: var(--step--1); }
-  @media (min-width: 900px) { .scene-pin { position: sticky; inset-block-start: 4.5rem; } }
+  /* Wide: the picture, the scrub controls and the actions are one block that sticks beside the transcript (sticking
+     only the picture left the actions to scroll underneath it). A short window lets the block scroll. */
+  @media (min-width: 900px) and (min-height: 760px) {
+    .scene-media { position: sticky; inset-block-start: 4.5rem; }
+  }
 }

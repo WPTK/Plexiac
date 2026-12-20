@@ -244,12 +244,6 @@ async def test_suggestion_leads_the_empty_state_and_works_without_script(site):
     assert 'Did you mean <a href="' in plain
 
 
-async def test_lower_bound_count_says_at_least(site):
-    _with_extras(site, total_is_lower_bound=True)
-    html = (await site.get("/search", params={"q": "look ships"}, headers=HX)).text
-    assert re.search(r'id="summary"[^>]*>at least ', html)
-
-
 async def test_a_page_number_of_any_size_is_answered_as_a_page(site):
     for page in ("9" * 30, "-5", "1e9", str(2**63)):
         answer = await site.get("/search", params={"q": "harbor", "page": page})

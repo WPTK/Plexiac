@@ -5,6 +5,8 @@ import asyncio
 import shutil
 from pathlib import Path
 
+from plexiac.media.runner import ffmpeg_argv
+
 
 class ExtractError(RuntimeError):
     """ffmpeg is missing or could not read the stream."""
@@ -12,10 +14,8 @@ class ExtractError(RuntimeError):
 
 def build_command(ffmpeg: str, path: Path, stream_index: int, readrate: float | None) -> list[str]:
     """The argument list (never a shell string). The media is only an input; output goes to stdout."""
-    cmd = [ffmpeg, "-nostdin", "-v", "error"]
-    if readrate is not None:
-        cmd += ["-readrate", str(readrate)]
-    return [*cmd, "-i", str(path), "-map", f"0:{stream_index}", "-c:s", "srt", "-f", "srt", "pipe:1"]
+    args = ["-readrate", str(readrate)] if readrate is not None else []
+    return ffmpeg_argv(ffmpeg, [*args, "-i", str(path), "-map", f"0:{stream_index}", "-c:s", "srt", "-f", "srt", "pipe:1"])
 
 
 async def extract_embedded(path: Path, stream_index: int, *, readrate: float | None, timeout_s: float) -> bytes:

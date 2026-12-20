@@ -77,13 +77,12 @@ def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the
 - `match_phrase` reads the hits and the statistics record inside one savepoint (one read snapshot), so a crawler commit
   between the two cannot skew the recovered counts; the idf is floored when stale statistics would put a non-positive
   number under the log.
-- `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`. FTS5 counts the gap token as an ordinary token, so
-  each candidate is checked against its stored transcript (`locator.has_near_window`, which reads only the normalised
-  text) and kept only when a gap-free window exists (items without a stored transcript row are kept: nothing to check
-  against). A query of common words matches nearly every item, so candidates are taken best score first and at most
-  `NEAR_VERIFY_LIMIT = 300` transcripts are read; the rest are dropped. `match_near` returns
-  `(ids, scores, lower_bound)`; `lower_bound` is true when candidates were dropped, and the result then reports
-  `total_is_lower_bound`. FTS5 cannot exclude gap-crossing windows itself, so the cap is the only bound.
+- `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`. FTS5 counts the gap token as an ordinary token, so a
+  candidate may match only across a scene gap. FTS5 settles every candidate that has the words within the distance
+  and no scene-gap token among them; only the undecided ones have their stored normalised transcript read,
+  all in one query. Every candidate is decided, so
+  the result never depends on how many there are or which ones a filter keeps. `match_near` returns `(ids, scores)`
+  for every match; there is no cap and no lower-bound flag.
 - `term_docs(term)`: the number of items containing the term (0 when absent), from the same `fts5vocab` table.
 - `has_term`, `terms`: through an `fts5vocab` table (`row` type). Exclude `textnorm.GAP`.
 
@@ -173,7 +172,6 @@ class Searcher:
 3. If nothing matched: **corrected**: try `speller.candidates(...)` in order; first candidate with a match wins.
 4. If still nothing and there are at least two words: **near**: `engine.match_near(words, near_distance)`
    (setting, default 12).
-   If `match_near` stopped at its verification cap the result has `total_is_lower_bound: true`.
 5. **Rank** (exact and corrected): `score = tf * (k1 + 1) / (tf + k1 * (1 - b + b * dl / avgdl))` with our
    own `k1 = 1.2` and **`b = 0.15`** (setting `rank_length_normalisation`), so a two-hour film is not
    penalised against a 22-minute episode. Ties: more occurrences, then title. Near mode: the engine's score.
@@ -338,7 +336,6 @@ call carries everything the search page draws; the page never makes a second cal
   "used_text": "dont know",     // the words that were searched (after correction)
   "corrected": [],              // [{"from": "typed", "to": "searched"}] when mode is "corrected"
   "truncated": false,           // the query was longer than 200 characters or 32 words and was cut (at a space)
-  "total_is_lower_bound": false,// true in "near" mode when verification stopped at 300 candidates: at least this many
   "suggestion": null,           // or {"text": "definitely not", "changes": [{"from": "definately", "to": "definitely"}],
                                 //     "total_items": 60}: a query that finds more items than the typed one (same
                                 //     filters); the typed query's results above are never changed by it
