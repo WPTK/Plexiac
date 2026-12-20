@@ -1,0 +1,238 @@
+"""The JSON API. Handlers are async on purpose: they all run on the event loop thread, so the one shared database
+connection is never used from two threads at once. shortcut: a slow search blocks the loop for its duration
+(tens of milliseconds); move to a connection pool if that ever shows up in the timings."""
+from __future__ import annotations
+
+import asyncio
+import dataclasses
+import json
+import sqlite3
+import time
+from typing import Any
+
+from fastapi import APIRouter, Request, Response
+
+from plexiac import models, settings, version
+from plexiac.crawler.coverage import bucket_items, coverage
+from plexiac.crawler.sync_all import sync_libraries
+from plexiac.crawler.throttle import parse_range
+from plexiac.db import transaction
+
+router = APIRouter()
+
+
+class ApiError(Exception):
+    def __init__(self, status: int, message: str):
+        self.status, self.message = status, message
+
+
+def _con(request: Request) -> sqlite3.Connection:
+    return request.app.state.con
+
+
+def parse_filters(request: Request) -> dict[str, list[str]]:
+    """`f.show=A&f.show=B&f.genre=Comedy` -> {"show": ["A", "B"], "genre": ["Comedy"]}."""
+    filters: dict[str, list[str]] = {}
+    for key, value in request.query_params.multi_items():
+        if not key.startswith("f."):
+            continue
+        facet = key[2:]
+        if facet not in models.FACETS:
+            raise ApiError(400, f"'{facet}' is not something results can be filtered by.")
+        if value:
+            filters.setdefault(facet, []).append(value)
+    return filters
+
+
+def _item_summaries(con: sqlite3.Connection, ids: list[int]) -> dict[int, dict[str, Any]]:
+    if not ids:
+        return {}
+    marks = ",".join("?" * len(ids))
+    rows = con.execute(f"SELECT id, kind, title, show_title, season, episode, year FROM item WHERE id IN ({marks})", ids)
+    return {r["id"]: dict(r) for r in rows}
+
+
+@router.get("/healthz")
+async def healthz() -> dict[str, str]:
+    return {"status": "ok", "version": version()}
+
+
+@router.get("/api/search")
+async def search(request: Request, q: str = "", prefix: bool = False, page: int = 1, page_size: int = 20) -> dict:
+    if page < 1 or not 1 <= page_size <= 100:
+        raise ApiError(400, "page must be 1 or more and page_size between 1 and 100.")
+    result = request.app.state.searcher.search(q, parse_filters(request), prefix=prefix, page=page,
+                                               page_size=page_size)
+    payload = dataclasses.asdict(result)
+    items = _item_summaries(_con(request), [h["item_id"] for h in payload["hits"]])
+    for hit in payload["hits"]:
+        hit["item"] = items.get(hit["item_id"])
+    return payload
+
+
+def _item_row(con: sqlite3.Connection, item_id: int) -> sqlite3.Row:
+    row = con.execute("SELECT * FROM item WHERE id = ? AND gone = 0", (item_id,)).fetchone()
+    if row is None:
+        raise ApiError(404, "There is no such item.")
+    return row
+
+
+@router.get("/api/items/{item_id}")
+async def item(request: Request, item_id: int) -> dict:
+    r = _item_row(_con(request), item_id)
+    out = {k: r[k] for k in ("id", "kind", "title", "show_title", "season", "episode", "year", "air_date",
+                             "duration_ms", "resolution", "hdr", "watched", "sub_state", "sub_source",
+                             "sub_offset_ms", "n_cues", "n_tokens", "indexed_at", "library_id")}
+    out["watched"] = bool(out["watched"])
+    out["facets"] = json.loads(r["facets"])
+    out["sub_detail"] = json.loads(r["sub_detail"]) if r["sub_detail"] else None
+    return out
+
+
+@router.get("/api/items/{item_id}/cues")
+async def cues(request: Request, item_id: int, around: int = 0, radius: int = 5) -> dict:
+    con = _con(request)
+    r = _item_row(con, item_id)
+    if not 0 <= radius <= 50:
+        raise ApiError(400, "radius must be between 0 and 50.")
+    off = r["sub_offset_ms"]
+    rows = con.execute("SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? AND seq BETWEEN ? AND ? "
+                       "ORDER BY seq", (item_id, around - radius, around + radius))
+    return {"item_id": item_id, "around": around,
+            "cues": [{"seq": c["seq"], "start_ms": c["start_ms"] + off, "end_ms": c["end_ms"] + off,
+                      "text": c["text"]} for c in rows]}
+
+
+@router.get("/api/status")
+async def status(request: Request) -> dict:
+    return {"crawler": request.app.state.crawler.status(), "sync": request.app.state.sync}
+
+
+@router.post("/api/crawler/pause")
+async def crawler_pause(request: Request) -> dict:
+    request.app.state.crawler.pause()
+    return request.app.state.crawler.status()
+
+
+@router.post("/api/crawler/resume")
+async def crawler_resume(request: Request) -> dict:
+    request.app.state.crawler.resume()
+    return request.app.state.crawler.status()
+
+
+@router.get("/api/coverage")
+async def coverage_report(request: Request, library: int | None = None, state: str | None = None,
+                          source: str | None = None, limit: int = 100, offset: int = 0) -> dict:
+    """Without `library` and `state`: the counts. With both: the items in that bucket."""
+    con = _con(request)
+    if library is None or state is None:
+        return {"libraries": coverage(con)}
+    if not 1 <= limit <= 1000 or offset < 0:
+        raise ApiError(400, "limit must be between 1 and 1000 and offset 0 or more.")
+    return {"items": bucket_items(con, library, state, source, limit=limit, offset=offset)}
+
+
+@router.get("/api/settings")
+async def get_settings(request: Request) -> dict:
+    return settings.all(_con(request))
+
+
+@router.put("/api/settings")
+async def put_settings(request: Request) -> dict:
+    con = _con(request)
+    body = await _json_object(request)
+    for name, value in body.items():
+        if name not in settings.DEFAULTS:
+            raise ApiError(400, f"'{name}' is not a setting.")
+        if name == "quiet_hours":
+            _check_quiet_hours(value)
+    try:
+        with transaction(con):
+            for name, value in body.items():
+                settings.set(con, name, value)
+    except TypeError as e:
+        raise ApiError(400, str(e)) from None
+    return settings.all(con)
+
+
+def _check_quiet_hours(value: Any) -> None:
+    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
+        raise ApiError(400, "quiet_hours expects a list of ranges like 22:00-06:00.")
+    try:
+        for text in value:
+            parse_range(text)
+    except ValueError as e:
+        raise ApiError(400, str(e)) from None
+
+
+async def _json_object(request: Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except ValueError:
+        raise ApiError(400, "The request body must be JSON.") from None
+    if not isinstance(body, dict):
+        raise ApiError(400, "The request body must be a JSON object.")
+    return body
+
+
+def _preset(r: sqlite3.Row) -> dict[str, Any]:
+    return {"id": r["id"], "name": r["name"], "query": r["query"], "filters": json.loads(r["filters"]),
+            "created_at": r["created_at"]}
+
+
+@router.get("/api/presets")
+async def list_presets(request: Request) -> list[dict]:
+    return [_preset(r) for r in _con(request).execute("SELECT * FROM preset ORDER BY name")]
+
+
+@router.post("/api/presets", status_code=201)
+async def create_preset(request: Request) -> dict:
+    con = _con(request)
+    body = await _json_object(request)
+    name, query, filters = body.get("name"), body.get("query", ""), body.get("filters", {})
+    if not isinstance(name, str) or not name.strip():
+        raise ApiError(400, "A preset needs a name.")
+    if not isinstance(query, str) or not isinstance(filters, dict):
+        raise ApiError(400, "query must be text and filters an object.")
+    try:
+        with transaction(con):
+            cur = con.execute("INSERT INTO preset(name, query, filters, created_at) VALUES (?, ?, ?, ?)",
+                              (name.strip(), query, json.dumps(filters), int(time.time())))
+    except sqlite3.IntegrityError:
+        raise ApiError(409, "A preset with that name already exists.") from None
+    return _preset(con.execute("SELECT * FROM preset WHERE id = ?", (cur.lastrowid,)).fetchone())
+
+
+@router.delete("/api/presets/{preset_id}", status_code=204)
+async def delete_preset(request: Request, preset_id: int) -> Response:
+    con = _con(request)
+    with transaction(con):
+        n = con.execute("DELETE FROM preset WHERE id = ?", (preset_id,)).rowcount
+    if not n:
+        raise ApiError(404, "There is no such preset.")
+    return Response(status_code=204)
+
+
+@router.post("/api/sync", status_code=202)
+async def start_sync(request: Request) -> dict:
+    app = request.app
+    if app.state.sync["running"]:
+        raise ApiError(409, "A sync is already running.")
+    try:
+        client = app.state.client_factory()
+    except Exception as e:
+        raise ApiError(400, str(e) or "Plex is not set up yet.") from None
+    app.state.sync = {"running": True, "error": None, "stats": None}
+    app.state.sync_task = asyncio.create_task(_run_sync(app, client))
+    return app.state.sync
+
+
+async def _run_sync(app: Any, client: Any) -> None:
+    con = app.state.con_factory()   # its own connection: the sync awaits the network between writes
+    try:
+        stats = await sync_libraries(con, client, app.state.sync_library)
+        app.state.sync = {"running": False, "error": None, "stats": stats}
+    except Exception as e:
+        app.state.sync = {"running": False, "error": f"The sync failed: {e}", "stats": None}
+    finally:
+        con.close()
