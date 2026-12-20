@@ -11,7 +11,7 @@ from plexiac import settings
 from plexiac.config import Config
 from plexiac.web.app import create_app
 
-PAGES = ["/", "/search", "/scene/42?t=1000", "/make/meme", "/make/strip", "/make/clip", "/saved", "/status",
+PAGES = ["/", "/search", "/make/meme", "/make/strip", "/make/clip", "/saved", "/status",
          "/settings", "/setup"]
 
 
@@ -26,7 +26,7 @@ async def env(tmp_path):
     app = create_app(cfg, crawler=IdleCrawler(), searcher_factory=lambda con: None, client_factory=lambda: None)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)
-        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", follow_redirects=True) as client:
             yield client, app
 
 

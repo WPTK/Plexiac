@@ -1,0 +1,160 @@
+"""The search and scene pages through the ASGI client, over a small real index (invented titles, no network)."""
+from __future__ import annotations
+
+import dataclasses
+import re
+
+import httpx
+import pytest
+
+from plexiac import db, settings
+from plexiac.config import Config
+from plexiac.crawler.sync_all import sync_libraries
+from plexiac.crawler.worker import Crawler, Deps, open_connection
+from plexiac.plex.client import PlexClient
+from plexiac.plex.sync import sync_library
+from plexiac.web.app import create_app
+from plexiac.web.pages_search import segments, timecode
+from test_integration_m1 import FakeServer, until_idle
+
+
+@pytest.fixture
+async def site(tmp_path):
+    cfg = Config(tmp_path, tmp_path, "127.0.0.1", 0, "http://plex.test", "token")
+    server = FakeServer()
+    make_client = lambda: PlexClient("http://plex.test", "token", "client", transport=httpx.MockTransport(server))  # noqa: E731
+    con = db.open_database(cfg.db_path)
+    settings.set(con, "index_refresh_s", 0)
+    await sync_libraries(con, make_client(), sync_library)
+    con.close()
+    crawler = Crawler(cfg, lambda: open_connection(cfg), make_client, deps=Deps.default(), tick_s=0.02)
+    app = create_app(cfg, crawler=crawler, client_factory=make_client)
+    async with app.router.lifespan_context(app):
+        await until_idle(crawler)
+        app.state.con.execute("UPDATE library SET path_ok = 1")
+        app.state.con.commit()
+        app.state.search_ready.wait(10)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            client.app = app
+            yield client
+
+
+HX = {"HX-Request": "true"}
+
+
+def check_page(html: str) -> None:
+    assert len(re.findall(r"<h1[ >]", html)) == 1
+    assert "<main " in html
+    assert not re.search(r"\sstyle=", html)
+    assert not re.search(r"\son[a-z]+=", html)
+
+
+def check_labels(html: str) -> None:
+    for tag in re.findall(r"<input\b[^>]*>", html):
+        if re.search(r'type="(hidden|checkbox|radio|submit)"', tag):
+            continue
+        ident = re.search(r'\bid="([^"]+)"', tag)
+        assert "aria-label=" in tag or (ident and f'for="{ident.group(1)}"' in html), tag
+
+
+def test_helpers():
+    assert timecode(61000) == "1:01" and timecode(3723000) == "1:02:03" and timecode(None) == "0:00"
+    assert segments("don't know", [(0, 5)]) == [("don't", True), (" know", False)]
+    assert segments("a😀 b", [(4, 5)]) == [("a😀 ", False), ("b", True)]      # UTF-16 offsets: the emoji is 2 units
+    assert segments("plain", []) == [("plain", False)]
+
+
+async def test_full_page_and_fragment(site):
+    full = await site.get("/search", params={"q": "ships"})
+    assert full.status_code == 200 and "<!doctype html>" in full.text.lower()
+    check_page(full.text)
+    check_labels(full.text)
+    assert 'id="search-form"' in full.text and 'role="search"' in full.text and "data-search-input" in full.text
+    frag = await site.get("/search", params={"q": "ships"}, headers=HX)
+    assert frag.status_code == 200 and "<html" not in frag.text and 'class="hit"' in frag.text
+    assert frag.headers["vary"] == "HX-Request"
+    assert frag.headers["hx-push-url"].endswith("/search?q=ships")
+    assert 'id="facet-body"' in frag.text and 'hx-swap-oob="true"' in frag.text
+
+
+async def test_count_marks_and_more(site):
+    html = (await site.get("/search", params={"q": "never trust a robot"}, headers=HX)).text
+    assert "4 lines in 2 episodes" in html
+    assert "<mark>Never trust a robot</mark>" in html
+    assert "+2 more in this episode" in html            # the second episode has three occurrences
+    assert 'href="/scene/' in html and "/make/meme?item=" in html and "/make/clip?item=" in html
+    assert 'data-src="/api/frame?item=' in html and 'loading="lazy"' in html
+    assert "S01 E02" in html
+
+
+async def test_user_text_is_escaped(site):
+    html = (await site.get("/search", params={"q": "<script>alert(1)</script>"}, headers=HX)).text
+    assert "<script>alert(1)</script>" not in html
+    full = (await site.get("/search", params={"q": '"><b>x</b>'})).text
+    assert "<b>x</b>" not in full and "&lt;b&gt;x&lt;/b&gt;" in full
+    scene_title = await site.get("/scene/1?t=1000")
+    check_page(scene_title.text)
+
+
+async def test_notices(site):
+    corrected = (await site.get("/search", params={"q": "harbr"}, headers=HX)).text
+    assert 'Showing results for &#34;harbor&#34;' in corrected and "Nothing was found for &#34;harbr&#34;" in corrected
+    assert "exact=1" in corrected
+    exact = (await site.get("/search", params={"q": "harbr", "exact": "1"}, headers=HX)).text
+    assert "Nothing found" in exact and "<li class=\"hit\"" not in exact
+    near = (await site.get("/search", params={"q": "look ships"}, headers=HX)).text
+    assert "close together" in near
+    long_query = (await site.get("/search", params={"q": "ships " * 40}, headers=HX)).text
+    assert "cut short" in long_query
+
+
+async def test_filters_round_trip(site):
+    r = await site.get("/search", params=[("q", "ships"), ("f.library", "Example Films")])
+    html = r.text
+    assert re.search(r'name="f\.library" value="Example Films" checked', html)
+    assert re.search(r'name="f\.library" value="Example Shows"(?! checked)', html)
+    assert "Lost Ships" in html and "Pilot Voyage" not in html
+    assert "Library: Example Films" in html and "Clear all" in html
+    assert re.search(r'id="filter-count"[^>]*>1<', html)
+    facets = await site.get("/search/facets", params=[("q", "ships"), ("f.library", "Example Films")])
+    assert facets.status_code == 200 and "<html" not in facets.text
+    assert re.search(r'name="f\.library" value="Example Shows"[^>]*>\s*<span class="facet-name">Example Shows</span>\s*<em class="chip-count facet-count">2<', facets.text)
+    bad = await site.get("/search", params=[("q", "ships"), ("f.nonsense", "x")])
+    assert bad.status_code == 200 and "not something results can be filtered by" in bad.text
+
+
+async def test_states(site):
+    invite = await site.get("/search")
+    assert "Find a line, send the picture" in invite.text and "episodes" in invite.text
+    check_page(invite.text)
+    none = (await site.get("/search", params={"q": "qqqqzzzz"}, headers=HX)).text
+    assert "Nothing found" in none
+    none_f = (await site.get("/search", params=[("q", "qqqqzzzz"), ("f.library", "Example Films")], headers=HX)).text
+    assert "Remove all filters" in none_f
+    paged = await site.get("/search", params={"q": "ships", "page": "1"}, headers=HX)
+    assert 'id="more"' in paged.text
+
+
+async def test_files_step_notice_and_not_connected(site):
+    site.app.state.con.execute("UPDATE library SET path_ok = NULL")
+    site.app.state.con.commit()
+    html = (await site.get("/search")).text
+    assert "cannot read your files" in html and 'href="/setup"' in html
+    site.app.state.cfg = dataclasses.replace(site.app.state.cfg, plex_url=None, plex_token=None)
+    r = await site.get("/", follow_redirects=False)
+    assert r.status_code == 302 and r.headers["location"] == "/setup"
+
+
+async def test_scene_and_cues(site):
+    found = (await site.get("/search", params={"q": "never trust a robot"}, headers=HX)).text
+    item = re.search(r"/scene/(\d+)\?t=", found).group(1)       # the top result is the second episode
+    r = await site.get(f"/scene/{item}?t=70500")
+    assert r.status_code == 200
+    check_page(r.text)
+    assert "Rust Never Sleeps" in r.text and "S01 E02" in r.text and "1:10" in r.text
+    assert re.search(rf'<a href="/scene/{item}\?t=\d+" aria-current="true">', r.text)
+    assert f"/api/frame?item={item}&amp;t=70500&amp;h=720" in r.text
+    assert 'data-line="1"' in r.text and 'data-scrub="-1000"' in r.text
+    frag = await site.get(f"/scene/{item}/cues", params={"t": 5000})
+    assert "<html" not in frag.text and "Never trust a robot." in frag.text
+    assert (await site.get("/scene/9999")).status_code == 404

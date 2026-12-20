@@ -169,7 +169,7 @@ async def test_embedded_lane_setting_defaults_to_on(env):
 @pytest.mark.parametrize("path", PAGES)
 async def test_every_page_carries_the_csp_with_the_nonce_its_inline_script_uses(env, path):
     client, _ = env
-    r = await client.get(path)
+    r = await client.get(path, follow_redirects=True)   # an unconfigured app sends the search page to setup
     assert r.status_code == 200
     csp = r.headers["content-security-policy"]
     nonce = re.search(r"'nonce-([\w-]+)'", csp).group(1)

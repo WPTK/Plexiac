@@ -1,9 +1,65 @@
 {% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/search.css') }}">{% endblock %}
+{% macro scrub(label, unit, n) -%}
+<div class="scrub-group" role="group" aria-label="{{ label }}">
+  <button class="btn btn-icon" type="button" data-scrub="-{{ n }}" data-unit="{{ unit }}">{{ icon("back") }}<span class="visually-hidden">Back {{ label }}</span></button>
+  <span class="scrub-label" aria-hidden="true">{{ label }}</span>
+  <button class="btn btn-icon" type="button" data-scrub="{{ n }}" data-unit="{{ unit }}">{{ icon("forward") }}<span class="visually-hidden">Forward {{ label }}</span></button>
+</div>
+{%- endmacro %}
 {% block main %}
-<div class="page">
+{% set cur = cues|selectattr('current')|list|first %}
+{% set fr = url('/api/frame') ~ '?item=' ~ item.id ~ '&t=' ~ t %}
+<div class="page scene" id="scene" data-item="{{ item.id }}" data-t="{{ t }}" data-frame-url="{{ url('/api/frame') }}" data-cues-url="{{ url('/scene/' ~ item.id ~ '/cues') }}" data-duration="{{ item.duration_ms or 0 }}" data-name="{{ item.show_title or item.title }}" data-fps="24">
   <div class="page-head">
-    <h1>Scene</h1>
-    <p>The frame, the lines around it and the frame scrubber will be here.</p>
+    <p><a class="btn btn-quiet btn-sm" href="{{ url('/search') }}" data-back>{{ icon("back", "icon-sm") }}Back to results</a></p>
+    <h1>{{ item.title }}</h1>
+    <p class="source">
+      {% if item.kind == "episode" and item.show_title %}<span class="source-title">{{ item.show_title }}</span>{% endif %}
+      {% if item.kind == "episode" and item.season is not none and item.episode is not none %}<span>S{{ "%02d"|format(item.season) }} E{{ "%02d"|format(item.episode) }}</span>{% elif item.year %}<span>{{ item.year }}</span>{% endif %}
+      <span class="tc" id="scene-tc">{{ t|tc }}</span>
+    </p>
+  </div>
+  <div class="two-col">
+    <div class="scene-media">
+      <div class="scene-pin">
+      <div class="scene-frame" id="frame-box">
+        <img id="frame" src="{{ fr }}&amp;h=720" width="1280" height="720" alt="The picture at {{ t|tc }}" decoding="async" fetchpriority="high">
+      </div>
+      <p class="field-error scene-error" id="frame-error" hidden role="alert">The picture could not be made. Check Status, or try another moment.</p>
+      <div class="scrub" role="group" aria-label="Move through the picture">
+        {{ scrub("1 frame", "frame", 1) }}
+        {{ scrub("1 second", "ms", 1000) }}
+        {{ scrub("10 seconds", "ms", 10000) }}
+        {{ scrub("30 seconds", "ms", 30000) }}
+      </div>
+      </div>
+      <div class="scene-tools">
+      <div class="cluster scene-actions">
+        <a class="btn btn-primary" id="act-meme" href="{{ url('/make/meme') }}?item={{ item.id }}&amp;t={{ t }}">{{ icon("image") }}Meme</a>
+        <a class="btn" id="act-strip" href="{{ url('/make/strip') }}?item={{ item.id }}&amp;t={{ t }}">{{ icon("strip") }}Strip</a>
+        <a class="btn" id="act-clip" href="{{ url('/make/clip') }}?item={{ item.id }}&amp;start={{ cur.start_ms if cur else t }}&amp;end={{ cur.end_ms if cur else t + 3000 }}">{{ icon("clip") }}Clip</a>
+      </div>
+      <div class="outputbar" id="frame-actions" aria-label="This picture" role="group">
+        <button class="btn" type="button" data-frame-act="copy" hidden>{{ icon("copy") }}<span>Copy</span></button>
+        <button class="btn" type="button" data-frame-act="share" hidden>{{ icon("share") }}<span>Share</span></button>
+        <a class="btn" data-frame-act="save" href="{{ fr }}" download="{{ item.show_title or item.title }} {{ t|tc }}.jpg">{{ icon("download") }}<span>Save</span></a>
+      </div>
+      <p class="muted" id="copy-hint" hidden>Copy needs HTTPS. Use Save, or press and hold the picture.</p>
+      </div>
+    </div>
+    <section class="scene-text" aria-labelledby="cues-title">
+      <div class="scene-text-head">
+        <h2 id="cues-title">What is said</h2>
+        <div class="cluster">
+          <button class="btn" type="button" data-line="-1">{{ icon("back") }}Previous line</button>
+          <button class="btn" type="button" data-line="1">Next line{{ icon("forward") }}</button>
+        </div>
+      </div>
+      <div id="cues">{% include "_cues.html" %}</div>
+    </section>
   </div>
 </div>
 {% endblock %}
+{% block js %}<script type="module" src="{{ static('js/scene.js') }}"></script>{% endblock %}

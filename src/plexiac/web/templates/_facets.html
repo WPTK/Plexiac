@@ -1,0 +1,39 @@
+{#- The facet panel. Every input belongs to #search-form through the form attribute, so it works inside the rail or the sheet. -#}
+{% from "_ui.html" import icon %}
+{% macro option(o, facet) -%}
+<label class="check facet-option" data-label="{{ o.label|lower }}">
+  <input type="checkbox" form="search-form" name="f.{{ facet }}" value="{{ o.value }}"{% if o.checked %} checked{% endif %}>
+  <span class="facet-name">{{ o.label }}</span>
+  <em class="chip-count facet-count">{{ o.count }}</em>
+</label>
+{%- endmacro %}
+<div id="facet-body" class="facet-body" data-active="{{ view.active }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+  {% if view.groups %}
+  {% for g in view.groups %}
+  <details class="disclosure facet" data-facet="{{ g.key }}"{% if g.open %} open{% endif %}>
+    <summary>{{ g.label }}{% if g.selected %} <em class="chip-count">{{ g.selected }}</em>{% endif %} {{ icon("chevron", "icon-sm") }}</summary>
+    <div class="facet-options">
+      {% if g.filterable %}
+      <div class="field facet-filter" hidden>
+        <label class="field-label visually-hidden" for="ff-{{ g.key }}">Find a {{ g.label|lower }}</label>
+        <input class="input" id="ff-{{ g.key }}" type="search" data-facet-filter autocomplete="off" placeholder="Find a {{ g.label|lower }}">
+      </div>
+      {% endif %}
+      {% for o in g.top %}{{ option(o, g.key) }}{% endfor %}
+      {% if g.rest %}
+      <details class="facet-rest">
+        <summary class="btn btn-quiet btn-sm">Show all {{ g.options|length }}</summary>
+        {% for o in g.rest %}{{ option(o, g.key) }}{% endfor %}
+      </details>
+      {% endif %}
+    </div>
+  </details>
+  {% endfor %}
+  {% else %}
+  <p class="muted">Filters appear once there is something to search.</p>
+  {% endif %}
+  <div class="facet-actions">
+    <button class="btn btn-primary" type="submit" form="search-form" data-apply>Apply filters</button>
+    {% if view.active %}<a class="btn btn-quiet" href="{{ view.clear_filters_url }}" data-clear-filters>Clear all</a>{% endif %}
+  </div>
+</div>
