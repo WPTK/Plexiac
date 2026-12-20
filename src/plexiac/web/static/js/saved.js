@@ -1,69 +1,38 @@
 // The saved gallery: "More" appends the next page; the item page has the output bar and a confirmed Delete.
 
-import { fetchBlob, fetchJSON, fetchText } from "./net.js";
+import { fetchBlob, fetchText } from "./net.js";
 import { announce, openDialog } from "./ui.js";
 import { initOutputBar } from "./share.js";
+import { safeFileName } from "./make-core.js";
 
 const base = document.body.dataset.root || "/";
 
 function grid() {
-  const list = document.getElementById("saved-grid");
-  if (!list) {
-    if (document.getElementById("deleted-note")) announce("Deleted");
-    return;
-  }
   if (document.getElementById("deleted-note")) announce("Deleted");
-  const more = document.getElementById("saved-more");
-  const error = document.getElementById("saved-error");
-  if (!more) return;
-  more.addEventListener("click", async (event) => {
+  // Elements are looked up when the button is pressed, so nothing here can hold on to a removed one.
+  document.addEventListener("click", async (event) => {
+    const more = event.target instanceof Element ? event.target.closest("#saved-more") : null;
+    if (!more) return;
     event.preventDefault();
+    const list = document.getElementById("saved-grid");
+    const error = document.getElementById("saved-error");
     more.setAttribute("aria-busy", "true");
     error.hidden = true;
     try {
-      const page = await fetchJSON(`${base}api/saved?limit=${more.dataset.limit}&before=${more.dataset.before}`, { key: "saved-more" });
-      let first = null;
-      for (const entry of page.items) {
-        const card = document.getElementById("card-template").content.firstElementChild.cloneNode(true);
-        const link = card.querySelector("a");
-        link.href = `${base}saved/${entry.id}`;
-        const thumb = card.querySelector(".thumb");
-        if (entry.thumb_url) {
-          const img = document.createElement("img");
-          img.src = `${base}${entry.thumb_url.replace(/^\//, "")}`;
-          img.alt = "";
-          img.width = 320;
-          img.height = 180;
-          img.loading = "lazy";
-          img.decoding = "async";
-          thumb.prepend(img);
-        }
-        const kind = entry.kind.charAt(0).toUpperCase() + entry.kind.slice(1);
-        card.querySelector("[data-title]").textContent = entry.title;
-        card.querySelector("[data-kind]").textContent = kind;
-        const when = card.querySelector("[data-when]");
-        const date = new Date(entry.created_at * 1000);
-        when.dateTime = date.toISOString();
-        when.textContent = date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-        if (entry.kind === "clip") {
-          const badge = document.createElement("span");
-          badge.className = "thumb-badge";
-          badge.textContent = kind;
-          thumb.append(badge);
-        }
-        list.append(card);
-        first ??= link;
-      }
-      announce(`${page.items.length} more loaded`);
-      if (page.next_before) {
-        more.dataset.before = String(page.next_before);
-        more.href = `${base}saved?before=${page.next_before}`;
+      // The next page is the server's own page, so a card looks exactly as it does on first load.
+      const html = await fetchText(more.href, { key: "saved-more" });
+      const doc = new DOMParser().parseFromString(html, "text/html");
+      const cards = [...doc.querySelectorAll("#saved-grid > li")].map((card) => document.adoptNode(card));
+      list.append(...cards);
+      announce(`${cards.length} more loaded`);
+      const next = doc.getElementById("saved-more");
+      if (next) {
+        more.href = next.getAttribute("href");
         more.removeAttribute("aria-busy");
-        first?.focus();
       } else {
-        more.remove();
-        first?.focus();
+        more.remove();            // the button had focus: it moves to the first new card below
       }
+      cards[0]?.querySelector("a")?.focus();
     } catch (e) {
       if (e.aborted) return;
       more.removeAttribute("aria-busy");
@@ -78,14 +47,15 @@ function itemPage(root) {
   const animated = root.dataset.animated === "true";
   const mime = root.dataset.mime;
   const ext = mime.split("/")[1].replace("jpeg", "jpg");
-  let blob = null;
-  initOutputBar(document.querySelector("[data-output]"), {
-    getBlob: async () => (blob ??= await fetchBlob(`${base}api/saved/${id}/file`, { key: "saved-file" })),
-    fileName: `${root.dataset.title}.${ext}`,
+  const fetchFile = () => fetchBlob(`${base}api/saved/${id}/file`, { key: "saved-file" });
+  const bar = initOutputBar(document.querySelector("[data-output]"), {
+    getBlob: fetchFile,
+    fileName: safeFileName(root.dataset.title, ext),
     mime,
     animated,
     linkUrl: `${base}saved/${id}`,
   });
+  if (bar.wants()) bar.prepare(fetchFile());      // have the file ready before anyone taps Share or Copy
 
   const dialog = document.getElementById("delete-dialog");
   const open = document.getElementById("delete-open");
@@ -109,6 +79,7 @@ function itemPage(root) {
     } catch (e) {
       button.removeAttribute("aria-busy");
       button.disabled = false;
+      button.focus();                        // disabling it dropped focus
       error.textContent = e.message || "It could not be deleted. Try again.";
       error.hidden = false;
     }

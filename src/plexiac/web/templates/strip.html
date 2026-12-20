@@ -15,7 +15,7 @@
     <h3 class="panel-title">Panel <span data-pn>{{ number }}</span></h3>
     <div class="field">
       <label class="field-label" for="ptext-{{ i }}">Words</label>
-      <input class="input" type="text" id="ptext-{{ i }}" name="ptext-{{ i }}" value="{{ p.text }}" maxlength="300" autocomplete="off" enterkeyhint="done" data-ptext>
+      <input class="input" type="text" id="ptext-{{ i }}" name="ptext-{{ i }}" value="{{ p.text }}" maxlength="300" autocomplete="off" enterkeyhint="done" dir="auto" data-ptext>
     </div>
     <div class="cluster" role="group" aria-label="Choose the picture for this panel">
       <button class="btn btn-sm" type="button" data-step="-1000">-1 s</button>
@@ -38,7 +38,7 @@
   <div class="page-head">
     <a class="btn btn-link back" href="{{ url('/scene/' ~ item.id) }}?t={{ t }}">{{ icon("back") }}<span>Back to the scene</span></a>
     <h1>Make a strip</h1>
-    <p class="source"><span class="source-title">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc">{{ tc }}</span></p>
+    <p class="source"><span class="source-title" dir="auto">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc">{{ tc }}</span></p>
   </div>
 
   <form class="two-col make-form" id="make-form" method="post" action="{{ url('/make/strip') }}" novalidate>
@@ -59,7 +59,7 @@
         <div class="notice notice-danger">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">The picture could not be made</span><span>{{ result.error }}</span></div></div>
         {% endif %}
       </div>
-      {{ outputbar(panels[0].frame_src, "strip.jpg", keep=True) }}
+      {{ outputbar(result.src if result and result.src else panels[0].frame_src, result.name if result and result.src else "strip.jpg", keep=True) }}
     </div>
 
     <div class="stack controls">
@@ -77,7 +77,7 @@
       </div>
       {{ style_fields(style) }}
       <div class="cluster" data-nojs-only>
-        <button class="btn btn-primary" type="submit">Make the picture</button>
+        <button class="btn btn-primary" type="submit">Make strip</button>
         <p class="field-help">Adding panels and changing the frame need scripts.</p>
       </div>
     </div>

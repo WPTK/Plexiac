@@ -6,8 +6,8 @@
 <div class="page saved-item" data-saved-item data-id="{{ entry.id }}" data-mime="{{ entry.mime }}" data-animated="{{ 'true' if entry.animated else 'false' }}" data-title="{{ entry.title }}">
   <div class="page-head">
     <a class="btn btn-link back" href="{{ url('/saved') }}">{{ icon("back") }}<span>All saved</span></a>
-    <h1>{{ entry.title }}</h1>
-    <p class="source"><span>{{ entry.kind_label }}</span><span><time datetime="{{ entry.iso }}">{{ entry.when }}</time></span><span class="tc">{{ size_text }}</span><span>{{ mime_name }}</span></p>
+    <h1 dir="auto">{{ entry.title }}</h1>
+    <p class="source">{% if entry.source %}<span class="source-title" dir="auto">{{ entry.source.title }}</span>{% if entry.source.se %}<span>{{ entry.source.se }}</span>{% elif entry.source.year %}<span>{{ entry.source.year }}</span>{% endif %}<span class="tc">{{ entry.source.tc }}</span>{% endif %}<span>{{ entry.kind_label }}</span><span><time datetime="{{ entry.iso }}">{{ entry.when }}</time></span><span class="tc">{{ size_text }}</span><span>{{ mime_name }}</span></p>
   </div>
 
   <div class="two-col">

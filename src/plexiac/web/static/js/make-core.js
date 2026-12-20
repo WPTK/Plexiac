@@ -137,7 +137,20 @@ export function nudgeBox(box, dx, dy, step = 0.01) {
   return { ...box, x: clamp(Math.round((box.x + dx * step) * 1000) / 1000, 0, 1), y: clamp(Math.round((box.y + dy * step) * 1000) / 1000, 0, 1) };
 }
 
+/** 3m05s, or 1h2m03s: a moment written so it can sit in a file name (no colon). */
+export function clockForName(ms) {
+  const s = Math.floor(Math.max(0, Math.round(ms)) / 1000);
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = String(s % 60).padStart(2, "0");
+  return h ? `${h}h${m}m${sec}s` : `${m}m${sec}s`;
+}
+
+/** The one place a file name is made safe: characters Windows, macOS and chat apps refuse become spaces. */
+export function safeFileName(stem, extension) {
+  const clean = String(stem).replace(/[\\/:*?"<>|\u0000-\u001f]+/g, " ").replace(/\s+/g, " ").trim() || "plexiac";
+  return `${clean}.${extension}`;
+}
+
+/** "Title 3m05s" for a picture taken at `atMs`; add the extension with safeFileName. */
 export function fileStem(title, atMs) {
-  const clean = String(title).replace(/[^\w .-]+/g, "").trim().replace(/\s+/g, " ") || "plexiac";
-  return `${clean} ${formatClock(atMs).replace(":", "m")}s`;
+  return `${String(title).replace(/\s+/g, " ").trim() || "plexiac"} ${clockForName(atMs)}`;
 }

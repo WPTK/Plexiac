@@ -95,7 +95,13 @@ work adds its own CSS and JS files and does not edit the shell; a needed shell c
 - **Thumbnails:** fixed `aspect-ratio`, `loading="lazy"`, `decoding="async"`, real `width`/`height`, a neutral
   placeholder. They show the exact moment (accurate seek at the middle of the cue), small (180 px high). A small
   loader retries a 429 after its `Retry-After`, at most three times, and gives up quietly with a placeholder.
-- Paging: "More results" appends the next page; the page number is in the URL.
+- Paging: "More results" appends the next page and rewrites the address to `?page=N`; loading `?page=N` shows pages 1 to
+  N (up to 100 results). Focus moves to the first new result.
+- **History:** htmx's history snapshot cache is off (`historyCacheSize: 0`, `refreshOnHistoryMiss: true`), so Back and
+  Forward load the address from the server, which renders the page with the query, results and filters filled in.
+  Nothing holds on to page elements: modules look elements up when they need them and listen on `document`.
+  While typing (`prefix=1`) and on "More results" the server answers `HX-Replace-Url`; a submit, a filter change and a
+  removed filter chip answer `HX-Push-Url`. One word typed is therefore one history entry at most.
 - Before the first sync finishes: an honest empty state with indexing progress and a link to Status.
 
 ### Scene (`GET /scene/{item}?t=<ms>`)
@@ -129,6 +135,11 @@ work adds its own CSS and JS files and does not edit the shell; a needed shell c
   aborts the request and stops the encoder. The result shows the file size, the number of attempts the size loop
   took, and a marker when it could not fit the budget or the colour is approximate (Dolby Vision profile 5).
 - All three end in the same **output bar**: Copy, Share, Save, Keep (saved gallery).
+- **Sticky preview (phone, under 900 px):** the picture sticks under the top bar at no more than 38% of the screen
+  height (26% on screens under 520 px tall), at its own aspect ratio, so the caption fields, trim buttons and the
+  on-screen keyboard still fit. `scroll-padding` keeps whatever takes focus clear of the picture and the bottom bar.
+- **Wording:** buttons are "Make meme", "Make strip" and "Make clip". Empty, corrected and exact-search states all say
+  "Nothing found" (`Nothing found for "..."`).
 
 ### Sharing (`static/js/share.js`)
 
@@ -141,6 +152,14 @@ Decide by feature test, never by browser name. Say plainly why something is unav
 | Save | always (`<a download>` with a readable file name) | |
 | Drag out | wide screens: the result is a real `<img>`/`<video>` that can be dragged to another app | |
 | Copy link | always: link to the scene or saved item (uses `clipboard.writeText` when allowed, else a selectable field) | |
+
+**The sharing rule.** A tap gives the page a short window to start Share, Copy or Save (iOS is strict). So the output bar
+keeps the finished picture ready before the tap (`bar.prepare(blob)`; `bar.invalidate()` when an edit makes it
+stale). A ready Share calls `navigator.share` with nothing awaited in front of it; Copy builds its `ClipboardItem`
+inside the tap from a promise; Save is a link whose `href` is already the picture and whose `download` is already the
+name. When the picture is not ready the tap waits for it, and if the browser then refuses with `NotAllowedError` the
+button says "Ready. Tap Share again." (or Copy). The scene page fetches the full frame as soon as the moment settles,
+once per moment, and exports only that (never the 720 px preview). Every file name goes through `safeFileName`.
 
 Animated files (GIF, WebP, MP4) cannot be copied as images; they offer Share and Save. Success and failure are
 confirmed in the live region and on the button for two seconds.
@@ -178,6 +197,11 @@ Shown instead of Search until Plex is connected. Five steps, each a page that wo
 `Enter` open · `m`, `s`, `c` Meme, Strip, Clip for the focused result or scene · `[` `]` previous/next line ·
 `,` `.` one frame · `Shift+,` `Shift+.` one second · `g s`, `g v`, `g t` go to Search, Saved, Status · `?` list
 the shortcuts in a dialog. Shortcuts never fire while typing in a field. Everything is reachable with Tab alone.
+
+**Turning them off (WCAG 2.1.4).** The Appearance sheet has a "Keyboard shortcuts" switch, stored per device beside the
+theme (`plexiac.shortcuts`, absent means on, and it still works for the page when storage is blocked). `keys.js` checks
+it before dispatching any key that prints a character or Shift+, Shift+. (so also `g` sequences and `?`). Escape,
+Enter, Tab and the arrows are not single-character shortcuts and are unaffected. The `?` list says where the switch is.
 
 ## Server additions (`web/api.py`, `web/app.py`)
 

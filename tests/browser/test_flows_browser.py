@@ -48,6 +48,19 @@ def tab_to(page, selector: str, limit: int = 80) -> None:
     raise AssertionError(f"Tab never reached {selector}")
 
 
+def until(condition, timeout: float = 15.0, what: str = "the condition") -> None:
+    """Wait for something outside the page (a process) to become true, polling it; fails with `what` on timeout."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise AssertionError(f"timed out waiting for {what}")
+        time.sleep(0.05)
+
+
+def query_of(request) -> str:
+    return parse_qs(urlsplit(request.url).query).get("q", [""])[0]
+
+
 def ffmpeg_children() -> list:
     psutil = pytest.importorskip("psutil")
     me = psutil.Process()
@@ -59,24 +72,29 @@ def ffmpeg_children() -> list:
 def test_typing_quickly_leaves_only_the_last_search(page_wide, app_url):
     page = page_wide
     seen: list[str] = []
+    held: list = []
 
     def slow_unless_last(route):
-        q = parse_qs(urlsplit(route.request.url).query).get("q", [""])[0]
+        q = query_of(route.request)
         seen.append(q)
         if q and q != QUERY:
-            page.wait_for_timeout(900)           # earlier searches answer late, after the last one is on its way
-        with contextlib.suppress(Exception):     # the page may already have cancelled this request
+            held.append(route)                   # an earlier search answers late: only after the last one is on its way
+            return
+        with contextlib.suppress(Exception):
             route.continue_()
+        for late in held:
+            with contextlib.suppress(Exception):     # the page may already have cancelled this request
+                late.continue_()
+        held.clear()
 
     page.route(re.compile(r".*/search\?.*"), slow_unless_last)
     page.goto(app_url + "/search")
     page.locator("#q").click()
-    for chunk in ("are you", " kid", "ding"):       # a pause after each part, so each part is searched on its own
-        page.keyboard.type(chunk, delay=20)
-        page.wait_for_timeout(350)
+    for chunk, expected in (("are you", "are you"), (" kid", "are you kid"), ("ding", QUERY)):
+        with page.expect_request(lambda r, e=expected: "/search" in r.url and query_of(r) == e):
+            page.keyboard.type(chunk, delay=20)     # each part is searched on its own
     page.locator("#results li.hit").first.wait_for()
-    page.wait_for_timeout(1500)                  # long enough for any stale answer to arrive and be (wrongly) shown
-    page.wait_for_load_state("networkidle")
+    page.wait_for_load_state("networkidle")      # every stale answer has arrived by now
     assert len(set(seen)) > 1, "the test did not make several searches"
     assert parse_qs(urlsplit(page.url).query)["q"] == [QUERY]
     lines = page.locator("#results li.hit .hit-line").all_inner_texts()
@@ -141,15 +159,16 @@ def test_keyboard_only_from_search_to_a_kept_meme(page_wide, app_url):
     page.wait_for_url(re.compile(r"/make/meme\?"))
     page.wait_for_load_state("networkidle")
     tab_to(page, "#text-0")
-    page.keyboard.type("Not on my watch")
+    with page.expect_response(lambda r: r.url.endswith("/api/meme") and "Not on my watch" in (r.request.post_data or "")):
+        page.keyboard.type("Not on my watch")
     expect(page.locator("#busy")).to_be_hidden()
-    page.wait_for_timeout(400)
     tab_to(page, "[data-act='keep']")
     with page.expect_response(re.compile(r".*/api/saved$")) as saved:
         page.keyboard.press("Enter")
     assert saved.value.status in (200, 201)
-    page.get_by_role("link", name=re.compile("Kept")).wait_for()
-    assert page.evaluate("document.activeElement !== null")
+    kept = page.get_by_role("link", name=re.compile("Kept"))
+    kept.wait_for()
+    assert kept.evaluate("el => el === document.activeElement"), "focus must land on the new Kept link"
 
 
 # ---- builders -----------------------------------------------------------------------------------------------------
@@ -167,12 +186,12 @@ def test_meme_preview_follows_typing_and_the_kept_picture_is_that_preview(page_w
     page.wait_for_load_state("networkidle")
     field = page.locator("#text-0")
     field.click()
-    page.keyboard.type("first words", delay=20)
-    page.wait_for_timeout(700)
+    with page.expect_response(lambda r: r.url.endswith("/api/meme") and "first words" in (r.request.post_data or "")):
+        page.keyboard.type("first words", delay=20)
     field.fill("")
-    page.keyboard.type("final words", delay=20)
+    with page.expect_response(lambda r: r.url.endswith("/api/meme") and "final words" in (r.request.post_data or "")):
+        page.keyboard.type("final words", delay=20)
     expect(page.locator("#busy")).to_be_hidden()
-    page.wait_for_timeout(500)
     page.wait_for_load_state("networkidle")
     assert renders, "typing did not ask for a new picture"
     body, picture = renders[-1]
@@ -230,16 +249,11 @@ def test_cancelling_a_clip_stops_ffmpeg_and_readies_the_page(page_phone, app_url
     page.locator("#preset").select_option("full")
     page.locator("#make-clip").click()
     page.locator("#cancel-clip").wait_for(state="visible")
-    deadline = time.monotonic() + 6
-    started = False
-    while time.monotonic() < deadline and not started:
-        started = bool(ffmpeg_children())
-        page.wait_for_timeout(50)
+    until(ffmpeg_children, 6, "FFmpeg to start")
+    assert page.evaluate("document.activeElement.id") == "cancel-clip", "focus moves to Cancel when the render starts"
     page.locator("#cancel-clip").click()
-    deadline = time.monotonic() + 15
-    while time.monotonic() < deadline and ffmpeg_children():
-        page.wait_for_timeout(100)
-    assert ffmpeg_children() == [], "FFmpeg is still running after Cancel"
+    until(lambda: not ffmpeg_children(), 15, "FFmpeg to stop after Cancel")
+    assert page.evaluate("document.activeElement.id") == "make-clip", "focus returns to the make button when it ends"
     page.locator("#make-clip").wait_for(state="visible")
     assert page.locator("#make-clip").is_enabled()
     assert page.locator("#cancel-clip").is_hidden()

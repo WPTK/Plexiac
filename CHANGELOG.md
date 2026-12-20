@@ -6,6 +6,21 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Fixed (web interface)
+
+- Back and Forward no longer break the search page: the history snapshot cache is off, so each step loads the address
+  from the server, and no script keeps a reference to a replaced element.
+- Typing a word adds no history entries; "More results" puts `?page=N` in the address, moves focus to the first new
+  result, and a `?page=N` address shows pages 1 to N.
+- Keyboard focus is kept or moved on purpose when Keep, Make clip, Cancel, the timing buttons and filter chips change.
+- Single-key shortcuts can be turned off in Appearance.
+- Share, Copy and Save start inside the tap with a picture that is already ready, and say "Ready. Tap Share again." when
+  the browser still refuses. The scene page always exports the full frame, and file names never contain a colon.
+- Save without script on the meme and strip pages downloads the captioned picture.
+- Subtitle text and titles use `dir="auto"` so right-to-left lines read correctly.
+- The builder preview stays in view on phones while you edit.
+- Saved items show show, season, episode (or year) and moment. One wording for "Nothing found" and the make buttons.
+
 ### Security
 
 - Uploads to the saved gallery are bounded while they are read, not only by the `Content-Length` header: a chunked

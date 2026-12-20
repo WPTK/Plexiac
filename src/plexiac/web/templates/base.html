@@ -8,7 +8,7 @@
 <script nonce="{{ csp_nonce }}">try{var d=document.documentElement,s=localStorage,m=s.getItem("color-scheme"),t=s.getItem("plexiac.theme"),l=s.getItem("plexiac.layout");if(m==="light"||m==="dark")document.querySelector('meta[name="color-scheme"]').content=m;if(t&&/^[a-z]{2,20}$/.test(t))d.dataset.theme=t;if(l&&/^[a-z]{2,20}$/.test(l))d.dataset.layout=l}catch(e){}</script>
 <link rel="icon" href="data:,">
 <title>{% block title %}{{ title|default("Plexiac") }}{% endblock %} - Plexiac</title>
-<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"selfRequestsOnly":true}'>
+<meta name="htmx-config" content='{"includeIndicatorStyles":false,"allowEval":false,"selfRequestsOnly":true,"historyCacheSize":0,"refreshOnHistoryMiss":true}'>
 <link rel="stylesheet" href="{{ static('css/tokens.css') }}">
 <link rel="stylesheet" href="{{ static('css/app.css') }}">
 {% block css %}{% endblock %}
@@ -39,7 +39,6 @@
 {% include "_shortcuts.html" %}
 {% block dialogs %}{% endblock %}
 <script type="module" src="{{ static('js/theme.js') }}"></script>
-<script type="module" src="{{ static('js/keys.js') }}"></script>
 {% block js %}{% endblock %}
 </body>
 </html>

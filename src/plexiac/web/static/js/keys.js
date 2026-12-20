@@ -5,9 +5,26 @@
 //
 // Specs: "j", "/", "?", "Escape", "Enter", ",", "Shift+," and two-key sequences like "g s" (second key within one second).
 // Shortcuts never run while typing in a field or while a modal dialog is open (Escape and "?" excepted).
+// Single-key shortcuts can be switched off in the Appearance sheet (shortcutsEnabled / setShortcuts).
 // Built in: "/" focuses the search field, "g s|v|t" navigates, "?" opens the shortcut list, Escape leaves a field.
 
 import { modalOpen, openDialog } from "./ui.js";
+
+const STORE = "plexiac.shortcuts";   // "off" when this device has turned the single-key shortcuts off; absent means on
+let remembered = null;               // the choice for this page when storage is blocked
+
+/** Single-key shortcuts are on unless this device turned them off (WCAG 2.1.4). Works with storage blocked. */
+export function shortcutsEnabled() {
+  if (remembered !== null) return remembered;
+  try { return localStorage.getItem(STORE) !== "off"; } catch { return true; }
+}
+
+export function setShortcuts(on) {
+  try {
+    if (on) localStorage.removeItem(STORE); else localStorage.setItem(STORE, "off");
+    remembered = null;
+  } catch { remembered = on; }
+}
 
 const handlers = new Map();          // spec -> [fn, ...] (the most recently registered runs first)
 const prefixes = new Set();          // first keys of registered sequences
@@ -69,6 +86,8 @@ document.addEventListener("keydown", (event) => {
   }
   if (typing) return;
   if (modalOpen() && key !== "?") return;
+  // Keys that print a character (and Shift+, Shift+.) are the single-key shortcuts the person can turn off.
+  if ((key.length === 1 || key.startsWith("Shift+")) && !shortcutsEnabled()) { clearPending(); return; }
 
   if (pending) {
     const spec = `${pending} ${key}`;

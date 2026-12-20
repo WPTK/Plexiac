@@ -8,7 +8,7 @@
   <div class="page-head">
     <a class="btn btn-link back" href="{{ url('/scene/' ~ item.id) }}?t={{ start }}">{{ icon("back") }}<span>Back to the scene</span></a>
     <h1>Make a clip</h1>
-    <p class="source"><span class="source-title">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc" data-range-clock>{{ start_clock }} to {{ end_clock }}</span></p>
+    <p class="source"><span class="source-title" dir="auto">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc" data-range-clock>{{ start_clock }} to {{ end_clock }}</span></p>
   </div>
 
   <noscript><div class="notice notice-warn">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">Clips need scripts</span><span>Turn scripts on for this site to choose the lines and make the clip. Memes and strips work without them.</span></div></div></noscript>
@@ -44,7 +44,7 @@
         <h2 class="section-title" id="lines-title">Lines in the clip</h2>
         <ol class="lines" id="lines" role="list">
           {% for c in lines %}
-          <li><span class="tc">{{ clock(c.start_ms) }}</span><span>{{ c.text }}</span></li>
+          <li><span class="tc">{{ clock(c.start_ms) }}</span><span dir="auto">{{ c.text }}</span></li>
           {% else %}
           <li class="muted">No spoken lines here. Add a line, or make a silent clip.</li>
           {% endfor %}
@@ -119,7 +119,7 @@
       </section>
 
       <section class="stack make-action" aria-labelledby="make-title">
-        <h2 class="visually-hidden" id="make-title">Make the clip</h2>
+        <h2 class="visually-hidden" id="make-title">Make</h2>
         <div class="cluster">
           <button class="btn btn-primary" type="button" id="make-clip"{% if over_cap %} disabled{% endif %} aria-describedby="cap-reason">{{ icon("clip") }}<span>Make clip</span></button>
           <button class="btn" type="button" id="cancel-clip" hidden>{{ icon("close") }}<span>Cancel</span></button>

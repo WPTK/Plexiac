@@ -414,14 +414,39 @@ def _saved_view(row: dict) -> dict[str, Any]:
     return entry
 
 
+def _moment_ms(params: dict | None) -> int:
+    """The moment a saved item was made from: a meme's `t`, a clip's `start`, a strip's first panel."""
+    params = params or {}
+    panels = params.get("panels")
+    return int(params.get("t", params.get("start", panels[0].get("t") if panels else 0)) or 0)
+
+
+def _with_source(con: sqlite3.Connection, entry: dict) -> dict:
+    """Say which show, season and episode (or film and year) and moment a saved item came from, as a search result
+    does, so two memes from one show can be told apart. `entry["source"]` is None when the item left the library."""
+    row = con.execute("SELECT kind, title, show_title, season, episode, year FROM item WHERE id = ?",
+                      (entry["item"],)).fetchone() if entry.get("item") else None
+    entry["source"] = None
+    if row is not None:
+        episode = row["kind"] == "episode"
+        has_se = episode and row["season"] is not None and row["episode"] is not None
+        entry["source"] = {
+            "title": (row["show_title"] or row["title"]) if episode else row["title"],
+            "se": f"S{row['season']:02d} E{row['episode']:02d}" if has_se else None,
+            "year": None if episode else row["year"],
+            "tc": clock(_moment_ms(entry.get("params")))}
+    return entry
+
+
 def _saved_page(request: Request, before: int | None) -> tuple[list[dict], int | None]:
     con = request.app.state.con_factory()
     try:
         rows = history.listing(con, limit=PAGE_SIZE, before_id=before)
+        entries = [_with_source(con, _saved_view(r)) for r in rows]
     finally:
         con.close()
     more = rows[-1]["id"] if len(rows) == PAGE_SIZE else None
-    return [_saved_view(r) for r in rows], more
+    return entries, more
 
 
 @router.get("/saved", response_class=HTMLResponse)
@@ -438,7 +463,7 @@ def _saved_one(request: Request, saved_id: int) -> dict | None:
             entry, _ = history.get(con, request.app.state.media.cfg, saved_id)
         except KeyError:
             return None
-        view = _saved_view(entry)
+        view = _with_source(con, _saved_view(entry))
         view["params"] = entry["params"]
         return view
     finally:
@@ -448,10 +473,7 @@ def _saved_one(request: Request, saved_id: int) -> dict | None:
 def _scene_link(request: Request, entry: dict) -> str | None:
     if not entry.get("item"):
         return None
-    params = entry.get("params") or {}
-    panels = params.get("panels")
-    t = params.get("t", params.get("start", panels[0].get("t") if panels else 0))
-    return f"{url(request, '/scene/' + str(entry['item']))}?t={int(t or 0)}"
+    return f"{url(request, '/scene/' + str(entry['item']))}?t={_moment_ms(entry.get('params'))}"
 
 
 @router.get("/saved/{saved_id}", response_class=HTMLResponse)
