@@ -32,7 +32,7 @@ running service. Host-specific facts and raw benchmark data stay in the untracke
 | Clips | MP4 and animated WebP first, GIF last. Size presets with a check-and-retry loop | M2 |
 | Frontend | Server-rendered HTML, htmx (pinned), a few small ES modules, no build step. Theme follows the device, with a manual switch | Owner decision on theme |
 | Sharing | Plain HTTP on the LAN with honest fallbacks (save, long-press, drag out, copy link); full copy and share over HTTPS | M3 |
-| Attribution | Four layers: tool settings with empty attribution, the rule in `CLAUDE.md`, commits under the local git identity only, and a CI check on files, commits and pull request text | In place |
+| Attribution | Four layers: local tool settings with empty attribution, the written rule (public in `CONTRIBUTING.md`, plus a local rules file), commits under the local git identity only, and a CI check on files, commits and pull request text | In place |
 | Development runs | The unfinished app may run as a plain process on the Plex host, loopback only, media read-only, for timings and screenshots | Owner approved |
 | Screenshots | Real-library screenshots stay private; public pull requests and docs use public-domain demo media | Owner decision |
 | Versioning | HashVer, `YYYY.MM.DD.<12 hex>`, commit date in UTC | Approved at Gate 1 |

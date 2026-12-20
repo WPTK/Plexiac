@@ -10,7 +10,6 @@
 *.p12
 *.token
 plex_token*
-.claude/settings.local.json
 
 # Runtime data: databases, indexes, caches, rendered media
 /data/
