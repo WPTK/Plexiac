@@ -9,6 +9,9 @@ from plexiac.web import pages_make, pages_search
 from test_pages_make import _add_item, _keep, env  # noqa: F401  (env is a fixture)
 from test_pages_search import HX, site  # noqa: F401  (site is a fixture)
 
+MORE = {**HX, "HX-Target": "more"}          # what htmx sends for the "More results" button (hx-target="#more")
+RESULTS = {**HX, "HX-Target": "results"}    # the warming poll, "Try again", the search field and the filter chips
+
 ARABIC = "مرحبا بالعالم"
 
 
@@ -24,13 +27,15 @@ async def test_typing_replaces_the_address_and_a_submit_or_filter_change_pushes_
     assert typing.headers["hx-replace-url"].endswith("/search?q=ship") and "hx-push-url" not in typing.headers
     submitted = await site.get("/search", params={"q": "ships"}, headers=HX)
     assert submitted.headers["hx-push-url"].endswith("/search?q=ships") and "hx-replace-url" not in submitted.headers
-    chip_removed = await site.get("/search", params=[("q", "ships")], headers=HX)
-    assert "hx-push-url" in chip_removed.headers
+    # a chip's link carries the remaining filter and no prefix; removing one pushes an entry like any other submit
+    chip_removed = await site.get("/search", params=[("q", "ships"), ("f.kind", "episode")], headers=HX)
+    assert chip_removed.headers["hx-push-url"].endswith("/search?q=ships&f.kind=episode")
+    assert "hx-replace-url" not in chip_removed.headers
 
 
 async def test_more_results_put_the_page_number_in_the_address(site, monkeypatch):
     monkeypatch.setattr(pages_search, "PAGE_SIZE", 1)
-    more = await site.get("/search", params={"q": "never trust a robot", "page": "2"}, headers=HX)
+    more = await site.get("/search", params={"q": "never trust a robot", "page": "2"}, headers=MORE)
     assert more.headers["hx-replace-url"].endswith("/search?q=never+trust+a+robot&page=2")
     assert "hx-push-url" not in more.headers
     assert more.text.count('class="hit"') == 1
@@ -42,6 +47,34 @@ async def test_a_url_with_a_page_number_shows_every_page_up_to_it(site, monkeypa
     two = await site.get("/search", params={"q": "never trust a robot", "page": "2"})
     assert one.text.count('class="hit"') == 1 and "More results" in one.text
     assert two.text.count('class="hit"') == 2 and "Earlier results" not in two.text
+
+
+async def test_a_poll_or_retry_on_a_numbered_page_redraws_every_page_not_just_a_more_button(site, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 1)
+    params = {"q": "never trust a robot", "page": "2"}
+    retried = (await site.get("/search", params=params, headers=RESULTS)).text
+    assert retried.count('class="hit"') == 2 and 'id="hit-list"' in retried and 'id="summary"' in retried
+    appended = (await site.get("/search", params=params, headers=MORE)).text
+    assert appended.count('class="hit"') == 1 and 'id="summary"' not in appended
+
+
+# ---- D5, D9: the empty state and the way past the filters --------------------------------------------------------
+
+async def test_an_empty_search_says_nothing_found_once_and_has_no_apply_button(site):
+    for params in ({"q": "zzzqqq"}, {"q": "zzzqqq", "exact": "1"}, {"q": "harbr", "exact": "1"}):
+        for html in ((await site.get("/search", params=params, headers=RESULTS)).text,
+                     (await site.get("/search", params=params)).text):
+            visible = re.sub(r"<noscript>.*?</noscript>", "", html, flags=re.S)
+            assert visible.count("Nothing found") == 1, params
+            assert "Apply filters" not in visible
+    exact = (await site.get("/search", params={"q": "harbr", "exact": "1"}, headers=RESULTS)).text
+    assert "Show close matches instead" in exact
+
+
+async def test_the_search_page_starts_its_results_with_a_skip_link_before_the_filters(site):
+    html = (await site.get("/search", params={"q": "harbor"})).text
+    assert html.index('href="#results"') < html.index('id="facet-rail"')
+    assert 'id="results"' in html and "Skip to results" in html
 
 
 # ---- F8: text direction ------------------------------------------------------------------------------------------
@@ -92,12 +125,12 @@ async def test_a_saved_item_names_show_season_episode_and_moment(env):
 
 async def test_the_empty_correction_and_exact_states_share_one_wording(site):
     empty = (await site.get("/search", params={"q": "zzzqqq", "exact": "1"}, headers=HX)).text
-    assert "<h2>Nothing found</h2>" in empty and "Nothing found for &#34;zzzqqq&#34;" in empty
+    assert "<h2>Nothing found</h2>" in empty and "No line has exactly \"zzzqqq\"" in empty
     corrected = (await site.get("/search", params={"q": "harbr"}, headers=HX)).text
     assert "Nothing found for &#34;harbr&#34;." in corrected
     exact = (await site.get("/search", params={"q": "harbr", "exact": "1"}, headers=HX)).text
-    assert "Nothing found for &#34;harbr&#34;" in exact
-    assert "No line matches" not in empty and "Nothing was found" not in corrected
+    assert "<h2>Nothing found</h2>" in exact and "No line has exactly \"harbr\"" in exact
+    assert "Nothing was found" not in corrected
 
 
 async def test_the_make_buttons_are_named_the_same_way(env):

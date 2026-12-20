@@ -228,9 +228,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
         return view
     if exact and q and not res["hits"]:
         view["corrected_url"] = _link(request, q, filters)
-        view["notices"].append({"kind": "info", "title": f"Nothing found for \"{q}\"",
-                                "text": "You asked for exactly these words.", "link": view["corrected_url"],
-                                "link_text": "Show close matches instead"})
+        view["exact_miss"] = True      # the empty state says it once and carries the link back to close matches
     elif res["mode"] == "corrected":
         view["notices"].append({"kind": "info", "title": f"Showing results for \"{res['used_text']}\"",
                                 "text": f"Nothing found for \"{q}\".",
@@ -305,12 +303,15 @@ async def search_page(request: Request) -> Response:
         filters, bad = {}, e.message
     else:
         bad = ""
-    view = await run_in_threadpool(_view, request, q, filters, page, exact, not fragment)
+    # Only the "More results" button (hx-target="#more") appends a page; every other request, with or without `page`
+    # (the warming poll, "Try again", a full load), draws pages 1 to N again.
+    more = fragment and request.headers.get("hx-target") == "more"
+    view = await run_in_threadpool(_view, request, q, filters, page, exact, not more)
     if bad:
         view.update(state="error", message=bad)
     ctx = {"view": view, "step": step, "nav": "search", "title": "Search"}
     if fragment:
-        response = render(request, "_results.html", oob=True, append=page > 1, **ctx)
+        response = render(request, "_results.html", oob=True, append=more, **ctx)
         # Typing (prefix=1) and "More results" rewrite the current history entry; a submit, a filter change and a removed
         # filter chip push a new one. Back and Forward then step over real searches, not over every typed prefix.
         typing = request.query_params.get("prefix") in ("1", "true")

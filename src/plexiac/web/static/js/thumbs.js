@@ -1,10 +1,15 @@
-// Result thumbnails. An <img data-src> is loaded only when it is near the viewport, four at a time. The picture is
-// fetched (so a 429 can be retried after its Retry-After, by net.js) and shown from a blob. A failure leaves the
-// neutral placeholder. Requests for pictures that left the page are aborted.
+// Result thumbnails. An <img data-src> is loaded only when it is near the viewport, three at a time for the whole page
+// (across result swaps), and only once the results have stopped changing for SETTLE_MS: while someone is typing, every
+// intermediate list is swapped in and out, and none of them may start a picture. The picture is fetched (so a 429 can
+// be retried after its Retry-After, by net.js) and shown from a blob. A failure leaves the neutral placeholder.
+// Requests for pictures that left the page are aborted and give their slot back.
 
 import { fetchBlob } from "./net.js";
 
-const MAX_IN_FLIGHT = 4;
+const MAX_IN_FLIGHT = 3;                 // the server renders three at a time; a fourth waits and is refused (429) on a slow cold start
+const SETTLE_MS = 300;
+let settled = false;                 // no swap of the results for SETTLE_MS
+let settleTimer = 0;
 const queue = [];                    // images waiting for a slot
 const running = new Map();           // img -> AbortController
 const urls = new WeakMap();          // img -> object URL it shows
@@ -20,8 +25,15 @@ const observer = "IntersectionObserver" in window
   }, { rootMargin: "400px 0px" })
   : null;
 
+// Called whenever pictures arrive on or leave the page: nothing starts until the page has been quiet for SETTLE_MS.
+function unsettle() {
+  settled = false;
+  clearTimeout(settleTimer);
+  settleTimer = setTimeout(() => { settled = true; pump(); }, SETTLE_MS);
+}
+
 function pump() {
-  while (running.size < MAX_IN_FLIGHT && queue.length) {
+  while (settled && running.size < MAX_IN_FLIGHT && queue.length) {
     const img = queue.shift();
     if (!img.isConnected || !img.dataset.src) continue;   // replaced while waiting
     load(img);
@@ -49,6 +61,7 @@ async function load(img) {
 function scan(root) {
   const images = root.matches?.("img[data-src]") ? [root] : [];
   images.push(...(root.querySelectorAll?.("img[data-src]") ?? []));
+  if (images.length) unsettle();
   for (const img of images) {
     if (observer) observer.observe(img); else { queue.push(img); pump(); }
   }
@@ -57,7 +70,11 @@ function scan(root) {
 function dropped(root) {
   const images = root.matches?.("img") ? [root] : [];
   images.push(...(root.querySelectorAll?.("img") ?? []));
+  if (images.length) unsettle();
   for (const img of images) {
+    observer?.unobserve(img);
+    const waiting = queue.indexOf(img);
+    if (waiting >= 0) queue.splice(waiting, 1);
     running.get(img)?.abort();
     const url = urls.get(img);
     if (url) { URL.revokeObjectURL(url); urls.delete(img); }
