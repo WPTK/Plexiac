@@ -43,6 +43,7 @@ ignore = ["E501", "RUF001", "RUF002", "RUF003"]  # typographic characters are ha
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["src"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 markers = ["ffmpeg: needs the ffmpeg binary", "live: needs a real Plex server (never run in CI)"]
