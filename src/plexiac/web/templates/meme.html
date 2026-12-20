@@ -17,15 +17,17 @@
 
     <div class="stack make-stage">
       <div class="stack make-pin">
-      <figure class="stage" id="stage" data-stage>
-        {% if result and result.src %}
-        <img class="stage-img" id="preview" src="{{ result.src }}" alt="The finished meme">
-        {% else %}
-        <img class="stage-img" id="preview" src="{{ frame_src }}" alt="The picture at {{ tc }}. Your text appears on it after a moment.">
-        {% endif %}
-        <div class="stage-markers" id="markers"></div>
-        <p class="stage-busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span>Updating the picture</p>
-      </figure>
+      <div class="stage-band">
+        <figure class="stage" id="stage" data-stage>
+          {% if result and result.src %}
+          <img class="stage-img" id="preview" src="{{ result.src }}" alt="The finished meme">
+          {% else %}
+          <img class="stage-img" id="preview" src="{{ frame_src }}" alt="The picture at {{ tc }}. Your text appears on it after a moment.">
+          {% endif %}
+          <div class="stage-markers" id="markers"></div>
+          <p class="stage-busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span>Updating the picture</p>
+        </figure>
+      </div>
 
       <div id="make-notice" role="alert">
         {% if result and result.error %}

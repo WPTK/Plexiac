@@ -2,6 +2,8 @@
 history entries, and the scene and builder pages' busy, status and pinned-band behaviour."""
 from __future__ import annotations
 
+import re
+
 import pytest
 
 pytestmark = pytest.mark.browser
@@ -55,3 +57,65 @@ def test_the_warming_poll_adds_no_history_entries(browser, warming_app_url):
         assert page.evaluate("history.length") == start
     finally:
         context.close()
+
+
+# ---- D2: the sticky preview is a full-width solid band ---------------------------------------------------------------
+
+CONTROLS = "#panels :is(button, input, textarea, select, a[href], summary)"
+
+SPANS_THE_SCREEN = """
+() => {
+  const band = document.querySelector('.make .stage-band').getBoundingClientRect();
+  return band.left <= 0 && band.right >= innerWidth;
+}
+"""
+
+OF_PANEL_UNDER_BAND = """
+(i) => {
+  const band = document.querySelector('.make .stage-band').getBoundingClientRect();
+  const bad = [];
+  for (const el of document.querySelectorAll('[data-panel]')[i].querySelectorAll(
+      'button, input, textarea, select, a[href], summary')) {
+    const r = el.getBoundingClientRect();
+    if (r.width === 0 || r.height === 0) continue;
+    if (r.top < band.bottom) bad.push((el.getAttribute('data-ptext') !== null ? 'field' : el.tagName) + ' ' + Math.round(r.top));
+  }
+  return bad;
+}
+"""
+
+
+@pytest.mark.parametrize("height", [844, 508])
+def test_the_phone_preview_band_never_shows_controls_beside_or_partly_under_it(page_phone, app_url, height):
+    page = page_phone
+    page.set_viewport_size({"width": 390, "height": height})
+    page.set_default_timeout(60_000)
+    page.goto(app_url + "/make/strip?item=2&t=3000", wait_until="domcontentloaded")
+    page.wait_for_function("() => document.getElementById('preview').complete")
+    while page.locator("[data-panel]").count() < 4:
+        before = page.locator("[data-panel]").count()
+        page.locator("#add-after").click()
+        page.wait_for_function("(n) => document.querySelectorAll('[data-panel]').length === n", arg=before + 1)
+    band = page.locator(".make .stage-band")
+    colour = band.evaluate("el => getComputedStyle(el).backgroundColor")
+    alpha = re.search(r"/\s*([\d.]+)(%?)\s*\)|rgba\([^)]*,\s*([\d.]+)\)", colour)
+    assert colour != "transparent" and (alpha is None or float(alpha.group(1) or alpha.group(3)) / (100 if alpha.group(2) else 1) == 1), colour
+    assert band.evaluate("el => getComputedStyle(el).position") == "sticky"
+    width = band.evaluate("el => el.getBoundingClientRect().width")
+    assert width == 390, width
+    top = band.evaluate("el => getComputedStyle(el).borderBottomWidth")
+    assert top == "1px"
+    last = page.evaluate("document.documentElement.scrollHeight - innerHeight")
+    for y in range(0, int(last) + 1, 90):
+        page.evaluate("y => window.scrollTo(0, y)", y)
+        page.wait_for_function("y => Math.abs(window.scrollY - y) < 2 || window.scrollY >= document.documentElement.scrollHeight - innerHeight - 2", arg=y)
+        assert page.evaluate(SPANS_THE_SCREEN), y        # nothing can show beside the band, at any scroll position
+    texts = page.locator("[data-ptext]")
+    for i in range(4):
+        texts.nth(i).focus()
+        page.wait_for_function(
+            """(i) => { const el = document.querySelectorAll('[data-ptext]')[i]; if (el !== document.activeElement) return false;
+                const b = document.querySelector('.make .stage-band').getBoundingClientRect();
+                return el.getBoundingClientRect().top >= b.bottom; }""", arg=i)
+        # the panel being edited is entirely below the band (the ones above it scroll under it, whole width)
+        assert page.evaluate(OF_PANEL_UNDER_BAND, i) == [], i
