@@ -104,7 +104,10 @@ work adds its own CSS and JS files and does not edit the shell; a needed shell c
   Back and Forward settle one, typing leaves it open) and whether the request is Enter (`Plexiac-Submit`); the server
   answers with htmx's own header. The first typed change after a settled entry answers `HX-Push-Url` and further typing
   `HX-Replace-Url`; Enter answers `HX-Replace-Url`, except on a settled entry that shows another search, where it
-  pushes; a filter change and a removed filter chip push; "More results" replaces.
+  pushes; a filter change and a removed filter chip push; "More results" replaces. An answer for the address the page
+  is already on (the warming poll, "Try again") always replaces; two addresses are the same search when the path and
+  the sorted parameters match, with `page` and `prefix` ignored. A page restored from the back/forward cache settles its
+  entry on `pageshow`, and the thumbnail queue starts over on such a restore.
 - Before the first sync finishes: an honest empty state with indexing progress and a link to Status.
 
 ### Scene (`GET /scene/{item}?t=<ms>`)
@@ -115,7 +118,7 @@ work adds its own CSS and JS files and does not edit the shell; a needed shell c
   while moving and one accurate frame when the user stops; every new request aborts the previous one.
 - **Timing nudge:** when subtitles are early or late for this item, shift them in 100 ms steps; saved per item
   (`sub_offset_ms`) and applied to every search result for it. It is a `details.disclosure` called "Subtitles early
-  or late?" under the transcript: the current offset in words ("Subtitles shown 300 ms later", "No adjustment"),
+  or late?" under the transcript (its summary also says "Shown 200 ms later" while the offset is not zero): the current offset in words ("Subtitles shown 300 ms later", "No adjustment"),
   buttons "100 ms earlier", "100 ms later", "1 s earlier", "1 s later" and "Reset" (44 px targets) and a line that it
   applies to this episode or film only and is remembered. Each press saves with `PUT /api/items/{id}/offset`, re-reads
   the lines, moves the frame when the current line changed, and announces the new offset in the live region. When
@@ -165,7 +168,10 @@ button says "Ready. Tap Share again." (or Copy). The scene page fetches the full
 once per moment, and exports only that (never the 720 px preview). Every file name goes through `safeFileName`.
 
 Animated files (GIF, WebP, MP4) cannot be copied as images; they offer Share and Save. Success and failure are
-confirmed in the live region and on the button for two seconds.
+confirmed in the live region and on the button for two seconds. Starting any action clears the status of an earlier
+one; a closed share sheet says "Not shared". While a scene's new frame loads, its picture is `aria-busy`, dimmed and
+underlined by a line that sweeps (still under reduced motion). On a phone the builders' preview sits in a full-width
+solid band under the top bar, so controls scroll under it, never beside it.
 
 ### Saved (`GET /saved`)
 

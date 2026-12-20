@@ -2,6 +2,7 @@
 history entries, and the scene and builder pages' busy, status and pinned-band behaviour."""
 from __future__ import annotations
 
+import contextlib
 import re
 
 import pytest
@@ -156,10 +157,8 @@ def test_the_scene_picture_is_marked_busy_while_its_new_frame_loads(page_phone, 
     hold["on"] = False
     for _ in range(40):                               # the preview, then the accurate frame, both let through
         while held:
-            try:
+            with contextlib.suppress(Exception):      # the page cancelled that request itself
                 held.pop(0).fulfill(status=200, content_type="image/png", body=TINY_PNG)
-            except Exception:                         # the page cancelled that request itself
-                pass
         if box.get_attribute("aria-busy") is None:
             break
         page.wait_for_timeout(50)
