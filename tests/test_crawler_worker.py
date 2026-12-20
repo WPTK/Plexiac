@@ -243,3 +243,23 @@ async def test_missing_plex_setup_is_reported(path, con):
     crawler = Crawler(None, lambda: db.connect(path), no_client, deps=FakeDeps().deps(), tick_s=0.01)
     async with running(crawler):
         await until(lambda: crawler.status()["reason"] == "Plex is not set up yet.")
+
+
+async def test_a_library_switched_off_is_never_read_even_with_jobs_waiting(path, con):
+    """The first sync queues every library; the person then switches one off. Nothing of it may be fetched or read."""
+    on, off = add_library(con), add_library(con, "Home Videos")
+    wanted = add_item(con, on, "Wanted")
+    unwanted_api = add_item(con, off, "Private one")
+    unwanted_file = add_item(con, off, "Private two", lane="embedded")
+    con.execute("UPDATE library SET enabled = 0 WHERE id = ?", (off,))
+    fake = FakeDeps()
+    crawler = make(path, fake)
+    async with running(crawler):
+        await until(lambda: crawler.status()["state"] == "idle")       # idle although two jobs are still pending
+        st = crawler.status()
+    assert fake.indexed == [wanted]
+    assert states(path) == {wanted: "done", unwanted_api: "pending", unwanted_file: "pending"}
+    assert st["lanes"]["api"]["pending"] == 0 and st["lanes"]["embedded"]["pending"] == 0
+    con.execute("UPDATE library SET enabled = 1 WHERE id = ?", (off,))  # switched on again: its jobs are still there
+    async with running(crawler):
+        await until(lambda: len(fake.indexed) == 3)

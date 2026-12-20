@@ -6,6 +6,14 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Fixed
+
+- A library that is switched off is no longer read. Its waiting jobs used to run anyway, so subtitles of a library
+  switched off after the first sync were still fetched and indexed (though never shown in results). The jobs are
+  kept, and run if the library is switched on again. The Status page no longer counts them as waiting.
+
+## 2026.12.20.4e27f5319647 (2026-12-20)
+
 The first release.
 
 ### Added
