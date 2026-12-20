@@ -1,0 +1,109 @@
+# The container gate
+
+The unit tests run on whatever FFmpeg the test machine has, with short synthetic files. The gate does the opposite: it
+boots the image that actually ships (Debian 13, FFmpeg 7.1, non-root, read-only root, 2 GB memory limit), feeds it files
+shaped like real ones, and measures what happens. A run takes about three minutes.
+
+## What it proves
+
+- The image starts as shipped (`--memory=2g --memory-swap=2g --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL
+  --security-opt no-new-privileges`) and becomes healthy through its own health check.
+- Memory stays inside budget while real work runs: nothing is killed by the kernel, the container peak stays under
+  1.6 GiB, and the FFmpeg processes together stay under 1 GiB (no single one over 640 MiB).
+- Speed: first and later thumbnails, accurate stills, clips in all three formats from minute 20 of a long file (and the
+  same clip from minute 1, so a pass that reads on past the clip shows up as a ratio), 4K clips, strips.
+- Correctness of shape: the right picture comes back (colours identify the scene, so a palette or thumbnail taken from the
+  wrong place is caught), a search hit lines up with the picture at that second, and interlaced, non-square-pixel and
+  variable-frame-rate sources come back with the right display aspect and frame count.
+- Pressure: 6 concurrent 4K GIF renders plus 6 thumbnails answer with a result or `429` with `Retry-After`; never a 5xx and
+  never a dropped connection.
+- Lifecycle: cancelling a render (closing the connection, as a browser does) leaves no FFmpeg process 2 s later; SIGTERM
+  (`docker stop -t 30`) exits with code 0 within 10 s with no FFmpeg left behind.
+- Containment: the root filesystem is read-only, `docker diff` shows nothing outside `/data` and `/tmp`, and the media
+  files hash the same before and after.
+
+A check that cannot run counts as a failure. Nothing is skipped quietly.
+
+## Fixtures
+
+`scripts/build_ci_fixtures.py` builds them inside the pinned base image with `testsrc2` (it burns in its own timestamp
+and frame counter; no fonts are installed). The cache key is a hash of the script text plus the FFmpeg version line
+(`--key`). `manifest.json` lists each file's facts as read back by ffprobe.
+
+| File | Why it exists |
+|---|---|
+| `long_letterbox.mkv` | 25 minutes, 256x144 at 5 fps, real black bars, H.264, under 2 MB. A new strong colour every 2 minutes (flat chroma, so the colour alone says which scene a picture came from). Catches work that reads to the end of a long file, slow first thumbnails (bar detection), and a palette or still taken from the wrong place. |
+| `uhd_hdr10.mkv` | 3 s of 3840x2160 HEVC Main10 tagged HDR10 (PQ, BT.2020, mastering data). The memory-heavy case: tone mapping on 4K. |
+| `uhd_hlg.mkv` | The same in HLG, a different tone-map path. |
+| `interlaced_mpeg2.ts` | 480i MPEG-2 in a transport stream, top field first, field-coded, with motion that combs. Exercises the interlaced seek and deinterlace path. |
+| `anamorphic.mkv` | 720x480 with sample aspect 32:27 (display 16:9). Wrong aspect handling shows at once. |
+| `vfr.mp4` | Genuinely variable frame rate (irregular gaps between frames). Wrong frame counts show. |
+| `subs_ass_srt.mkv` | 12 s, one embedded SRT track and one embedded ASS track, a line per second naming the second, and a different colour each second. Indexed through the app's own embedded-subtitle ingest; a search hit is checked against the picture. |
+
+## The budgets
+
+They live in one table, `BUDGETS`, at the top of `scripts/container_gate.py` (name, limit, unit, what it bounds). Every
+budget means "the measured value must be at most the limit".
+
+| Budget | Limit |
+|---|---|
+| Kernel OOM kills | 0 |
+| Container memory peak | 1.6 GiB |
+| Sum of FFmpeg RSS at any sample | 1024 MiB |
+| Largest single FFmpeg RSS | 640 MiB |
+| App RSS at idle | 250 MiB |
+| Cold thumbnail p95 / the very first thumbnail, long | 1.0 s |
+| Cold thumbnail p95 / the very first thumbnail, 4K | 3.0 s |
+| Cached thumbnail p95 | 150 ms |
+| Cold accurate still, long / 4K | 2 s / 4 s |
+| 4 s clip from minute 20: GIF / WebP / MP4 | 10 s / 8 s / 8 s |
+| Minute 20 over minute 1 (minute 1 floored at 0.5 s), each format | 2x |
+| 2 s clip from 4K: GIF / WebP / MP4 | 30 s / 20 s / 20 s |
+| 4-panel strip, long / 4K | 10 s / 20 s |
+| FFmpeg processes 2 s after a cancel | 0 |
+| SIGTERM exit time / exit code | 10 s / 0 |
+| FFmpeg left after SIGTERM | 0 |
+| 5xx responses | 0 |
+| Pressure answers that were not a result or a 429 with `Retry-After` | 0 |
+| Paths changed outside `/data` and `/tmp`, plus writes to the read-only root | 0 |
+| Media files changed | 0 |
+
+p95 is nearest-rank: with 20 samples it is the 19th value, so the single slowest one is not in it. That is why the very
+first thumbnail of an item has its own budget.
+
+## Running it
+
+Docker is needed on the machine that runs the gate (not on the one that builds the fixtures, if they differ).
+
+```sh
+docker build -t plexiac:gate .
+docker run --rm -u 0:0 -v "$PWD/scripts:/s:ro" -v /tmp/fixtures:/out --entrypoint python plexiac:gate /s/build_ci_fixtures.py /out
+python3 scripts/container_gate.py plexiac:gate /tmp/fixtures /tmp/gate-out [--calibrate]
+```
+
+Fixtures built inside the image use the same FFmpeg as the shipped one. The gate uses a free port (default 7590, change
+with `--port`) and a container name (`--name`). It removes its container and data directory when it ends. Exit code 0
+means every budget held and every check passed.
+
+`--calibrate` still fails on any miss; it also lists each budget with more than 2x slack and the tighter value it suggests
+(1.5x the measured figure).
+
+## Reading `gate-metrics.json`
+
+- `passed`: the verdict. `budgets[]`: one row per budget with `value`, `limit`, `unit`, `status` (`pass`, `fail` or
+  `not_run`; `not_run` is a failure) and `slack` (limit divided by value, so 2.0 means twice as much room as used; below 1
+  is a miss). `checks[]`: the yes/no checks with a short detail.
+- `measurements`: every raw figure by budget name. `detail`: per-request timings (`requests[]`), the pressure statuses
+  and peak FFmpeg memory, the cold and cached thumbnail series, the container log tail, and any exception that stopped a
+  stage (`errors`).
+- `image_digest`, `ffmpeg` (the version line) and `fixture_key` say exactly what was measured.
+- `calibration` (only with `--calibrate`): budgets with more than 2x slack and a suggested limit.
+
+`memory_peak` is the cgroup's own `memory.peak`, which includes file cache from reading the media; it is reported as the
+kernel reports it.
+
+## Changing a budget
+
+Tighten only: after a calibration run where a budget shows more than 2x slack, move the limit to about 1.5x the measured
+value, in a pull request that says so. Never loosen a budget, and never weaken or remove a check, without the owner's say.
+A budget that fails is a finding about the product, not about the budget.
