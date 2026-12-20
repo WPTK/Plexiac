@@ -51,6 +51,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - RealMedia, MXF, DV, NUT, WTV, GXF, IVF and the raw video formats are accepted by the input format list again; a
   test decodes a generated file of each container through it.
 - A file whose frame size cannot be read is planned as the largest class (2160p, 10-bit, two decoder threads).
+- A strip whose panel fails (unknown item, cancelled, busy, a render error) answers with that panel's own error
+  instead of a 500.
 
 ### Maintenance
 

@@ -12,6 +12,7 @@ from pathlib import Path
 
 from plexiac.media import admission, knobs
 from plexiac.media.context import MediaContext
+from plexiac.media.flight import together
 from plexiac.media.runner import FFmpegError, Runner
 from plexiac.models import MediaFacts
 
@@ -178,13 +179,9 @@ async def detect_crop(runner: Runner, f: MediaFacts) -> str | None:
     async def one(index: int):
         async with turn:
             return await _sample(runner, f, index)
-    try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(one(i)) for i in range(CROP_SAMPLES)]
-    except ExceptionGroup as group_error:
-        raise group_error.exceptions[0] from None
+    samples = await together(one(i) for i in range(CROP_SAMPLES))
     frames: list[tuple[float, tuple[int, int, int, int]]] = []       # samples that decoded one keyframe vote once
-    for sample in sorted((t.result() for t in tasks if t.result()), key=lambda s: s[0]):
+    for sample in sorted((s for s in samples if s), key=lambda s: s[0]):
         if not frames or sample[0] - frames[-1][0] > CROP_SAME_FRAME_S:
             frames.append(sample)
     seen = [b for _, b in frames if b[2] >= CROP_MIN_SIDE * f.width and b[3] >= CROP_MIN_SIDE * f.height]

@@ -5,6 +5,7 @@ job installs Chromium and the variable stays unset. Set PLEXIAC_SHOTS to a folde
 """
 from __future__ import annotations
 
+import contextlib
 import os
 import socket
 import threading
@@ -36,17 +37,17 @@ def demo_data(tmp_path_factory) -> Path:
     return path
 
 
-@pytest.fixture(scope="session")
-def app_url(demo_data) -> Iterator[str]:
-    """The real app, served by uvicorn on a free loopback port. Plex stays unconfigured; the setup check is forced to
-    "done" by `demo.demo_app`, which only works on a directory `demo.build` made (see its docstring)."""
+@contextlib.contextmanager
+def serve(data: Path) -> Iterator[str]:
+    """The real app on one demo data directory, served by uvicorn on a free loopback port. Plex stays unconfigured;
+    the setup check is forced to "done" by `demo.demo_app`, which only works on a directory `demo.build` made."""
     import uvicorn
 
     os.environ["PLEXIAC_DEV"] = "1"   # the component kit page answers only with this set
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(demo.demo_app(demo_data), host="127.0.0.1", port=port, log_level="warning"))
+    server = uvicorn.Server(uvicorn.Config(demo.demo_app(data), host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, name="demo-server", daemon=True)
     thread.start()
     deadline = time.monotonic() + 30
@@ -59,6 +60,22 @@ def app_url(demo_data) -> Iterator[str]:
     finally:
         server.should_exit = True
         thread.join(timeout=30)
+
+
+@pytest.fixture(scope="session")
+def app_url(demo_data) -> Iterator[str]:
+    """The server every browser test shares. A test that saves settings must not use it: see `scratch_app_url`."""
+    with serve(demo_data) as url:
+        yield url
+
+
+@pytest.fixture(scope="session")
+def scratch_app_url(tmp_path_factory) -> Iterator[str]:
+    """A second, smaller server with its own data, for tests that change stored settings."""
+    data = tmp_path_factory.mktemp("scratch-demo") / "data"
+    demo.build(data, episodes=1, limit=2, seconds=5)
+    with serve(data) as url:
+        yield url
 
 
 @pytest.fixture(scope="session")

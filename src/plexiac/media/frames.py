@@ -10,6 +10,7 @@ from PIL import Image
 from plexiac.media import admission, chains, knobs, probe
 from plexiac.media.cache import Pins
 from plexiac.media.context import MediaContext
+from plexiac.media.flight import together
 from plexiac.media.runner import FFmpegError
 from plexiac.models import MediaFacts
 
@@ -159,9 +160,7 @@ async def strip(ctx: MediaContext, item_id: int, center_ms: int, *, span_ms: int
     """
     plan = await _plan(ctx, item_id, wait_for_crop=False)
     times = strip_times(plan.facts, center_ms, span_ms, count)
-    async with asyncio.TaskGroup() as group:       # one failure or cancellation stops the rest
-        tasks = [group.create_task(_still(ctx, plan, t, height, False, cancel, hold)) for t in times]
-    return [task.result() for task in tasks]
+    return await together(_still(ctx, plan, t, height, False, cancel, hold) for t in times)
 
 
 async def step(ctx: MediaContext, item_id: int, t_ms: int, frames: int) -> int:

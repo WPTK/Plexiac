@@ -31,6 +31,7 @@ from plexiac.media import frames, history, knobs, probe
 from plexiac.media.cache import Pins
 from plexiac.media.caption import compose_still
 from plexiac.media.context import MediaContext
+from plexiac.media.flight import together
 from plexiac.media.imagesafe import ImageTooLarge, open_image_safely
 from plexiac.media.paths import MediaMissing, MediaOutsideRoots
 from plexiac.media.runner import Busy, Cancelled, FFmpegError
@@ -287,9 +288,8 @@ async def _meme(ctx: MediaContext, body: MemeIn, cancel: asyncio.Event) -> tuple
 async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tuple[bytes, bool]:
     hold = ctx.cache.holder()
     try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(frames.still(ctx, p.item, p.t, wait_for_crop=True, cancel=cancel, hold=hold)) for p in body.panels]
-        results = [task.result() for task in tasks]
+        results = await together(frames.still(ctx, p.item, p.t, wait_for_crop=True, cancel=cancel, hold=hold)
+                                 for p in body.panels)
         panels = [(r.path, _boxes(p.boxes)) for r, p in zip(results, body.panels, strict=True)]
         async with ctx.gates.decode.enter():
             data = await asyncio.to_thread(compose_strip, panels, _style(body.style), width=body.width)

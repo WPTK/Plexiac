@@ -215,11 +215,13 @@ def test_the_clip_range_uses_tenths_everywhere(page_phone, app_url):
 # --- D12: no inline style anywhere on the admin pages -------------------------------------------------------
 
 @pytest.mark.parametrize("fixture", ["page_phone", "page_wide"])
-def test_no_page_breaks_the_style_policy(request, app_url, fixture):
+def test_no_page_breaks_the_style_policy(request, scratch_app_url, fixture):
     """Saved, Status (while it refreshes itself), every Settings section with a refused value, and Setup step 1, each
-    with the Appearance sheet opened. No screenshots here: the tool's own screenshot call injects a style element,
-    which the policy refuses and which would show up as a violation that the app did not cause."""
+    with the Appearance sheet opened. It saves settings, so it runs against the scratch server, never the shared one.
+    No screenshots here: the tool's own screenshot call injects a style element, which the policy refuses and which
+    would show up as a violation that the app did not cause."""
     page = request.getfixturevalue(fixture)
+    app_url = scratch_app_url
     page.add_init_script(CSP_LISTENER)
 
     def appearance() -> None:
