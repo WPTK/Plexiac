@@ -38,7 +38,8 @@ def test_lavfi_run_reports_every_measurement_and_leaks_nothing(tmp_path, capsys)
         for key in ("probe_ms", "preview_ms", "strip_ms", "clip_mp4_ms", "clip_webp_ms", "clip_gif_ms", "gif_longest_ms"):
             assert ms[key] is not None and ms[key] >= 0, key
         assert len(ms["still_cold_ms"]) == 3 and len(ms["still_cached_ms"]) == 3
-        assert max(ms["still_cached_ms"]) <= max(ms["still_cold_ms"])
+        # No cached-versus-cold timing comparison here: on small sources it is noise. That a second identical
+        # request runs FFmpeg zero times is proven in test_media_frames; latency budgets live in the container gate.
         assert item["gif_peak_ffmpeg_mb"] > 0
         assert set(item["bytes"]) == {"mp4", "webp", "gif", "gif_longest"}
     assert "| group |" in text and "gif peak MB" in text
