@@ -127,6 +127,35 @@ async def test_an_accurate_request_during_background_detection_shares_it(tmp_pat
     assert len(fake.commands) == probe.CROP_SAMPLES
 
 
+class SwappedFile(SlowSamples):
+    """SlowSamples that can also answer ffprobe, for a file that is replaced while a detection runs."""
+
+    async def probe_json(self, args, **_kwargs) -> dict:
+        return {"streams": [{"codec_type": "video", "width": 640, "height": 360, "codec_name": "h264"}],
+                "format": {"duration": "8"}}
+
+
+async def test_a_request_for_a_replaced_file_does_not_join_the_old_files_detection(tmp_path: Path) -> None:
+    source = tmp_path / "media.bin"
+    source.write_bytes(b"x")
+    ctx = make_ctx(tmp_path, source)
+    old = MediaFacts(path=str(source), duration_ms=8000, width=640, height=360, fps=25.0, codec="h264",
+                     interlaced=False, sar=1.0, hdr="SDR", fingerprint=probe._fingerprint(source))
+    con = ctx.connect()
+    con.execute("INSERT INTO probe(item_id, fingerprint, facts, crop, probed_at) VALUES (1, ?, ?, NULL, 0)",
+                (old.fingerprint, json.dumps(asdict(old))))
+    con.close()
+    fake = SwappedFile()
+    ctx = replace(ctx, runner=fake)
+    first = asyncio.ensure_future(probe.crop(ctx, 1))
+    while not fake.commands:
+        await asyncio.sleep(0.01)
+    source.write_bytes(b"a longer, replaced file")             # another size: another fingerprint
+    second = asyncio.ensure_future(probe.crop(ctx, 1))
+    await asyncio.gather(first, second)
+    assert len(fake.commands) == 2 * probe.CROP_SAMPLES        # the replaced file was sampled on its own
+
+
 # --- M3: a body must keep a minimum average rate, however steadily it trickles ---------------------------------------------
 
 def _multipart(boundary: str) -> tuple[bytes, bytes]:
