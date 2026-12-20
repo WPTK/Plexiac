@@ -312,3 +312,86 @@ async def test_a_still_requested_while_eviction_takes_its_entry_is_rendered_agai
     assert again.path.is_file() and again.path == first.path
     assert key in {e["key"] for e in ctx.cache.entries()}
     holder.release()
+
+
+# --- R4: the rate rule pinned from both sides, and a ceiling on one whole body ---------------------------------------------
+
+async def _post_steady(client, monkeypatch, rate_factor: float, seconds: float) -> tuple[int, dict]:
+    """A body that sends `rate_factor` times the minimum rate for `seconds` of simulated time (one chunk per 0.1 s)."""
+    now = [1000.0]
+    monkeypatch.setattr(api_media, "_clock", lambda: now[0])
+    head, tail = _multipart("bnd")
+    chunk = int(api_media.UPLOAD_MIN_RATE * 0.1 * rate_factor)
+
+    async def body():
+        yield head + _png()
+        for _ in range(int(seconds * 10)):
+            now[0] += 0.1
+            yield b"\0" * chunk
+        yield tail
+
+    r = await client.post("/api/saved", content=body(), headers={"content-type": "multipart/form-data; boundary=bnd"})
+    return r.status_code, r.json()
+
+
+async def test_a_body_just_under_the_rate_floor_is_dropped_and_frees_its_slot(env, monkeypatch) -> None:  # noqa: F811
+    client, app, _ = env
+    status, payload = await _post_steady(client, monkeypatch, 0.9, 30)
+    assert status == 408
+    assert "too slow" in payload["error"]
+    assert app.state.media.gates.upload.inside == 0
+
+
+async def test_a_body_just_above_the_rate_floor_is_accepted(env, monkeypatch) -> None:  # noqa: F811
+    client, _, _ = env
+    status, _ = await _post_steady(client, monkeypatch, 1.1, 30)
+    assert status == 201
+
+
+class _IdleCtx:
+    """What the drain asks of a context: whether any FFmpeg job is waiting."""
+
+    class runner:
+        @staticmethod
+        def stats() -> dict:
+            return {"waiting": 0}
+
+
+async def test_a_closed_crop_queue_starts_no_detection() -> None:
+    from plexiac.media.background import BackgroundCrops
+
+    started: list[int] = []
+
+    async def detect(_ctx, item_id: int) -> None:
+        started.append(item_id)
+
+    crops = BackgroundCrops()
+    await crops.close()
+    crops.request(_IdleCtx, 1, detect)              # a thumbnail that finished after the stop began
+    await asyncio.sleep(0.05)
+    assert started == [] and crops.stats() == {"queued": 0, "finished": 0}
+
+
+async def test_a_reopened_crop_queue_detects_again() -> None:
+    from plexiac.media.background import BackgroundCrops
+
+    started: list[int] = []
+
+    async def detect(_ctx, item_id: int) -> None:
+        started.append(item_id)
+
+    crops = BackgroundCrops()
+    await crops.close()
+    crops.reopen()
+    crops.request(_IdleCtx, 2, detect)
+    while crops.stats()["finished"] < 1:
+        await asyncio.sleep(0.01)
+    assert started == [2]
+
+
+async def test_a_body_above_the_floor_is_dropped_once_it_passes_fifteen_minutes(env, monkeypatch) -> None:  # noqa: F811
+    client, app, _ = env
+    status, payload = await _post_steady(client, monkeypatch, 1.1, 15 * 60 + 60)
+    assert status == 408
+    assert "too slow" in payload["error"]
+    assert app.state.media.gates.upload.inside == 0
