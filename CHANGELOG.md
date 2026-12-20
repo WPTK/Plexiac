@@ -6,6 +6,11 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Added
+
+- An MP4 clip can carry sound: `sound` on `POST /api/clip` adds one stereo track cut to the same start and end as
+  the picture. A source with no audio still makes a clip, without sound.
+
 ### Maintenance
 
 - Hardening, first wave: a threat model and a list of invariants whose code and test pointers are checked in CI,
