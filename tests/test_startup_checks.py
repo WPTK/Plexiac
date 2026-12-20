@@ -80,3 +80,25 @@ def test_a_good_folder_starts_normally(tmp_path):
         assert s.proc.returncode == 0, s.text()
     finally:
         s.close()
+
+
+def test_a_database_from_a_newer_version_is_refused_and_left_alone(tmp_path):
+    """Rolling back to an older image after an update that changed the database: say so and stop, change nothing."""
+    import sqlite3
+
+    from plexiac import db
+    newer = len(db.MIGRATIONS) + 1
+    db.open_database(tmp_path / "plexiac.db").close()
+    con = sqlite3.connect(tmp_path / "plexiac.db")
+    con.execute(f"PRAGMA user_version={newer}")
+    con.close()
+    run = serve(tmp_path, timeout=20)
+    assert run.returncode == 78, run.stderr
+    assert "Traceback" not in run.stderr
+    assert len(run.stderr.strip().splitlines()) == 1, run.stderr
+    assert "newer version of Plexiac" in run.stderr and "backup" in run.stderr
+    con = sqlite3.connect(tmp_path / "plexiac.db")
+    assert con.execute("PRAGMA user_version").fetchone()[0] == newer
+    con.close()
+    with pytest.raises(db.NewerSchema):            # the same refusal for anything else that opens the database
+        db.open_database(tmp_path / "plexiac.db")

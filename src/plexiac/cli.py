@@ -70,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     cfg = config.load()
     if args.command in ("serve", "sync"):
-        problem = startup.check_data_dir(cfg)
+        problem = startup.check_data_dir(cfg) or db.schema_problem(cfg.db_path)
         if problem:
             print(problem, file=sys.stderr)
             return startup.EX_CONFIG

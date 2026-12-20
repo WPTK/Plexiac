@@ -183,9 +183,38 @@ class transaction:
         self.con.execute("ROLLBACK" if exc_type else "COMMIT")
 
 
+class NewerSchema(RuntimeError):
+    """The database was written by a newer Plexiac than this one; this version must not touch it."""
+
+
+def _newer(version: int) -> str | None:
+    if version <= len(MIGRATIONS):
+        return None
+    return (f"This data folder was last used by a newer version of Plexiac (its database is version {version}; this "
+            f"version understands up to {len(MIGRATIONS)}). Start the newer version again, or restore the backup you "
+            "took before the update.")
+
+
+def schema_problem(path: Path | str) -> str | None:
+    """One sentence when the database file at `path` comes from a newer version. None when there is no file yet, or
+    when it cannot be read as a database (opening it then reports that in its own way)."""
+    if not Path(path).is_file():
+        return None
+    con = sqlite3.connect(path)
+    try:
+        return _newer(con.execute("PRAGMA user_version").fetchone()[0])
+    except sqlite3.DatabaseError:
+        return None
+    finally:
+        con.close()
+
+
 def migrate(con: sqlite3.Connection) -> int:
     """Bring the database to the latest schema. Returns the schema version."""
     current = con.execute("PRAGMA user_version").fetchone()[0]
+    newer = _newer(current)
+    if newer:
+        raise NewerSchema(newer)
     for n in range(current, len(MIGRATIONS)):
         con.executescript("BEGIN;" + MIGRATIONS[n] + f"PRAGMA user_version={n + 1};COMMIT;")
     return len(MIGRATIONS)
