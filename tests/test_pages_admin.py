@@ -668,3 +668,18 @@ async def test_setup_pages_only_show_what_is_stored(site):
     assert con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall() == before
     for path in ("/setup/libraries/refresh", "/setup/files/test"):
         assert (await c.get(path)).status_code == 405
+
+
+async def test_a_bad_theme_is_refused_beside_the_select_and_nothing_is_stored(site):
+    before = settings.all(site.app.state.con)
+    r = await site.post("/settings/appearance", data={"default_theme": "nope"})
+    assert r.status_code == 200 and "Choose one of the options" in r.text
+    page_ok(r.text)
+    assert settings.all(site.app.state.con) == before
+
+
+async def test_the_appearance_select_offers_every_theme(site):
+    from plexiac.web.themes import THEMES
+    html = (await site.get("/settings")).text
+    for theme in THEMES:
+        assert f'<option value="{theme.id}"' in html, theme.id

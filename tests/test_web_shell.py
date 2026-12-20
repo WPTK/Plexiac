@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 
 import httpx
@@ -55,7 +56,7 @@ async def test_the_shell_has_no_inline_script_and_every_script_carries_the_nonce
     client, _ = env
     r = await client.get("/saved")
     nonce = re.search(r"'nonce-([\w-]+)'", r.headers["content-security-policy"]).group(1)
-    tags = re.findall(r"<script[ >][^>]*>(.*?)</script>", r.text, re.S)
+    tags = re.findall(r'<script(?![^>]*type="importmap")[ >][^>]*>(.*?)</script>', r.text, re.S)   # an import map is data, not a script
     assert tags, "the page loads scripts"
     assert all(not body.strip() for body in tags), "no inline script"
     shell = [tag for tag in re.findall(r"<script[ >][^>]*>", r.text) if re.search(r"htmx|keys\.js|ui\.js", tag)]
@@ -102,6 +103,28 @@ async def test_a_stored_default_layout_is_ignored(env):
         assert (await client.get(path)).status_code == 200
     r = await client.put("/api/settings", json={"default_theme": "cobalt"})
     assert r.status_code == 200 and "default_layout" not in r.json()
+
+
+async def test_a_client_that_still_sends_default_layout_is_not_refused(env):
+    """A script that reads the settings from an older release and puts them all back must still work."""
+    client, _ = env
+    r = await client.put("/api/settings", json={"default_theme": "cobalt", "default_layout": "cards"})
+    assert r.status_code == 200, r.text
+    assert r.json()["default_theme"] == "cobalt" and "default_layout" not in r.json()
+    bad = await client.put("/api/settings", json={"no_such_setting": 1})
+    assert bad.status_code == 400
+
+
+async def test_the_shared_modules_load_under_one_url(env):
+    """keys.js and ui.js are imported bare by the page scripts; an import map points those bare URLs at the versioned
+    ones, so each module runs once; the tags in base.html use the same versioned URLs."""
+    client, _ = env
+    html = (await client.get("/")).text
+    m = re.search(r'<script type="importmap"[^>]*>(.*?)</script>', html, re.S)
+    assert m, "no import map"
+    imports = json.loads(m.group(1))["imports"]
+    for name in ("keys", "ui"):
+        assert re.fullmatch(rf"/static/js/{name}\.js\?v=.+", imports[f"/static/js/{name}.js"])
 
 
 @pytest.mark.parametrize("path", ["/_kit", "/static/js/theme.js", "/static/css/kit.css"])

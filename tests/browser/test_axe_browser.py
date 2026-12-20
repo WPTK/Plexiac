@@ -75,8 +75,6 @@ def _params():
 def test_contrast_in_every_theme(browser, pages_app_url, name, theme, scheme):
     case = next(c for c in PAGES if c.name == name)
     with visit(browser, pages_app_url, case, **WIDE, scheme=scheme, theme=theme) as page:
-        # app.css transitions colours for 0.12 to 0.15 s; measure only once every transition has finished.
-        page.wait_for_function("() => document.getAnimations().length === 0")
         violations = AXE.run(page, options=CONTRAST_OPTIONS).response["violations"]
         assert not violations, f"colour contrast fails on {name} in theme {theme}, {scheme}:\n  " + "\n  ".join(
             describe_contrast(v) for v in violations)

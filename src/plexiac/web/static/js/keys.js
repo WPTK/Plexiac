@@ -41,7 +41,8 @@ document.addEventListener("keydown", (event) => {
     return;
   }
   if (isTyping(event.target) || modalOpen()) return;
-  for (const fn of handlers.get(event.key) ?? []) {
+  const spec = event.shiftKey && event.code === "Comma" ? "Shift+," : event.shiftKey && event.code === "Period" ? "Shift+." : event.key;
+  for (const fn of handlers.get(spec) ?? []) {
     if (fn(event) !== false) { event.preventDefault(); return; }
   }
 });

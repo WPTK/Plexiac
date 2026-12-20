@@ -172,7 +172,7 @@ async def test_every_page_carries_the_csp_with_the_nonce_its_scripts_use(env, pa
     assert r.status_code == 200
     csp = r.headers["content-security-policy"]
     nonce = re.search(r"'nonce-([\w-]+)'", csp).group(1)
-    assert not [b for b in re.findall(r"<script[^>]*>(.*?)</script>", r.text, re.S) if b.strip()], "no inline script"
+    assert not [b for b in re.findall(r'<script(?![^>]*type="importmap")[^>]*>(.*?)</script>', r.text, re.S) if b.strip()], "no inline script"
     assert f'<script type="module" nonce="{nonce}" src=' in r.text      # the shell's own scripts carry the nonce
     assert "<style" not in r.text and not re.search(r"\sstyle=", r.text)      # style-src 'self' allows neither
     assert "img-src 'self' blob: data:" in csp          # /api/frame images, blob: previews and the data: favicon

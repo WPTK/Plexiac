@@ -11,9 +11,9 @@
   input[role="switch"], .picks input[role="switch"] { appearance: none; width: 46px; height: 28px; border-radius: 14px; background: var(--surface);
     box-shadow: inset 0 0 0 2px var(--muted); position: relative; cursor: pointer; flex: none; margin: 0; }
   input[role="switch"]::before { content: ""; position: absolute; top: 5px; left: 5px; width: 18px; height: 18px;
-    border-radius: 9px; background: var(--muted); transition: left .12s; }
+    border-radius: 9px; background: var(--muted); transition: transform .12s; }
   input[role="switch"]:checked { background: var(--text); box-shadow: none; }
-  input[role="switch"]:checked::before { left: 23px; background: var(--bg); }
+  input[role="switch"]:checked::before { transform: translateX(18px); background: var(--bg); }
   .swatches { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3) var(--space-2); }
   .sw { display: flex; flex-direction: column; gap: var(--space-1); padding: 0; border: 0; background: none; cursor: pointer; text-align: left; }
   .sw .chipc { display: block; width: 100%; height: 44px; border-radius: var(--radius); background: var(--c, var(--bg));
@@ -65,4 +65,15 @@
   .plain .finds + .keys { margin-top: var(--space-5); }
   .plain .sw-list { margin-bottom: var(--space-2); }
   @media (pointer: coarse) { .plain .find input { min-height: 44px; } }
+}
+
+@layer utilities {
+  @media (forced-colors: active) {
+    input[role="switch"] { forced-color-adjust: none; background: Canvas; border: 2px solid ButtonText; box-shadow: none; }
+    input[role="switch"]::before { background: ButtonText; top: 3px; left: 3px; }
+    input[role="switch"]:checked { background: Highlight; border-color: Highlight; }
+    input[role="switch"]:checked::before { background: HighlightText; }
+    .sw .chipc { forced-color-adjust: none; outline: 1px solid CanvasText; }
+    .sw[aria-pressed="true"] .chipc { outline-color: Highlight; }
+  }
 }
