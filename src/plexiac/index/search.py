@@ -1,6 +1,7 @@
 """The public search entry point: exact, then typo-corrected, then near matches, ranked, filtered and located."""
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import time
@@ -22,6 +23,18 @@ K1 = 1.2
 CACHE_SIZE = 64
 MAX_QUERY_CHARS = 200     # a longer query is cut; the result says so (`truncated`)
 MAX_QUERY_WORDS = 32
+
+
+def cap_query(text: str) -> str:
+    """The query cut to MAX_QUERY_CHARS at the last whitespace before the limit, so no word is cut in half. A single
+    word longer than the limit has no whitespace to cut at and is cut where it is."""
+    if len(text) <= MAX_QUERY_CHARS:
+        return text
+    cut = text[:MAX_QUERY_CHARS]
+    if text[MAX_QUERY_CHARS].isspace():
+        return cut
+    m = re.search(r"\s\S*$", cut)
+    return cut[:m.start()] if m else cut
 
 
 @dataclass(frozen=True)
@@ -139,7 +152,7 @@ class Searcher:
         near_distance = settings.get(self.con, "near_distance")
         max_span = settings.get(self.con, "max_cue_span")
         truncated = len(text) > MAX_QUERY_CHARS
-        words = textnorm.words(text[:MAX_QUERY_CHARS])
+        words = textnorm.words(cap_query(text))
         if len(words) > MAX_QUERY_WORDS:
             words, truncated = words[:MAX_QUERY_WORDS], True
         n = len(facets)
