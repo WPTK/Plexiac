@@ -176,16 +176,37 @@ def check_paths(con: sqlite3.Connection, cfg) -> dict[int, bool]:
         samples, want_dir = [r["f"] for r in rows], False
         if not samples:
             samples, want_dir = json.loads(lib["locations"]), True
-        ok = any(_readable(_local(p, mappings, cfg.media_root), want_dir) for p in samples)
+        ok = any((path := local_path(cfg, mappings, p)) is not None and _readable(path, want_dir) for p in samples)
         result[lib["id"]] = ok
         if lib["path_ok"] != int(ok):
             con.execute("UPDATE library SET path_ok = ? WHERE id = ?", (int(ok), lib["id"]))
     return result
 
 
-def _local(plex_path: str, mappings: list[tuple[str, str]], media_root: Path) -> Path:
-    path = map_path(plex_path, mappings) or Path(plex_path)   # no mapping: Plex and Plexiac may share paths
-    return path if path.anchor else media_root / path
+def local_path(cfg, mappings: list[tuple[str, str]], plex_path: str) -> Path | None:
+    """The one translation from a Plex path to a file on this machine, shared by the crawler and the coverage page.
+
+    The mapped path when a mapping matches, else the Plex path as given (Plex and Plexiac may share paths). A relative
+    result lives under the media root. The answer is None for a path with `..` components and for anything that
+    resolves outside the allowed roots: the media root (when set) and every mapping target.
+    """
+    if ".." in re.split(r"[\/]", plex_path):
+        return None
+    root = getattr(cfg, "media_root", None)
+    root_path = Path(root) if root else None
+
+    def anchored(p: Path) -> Path:
+        return p if p.anchor or root_path is None else root_path / p
+
+    path = anchored(map_path(plex_path, mappings) or Path(plex_path))
+    roots = [root_path] if root_path else []
+    roots += [anchored(Path(target)) for _, target in mappings]
+    try:
+        resolved = path.resolve()
+        allowed = [r.resolve() for r in roots]
+    except (OSError, RuntimeError):
+        return None
+    return resolved if any(resolved.is_relative_to(r) for r in allowed) else None
 
 
 def _readable(path: Path, directory: bool) -> bool:

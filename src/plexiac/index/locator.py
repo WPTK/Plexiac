@@ -5,6 +5,7 @@ import sqlite3
 
 import numpy as np
 
+from .. import textnorm
 from ..models import Occurrence
 
 
@@ -70,32 +71,36 @@ def locate(con: sqlite3.Connection, item_id: int, words: list[str], *, prefix: b
 def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distance: int,
                 limit: int = 50) -> tuple[int, list[Occurrence]]:
     """Windows where all the words occur within `distance` tokens of each other, in any order. Windows do not
-    overlap; each is the shortest stretch from one wanted word to another that holds every word."""
+    overlap and never span a scene gap; each is the shortest stretch from one wanted word to another that
+    holds every word."""
     t = _Transcript(con, item_id)
     wanted = set(words)       # shortcut: a repeated query word is needed only once, when to match FTS5's NEAR
     tokens = t.norm.split(" ")[1:-1]
     char = 1
-    hits: list[tuple[int, str, int]] = []   # (token index, word, first character)
+    scenes: list[list[tuple[int, str, int]]] = [[]]   # per scene: (token index, word, first character) of each hit
     for i, token in enumerate(tokens):
-        if token in wanted:
-            hits.append((i, token, char))
+        if token == textnorm.GAP:
+            scenes.append([])      # a window never spans a scene gap
+        elif token in wanted:
+            scenes[-1].append((i, token, char))
         char += len(token) + 1
     max_tokens = len(wanted) + distance     # FTS5: at most `distance` other tokens between the words
     windows: list[tuple[int, int]] = []
-    left = 0
-    have: dict[str, int] = {}
-    for right, (pos, word, _) in enumerate(hits):
-        have[word] = have.get(word, 0) + 1
-        while len(have) == len(wanted):
-            while have[hits[left][1]] > 1:       # drop a repeat at the left edge so the window is the tightest
-                have[hits[left][1]] -= 1
+    for hits in scenes:
+        left = 0
+        have: dict[str, int] = {}
+        for right, (pos, word, _) in enumerate(hits):
+            have[word] = have.get(word, 0) + 1
+            while len(have) == len(wanted):
+                while have[hits[left][1]] > 1:       # drop a repeat at the left edge so the window is the tightest
+                    have[hits[left][1]] -= 1
+                    left += 1
+                if pos - hits[left][0] + 1 <= max_tokens:
+                    windows.append((hits[left][2], hits[right][2] + len(hits[right][1]) - 1))
+                    have, left = {}, right + 1       # the next window starts after this one
+                    break
+                del have[hits[left][1]]
                 left += 1
-            if pos - hits[left][0] + 1 <= max_tokens:
-                windows.append((hits[left][2], hits[right][2] + len(hits[right][1]) - 1))
-                have, left = {}, right + 1       # the next window starts after this one
-                break
-            del have[hits[left][1]]
-            left += 1
     if not windows:
         return 0, []
     first = t.cue_index(np.array([w[0] for w in windows]))
