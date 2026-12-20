@@ -7,6 +7,7 @@ from __future__ import annotations
 import html
 import ipaddress
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -17,6 +18,8 @@ from urllib.parse import urlsplit
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from plexiac import config, settings
+
+log = logging.getLogger(__name__)
 
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _HOST_OK = re.compile(r"^[A-Za-z0-9.\-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$")
@@ -103,14 +106,17 @@ class NetworkRules:
         try:
             hosts = config.parse_allowed_hosts(",".join(x for x in stored["allowed_hosts"] if isinstance(x, str)))
         except (ValueError, TypeError):
+            log.warning("The stored extra names cannot be read; none are used.")
             hosts = ()
         try:
             proxies = config.parse_trusted_proxies(",".join(x for x in stored["trusted_proxies"] if isinstance(x, str)))
         except (ValueError, TypeError):
+            log.warning("The stored proxy address cannot be read; only this machine is trusted.")
             proxies = ()
         try:
             root = config.normalise_root_path(stored["root_path"]) if isinstance(stored["root_path"], str) else ""
         except ValueError:
+            log.warning("The stored path cannot be read; none is used.")
             root = ""
         self.snapshot = NetworkSnapshot.build(hosts, proxies, root)
 

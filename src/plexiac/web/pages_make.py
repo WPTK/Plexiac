@@ -12,7 +12,7 @@ import base64
 import json
 import re
 import sqlite3
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from fastapi import APIRouter, Request
@@ -405,7 +405,7 @@ def _saved_view(row: dict) -> dict[str, Any]:
     entry = api_media._entry(row)
     entry["kind_label"] = KINDS.get(row["kind"], row["kind"].title())
     entry["when"] = _when(row["created_at"])
-    entry["iso"] = datetime.fromtimestamp(row["created_at"]).isoformat(timespec="minutes")
+    entry["iso"] = datetime.fromtimestamp(row["created_at"], UTC).isoformat(timespec="minutes")
     entry["animated"] = row["mime"] in ("video/mp4", "image/gif", "image/webp") and row["kind"] == "clip"
     entry["video"] = row["mime"] == "video/mp4"
     return entry

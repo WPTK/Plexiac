@@ -10,7 +10,7 @@
     <span class="thumb">{% if e.thumb_url %}<img src="{{ url(e.thumb_url) }}" alt="" width="320" height="180" loading="lazy" decoding="async">{% endif %}{% if e.animated %}<span class="thumb-badge">{{ e.kind_label }}</span>{% endif %}</span>
     <span class="saved-title" dir="auto" data-title>{{ e.source.title if e.source else e.title }}</span>
     {{ source_line(e) }}
-    <span class="saved-meta"><span data-kind>{{ e.kind_label }}</span> <span aria-hidden="true">·</span> <time datetime="{{ e.iso }}" data-when>{{ e.when }}</time></span>
+    <span class="saved-meta"><span data-kind>{{ e.kind_label }}</span> <span aria-hidden="true">·</span> <time datetime="{{ e.iso }}" data-local data-when>{{ e.when }}</time></span>
   </a>
 </li>
 {% endmacro %}
@@ -45,4 +45,4 @@
   {% endif %}
 </div>
 {% endblock %}
-{% block js %}<script type="module" src="{{ static('js/saved.js') }}"></script>{% endblock %}
+{% block js %}<script type="module" src="{{ static('js/local-time.js') }}"></script><script type="module" src="{{ static('js/saved.js') }}"></script>{% endblock %}

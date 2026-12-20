@@ -14,7 +14,7 @@ READERS = {"environ", "getenv", "getenvb", "environb"}
 def _scopes(tree: ast.AST):
     yield tree
     for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef):
             yield node
 
 
@@ -22,13 +22,16 @@ def _reads(path: Path) -> list[tuple[int, str]]:
     """(line, text) for every read of the environment, with the upper-case names found in the same function."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
     found: list[tuple[int, str]] = []
+    readers = set(READERS) | {a.asname or a.name for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module == "os"
+                              for a in n.names if a.name in READERS}
     for scope in _scopes(tree):
-        body = ast.walk(scope) if not isinstance(scope, ast.Module) else (n for s in scope.body
-                                                                          if not isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
-                                                                          for n in ast.walk(s))
-        nodes = list(body)
+        if isinstance(scope, ast.FunctionDef | ast.AsyncFunctionDef):
+            nodes = list(ast.walk(scope))
+        else:           # a module or a class body: its own statements, not the functions and classes inside
+            nodes = [n for s in scope.body
+                     if not isinstance(s, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) for n in ast.walk(s)]
         uses = [n for n in nodes if (isinstance(n, ast.Attribute) and n.attr in READERS)
-                or (isinstance(n, ast.Name) and n.id in READERS)]
+                or (isinstance(n, ast.Name) and n.id in readers)]
         if not uses:
             continue
         names = {n.value for n in nodes if isinstance(n, ast.Constant) and isinstance(n.value, str)
@@ -64,3 +67,12 @@ def test_the_scan_catches_a_new_read(tmp_path: Path) -> None:
     quiet = tmp_path / "y.py"
     quiet.write_text('def f():\n    return 1\n', encoding="utf-8")
     assert _reads(quiet) == []
+
+
+def test_the_scan_catches_a_class_attribute_and_an_aliased_import(tmp_path: Path) -> None:
+    held = tmp_path / "a.py"
+    held.write_text("import os\n\nclass C:\n    X = os.environ.get('PLEXIAC_FOO')\n", encoding="utf-8")
+    assert _reads(held) == [(4, "PLEXIAC_FOO")]
+    aliased = tmp_path / "b.py"
+    aliased.write_text("from os import environ as e\n\ndef f():\n    return e.get('PLEXIAC_BAR')\n", encoding="utf-8")
+    assert any("PLEXIAC_BAR" in names for _, names in _reads(aliased))

@@ -101,3 +101,15 @@ def test_quiet_hours_are_read_on_the_household_clock_not_the_servers():
     assert _household_time(utc, "America/New_York").hour == 21
     assert _household_time(utc, "") is utc and _household_time(utc, None) is utc
     assert _household_time(utc, "Not/AZone") is utc          # an unknown zone falls back to the server clock
+
+
+def test_the_worker_reads_quiet_hours_in_the_stored_time_zone(con):
+    """02:00 UTC is 21:00 in New York: inside 20:00-23:00 only when the stored zone is applied to the decision."""
+    from plexiac import settings
+    from plexiac.crawler.worker import Crawler
+    settings.set(con, "quiet_hours", ["20:00-23:00"])
+    crawler = Crawler(None, lambda: con, lambda: None, now=lambda: datetime(2026, 1, 5, 2, 0, tzinfo=UTC))
+    assert crawler._decision(settings.all(con)).action == "run"
+    settings.set(con, "time_zone", "America/New_York")
+    decision = crawler._decision(settings.all(con))
+    assert decision.action == "pause" and "Quiet hours" in decision.reason

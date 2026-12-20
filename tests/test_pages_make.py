@@ -228,6 +228,17 @@ async def test_saved_grid_with_entries_and_more(env):
     assert second.text.count('class="saved-card"') == 3 and 'id="saved-more"' not in second.text
 
 
+async def test_saved_dates_carry_an_offset_and_load_the_local_time_script(env):
+    """The server clock is UTC, so each date is written as an instant and the reader's browser shows it in their zone."""
+    import re
+    client, app, _, cfg = env
+    ids = _keep(app, cfg, 1)
+    for url in ("/saved", f"/saved/{ids[0]}"):
+        text = (await client.get(url)).text
+        assert re.search(r'<time datetime="[^"]+\+00:00" data-local', text), url
+        assert "/static/js/local-time.js" in text, url
+
+
 async def test_saved_item_page_and_delete_confirmation(env):
     client, app, _, cfg = env
     (saved,) = _keep(app, cfg)

@@ -7,7 +7,7 @@
   <div class="page-head">
     <a class="btn btn-link back" href="{{ url('/saved') }}">{{ icon("back") }}<span>All saved</span></a>
     <h1 dir="auto">{{ entry.title }}</h1>
-    <p class="source">{% if entry.source %}<span class="source-title" dir="auto">{{ entry.source.title }}</span>{% if entry.source.se %}<span>{{ entry.source.se }}</span>{% elif entry.source.year %}<span>{{ entry.source.year }}</span>{% endif %}<span class="tc">{{ entry.source.tc }}</span>{% endif %}<span>{{ entry.kind_label }}</span><span><time datetime="{{ entry.iso }}">{{ entry.when }}</time></span><span class="tc">{{ size_text }}</span><span>{{ mime_name }}</span></p>
+    <p class="source">{% if entry.source %}<span class="source-title" dir="auto">{{ entry.source.title }}</span>{% if entry.source.se %}<span>{{ entry.source.se }}</span>{% elif entry.source.year %}<span>{{ entry.source.year }}</span>{% endif %}<span class="tc">{{ entry.source.tc }}</span>{% endif %}<span>{{ entry.kind_label }}</span><span><time datetime="{{ entry.iso }}" data-local>{{ entry.when }}</time></span><span class="tc">{{ size_text }}</span><span>{{ mime_name }}</span></p>
   </div>
 
   <div class="two-col">
@@ -60,4 +60,4 @@
   </div>
 </dialog>
 {% endblock %}
-{% block js %}<script type="module" src="{{ static('js/saved.js') }}"></script>{% endblock %}
+{% block js %}<script type="module" src="{{ static('js/local-time.js') }}"></script><script type="module" src="{{ static('js/saved.js') }}"></script>{% endblock %}
