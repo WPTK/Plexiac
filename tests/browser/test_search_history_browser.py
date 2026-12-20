@@ -376,8 +376,17 @@ def test_a_newer_search_cancels_the_older_request(page_wide, app_url):
     page.goto(app_url + "/search?q=harbor")
     wait_wall(page)
     held: list = []
-    failed: list[str] = []
-    page.on("requestfailed", lambda r: failed.append(r.url) if "prefix=1" in r.url and "ERR_ABORTED" in (r.failure or "") else None)
+    # htmx tells the page when it sends a request and when it cancels one. That is the same in every engine; the
+    # browser's own report of a cancelled request is not (WebKit names no ERR_ABORTED for it), so the page keeps the
+    # log: the address of each request sent, and the word "abort" each time one is cancelled.
+    page.evaluate("""() => {
+        window.__sent = [];
+        document.body.addEventListener("htmx:beforeSend", (e) => {
+            const info = e.detail.pathInfo || {};
+            window.__sent.push(String(info.finalRequestPath || info.requestPath || "?"));
+        });
+        document.body.addEventListener("htmx:xhr:abort", () => window.__sent.push("abort"));
+    }""")
     page.route("**/search?*prefix=1*", lambda route: held.append(route))
     page.locator("#q").fill("")
     page.keyboard.type("ki", delay=0)
@@ -389,7 +398,11 @@ def test_a_newer_search_cancels_the_older_request(page_wide, app_url):
     page.keyboard.type("dd", delay=0)
     page.wait_for_function("(n) => n > 0", arg=len(held))
     page.wait_for_timeout(400)
-    assert any("q=ki" in u for u in failed), failed            # the first request was cancelled by the second
+    log = page.evaluate("() => window.__sent")
+    assert "abort" in log, log
+    before = [u for u in log[:log.index("abort")] if u != "abort"]
+    # the request in flight when the first cancellation came was the search for "ki": the newer search replaced it
+    assert before and re.search(r"[?&]q=ki(&|$)", before[-1]), log
     page.unroute("**/search?*prefix=1*")
     for route in held[1:]:
         with contextlib.suppress(Exception):        # a request the page already cancelled has no answer to give
