@@ -42,7 +42,7 @@ def sources(tmp_path_factory) -> dict[str, Path]:
         "mpeg2": make_source(root / "old.mpg", *MPEG2_INTERLACED, size="320x240", seconds=14),
         "anamorphic": make_source(root / "wide.mp4", "-vf", "setsar=32/27", *H264, seconds=3),
         "letterbox": make_source(root / "bars.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264,
-                                 size="320x240", seconds=10),
+                                 "-g", "25", size="320x240", seconds=10),   # several keyframes: a one-keyframe file has no crop
         "longgop": make_source(root / "long.mp4", *H264, "-g", "1500", size="960x540", seconds=60),
         "hdr_tagged": make_source(root / "tagged.mp4", *H264, "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc", seconds=3),
     }
