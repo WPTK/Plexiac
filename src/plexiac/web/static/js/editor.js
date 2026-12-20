@@ -147,20 +147,23 @@ send.onAct(() => {
 
 // ---- the back arrow ----------------------------------------------------------------------------------------------------
 
-// The arrow goes back to where this page was opened from when that was another page of this site, else home. The page
-// before is read from the Referer, which the server sends only if its Referrer-Policy allows same-origin referrers, and
-// failing that from the Navigation API (which lists only entries of this site). With neither, the arrow goes home.
+// The arrow goes back to where this page was opened from when that was another page of this site, else home. The app
+// sends Referrer-Policy: no-referrer, so the Referer is empty. Where the Navigation API names the page before, that
+// decides (an editor page does not count: Random and the mode switch must not trap the arrow). Where it does not
+// (no API, or an entry whose address it hides), the server's reading of Sec-Fetch-Site decides; it is in data.fromSite.
 function cameFromThisSite() {
-  const nav = window.navigation;
-  const urls = [document.referrer];
-  try { urls.push(nav?.canGoBack ? nav.entries()[nav.currentEntry.index - 1]?.url : ""); } catch { /* no navigation API */ }
-  for (const raw of urls) {
+  let previous = null;
+  try {
+    const nav = window.navigation;
+    previous = nav?.canGoBack ? nav.entries()[nav.currentEntry.index - 1]?.url : null;
+  } catch { /* no navigation API */ }
+  if (previous) {
     try {
-      const url = raw ? new URL(raw, location.href) : null;
-      if (url && url.origin === location.origin && !url.pathname.startsWith(`${base}/edit/`)) return true;
-    } catch { /* not an address */ }
+      const url = new URL(previous, location.href);
+      return url.origin === location.origin && !url.pathname.startsWith(`${base}/edit/`);
+    } catch { /* not an address: use the server's answer */ }
   }
-  return false;
+  return Boolean(data.fromSite);
 }
 
 document.querySelector("[data-back]")?.addEventListener("click", (event) => {

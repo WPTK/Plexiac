@@ -92,8 +92,6 @@ async def test_user_text_is_escaped(site):
     assert "<script>alert(1)</script>" not in html
     full = (await site.get("/search", params={"q": '"><b>x</b>'})).text
     assert "<b>x</b>" not in full and "&lt;b&gt;x&lt;/b&gt;" in full
-    scene_title = await site.get("/scene/1?t=1000")
-    check_page(scene_title.text)
 
 
 async def test_typing_a_misspelled_word_shows_the_same_correction_notice(site):
@@ -154,43 +152,16 @@ async def test_files_step_notice_and_not_connected(site):
     assert r.status_code == 302 and r.headers["location"] == "/setup"
 
 
-async def test_scene_and_cues(site):
-    found = (await site.get("/search", params={"q": "never trust a robot"}, headers=HX)).text
-    item = re.search(r"/scene/(\d+)\?t=", found).group(1)       # the top result is the second episode
-    r = await site.get(f"/scene/{item}?t=70500")
-    assert r.status_code == 200
-    check_page(r.text)
-    assert "Rust Never Sleeps" in r.text and "S01 E02" in r.text and "1:10" in r.text
-    assert re.search(rf'<a href="/scene/{item}\?t=\d+" aria-current="true">', r.text)
-    assert f"/api/frame?item={item}&amp;t=70500&amp;h=720" in r.text
-    assert 'data-line="1"' in r.text and 'data-scrub="-1000"' in r.text
-    frag = await site.get(f"/scene/{item}/cues", params={"t": 5000})
-    assert "<html" not in frag.text and "Never trust a robot." in frag.text
-    assert (await site.get("/scene/9999")).status_code == 404
+async def test_the_old_scene_address_goes_to_the_editor(site):
+    r = await site.get("/scene/7?t=70500", follow_redirects=False)
+    assert r.status_code == 308 and r.headers["location"] == "/edit/7?t=70500"
+    assert (await site.get("/scene/7", follow_redirects=False)).headers["location"] == "/edit/7?t=0"
 
 
 def test_offset_words():
     assert [offset_words(n) for n in (0, None, 300, -100, 1000, -1500, 2250)] == [
         "No adjustment", "No adjustment", "Subtitles shown 300 ms later", "Subtitles shown 100 ms earlier",
         "Subtitles shown 1 s later", "Subtitles shown 1.5 s earlier", "Subtitles shown 2.25 s later"]
-
-
-async def test_timing_control_shows_and_follows_the_saved_offset(site):
-    found = (await site.get("/search", params={"q": "robot"}, headers=HX)).text
-    item = re.search(r"/scene/(\d+)\?t=", found).group(1)
-    page = (await site.get(f"/scene/{item}?t=5000")).text
-    assert "Subtitles early or late?" in page and "No adjustment" in page
-    for label in ("100 ms earlier", "100 ms later", "1 s earlier", "1 s later", "Reset"):
-        assert f">{label}</button>" in page
-    assert f'data-url="/api/items/{item}/offset"' in page and "this episode only and is remembered" in page
-    before = [int(x) for x in re.findall(r'<li data-seq="\d+" data-start="(\d+)"', page)]
-    assert (await site.put(f"/api/items/{item}/offset", json={"sub_offset_ms": 300})).status_code == 200
-    after_page = (await site.get(f"/scene/{item}?t=5000")).text
-    assert "Subtitles shown 300 ms later" in after_page and 'data-offset="300"' in after_page
-    shifted = [int(x) for x in re.findall(r'<li data-seq="\d+" data-start="(\d+)"', after_page)]
-    assert shifted and len(shifted) <= len(before) + 1
-    assert (await site.put(f"/api/items/{item}/offset", json={"sub_offset_ms": 700_000})).status_code == 422
-    assert "Subtitles shown 300 ms later" in (await site.get(f"/scene/{item}")).text
 
 
 async def test_a_hit_after_an_offset_uses_the_shifted_time_everywhere(site):

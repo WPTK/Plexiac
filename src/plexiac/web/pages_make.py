@@ -198,9 +198,15 @@ async def editor_page(request: Request, item: Whole, t: Whole | None = None, mod
             return error_page(request, 404, NOT_FOUND)
         raise
     data = _edit_data(request, loaded, mode)
-    return render(request, "edit.html", title=data["item"]["title"], nav="search", data=data,
-                  caption=data["caption"], frame_src=f"{url(request, '/api/frame')}?item={item}&t={data['t']}&h=720",
-                  hold_label="Press and hold the picture to share or copy it")
+    # The app sends Referrer-Policy: no-referrer, so the page before is not readable here. The browser still says,
+    # in Sec-Fetch-Site, whether this navigation came from a page of this site; the back arrow uses that.
+    data["fromSite"] = request.headers.get("sec-fetch-site") == "same-origin"
+    response = render(request, "edit.html", title=data["item"]["title"], nav="search", data=data,
+                      caption=data["caption"],
+                      frame_src=f"{url(request, '/api/frame')}?item={item}&t={data['t']}&h=720",
+                      hold_label="Press and hold the picture to share or copy it")
+    response.headers["Vary"] = "Sec-Fetch-Site"
+    return response
 
 
 @router.get("/edit/{item}/lines")

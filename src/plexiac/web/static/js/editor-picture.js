@@ -35,6 +35,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
       objectUrl = url;
       blob = result;
       shown = number;
+      if (fail.contains(document.activeElement)) document.getElementById("caption")?.focus({ preventScroll: true });
       fail.hidden = true;
       onChange?.(blob);
       firstDone();

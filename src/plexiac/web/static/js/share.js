@@ -113,6 +113,15 @@ export function sendRow(root) {
     save.setAttribute("href", objectUrl);
   }
 
+  // A failure is said beside the row (a sighted person sees it) and to the live region; the next success clears it.
+  const note = root.closest("section, main, body")?.querySelector("[data-send-error]") ?? null;
+  function report(message) {
+    announce(message);
+    if (!note) return;
+    note.textContent = message;
+    note.hidden = !message;
+  }
+
   function fire(act) {
     for (const fn of handlers) {
       try { fn(act); } catch { /* a listener never breaks the buttons */ }
@@ -125,10 +134,11 @@ export function sendRow(root) {
       const blob = source.ready() ?? await source.load();      // when ready, nothing is awaited before navigator.share
       const file = new File([blob], source.name(), { type: blob.type || source.mime() });
       await navigator.share({ files: [file] });
+      report("");
       announce("Shared");
     } catch (error) {
       if (error?.name === "AbortError") return;                // the person closed the share sheet
-      announce(error?.name === "NotAllowedError" ? "Tap Share again" : "Couldn't share this");
+      report(error?.name === "NotAllowedError" ? "Tap Share again" : "Couldn't share this");
     }
   });
 
@@ -139,9 +149,10 @@ export function sendRow(root) {
       const ready = source.ready();
       const png = (ready ? Promise.resolve(ready) : source.load()).then(toPng);
       await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+      report("");
       announce("Copied");
     } catch (error) {
-      announce(error?.name === "NotAllowedError" ? "Tap Copy again" : "Couldn't copy this");
+      report(error?.name === "NotAllowedError" ? "Tap Copy again" : "Couldn't copy this");
     }
   });
 
@@ -153,13 +164,14 @@ export function sendRow(root) {
     try {
       await source.load();
       pointSave();
+      report("");
       announce("Saved");
       resaving = true;
       save.click();
       resaving = false;
     } catch {
       resaving = false;
-      announce("Couldn't save this");
+      report("Couldn't save this");
     }
   });
 

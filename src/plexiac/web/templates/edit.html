@@ -34,7 +34,7 @@
       <div class="track" id="track">
         <div class="thumbs" id="thumbs"></div>
         <span class="head" id="head"></span>
-        <input class="under" id="scrubber" type="range" min="{{ [data.t - 12000, 0]|max }}" max="{{ [data.t + 12000, data.item.duration_ms]|min }}" step="1" value="{{ data.t }}" aria-label="Frame" aria-valuetext="{{ data.t|mmss(tenths=True) }}">
+        <input class="under" id="scrubber" type="range" min="{{ [data.t - 12000, 0]|max }}" max="{{ [data.t + 12000, data.item.duration_ms]|min if data.item.duration_ms else data.t + 12000 }}" step="1" value="{{ data.t }}" aria-label="Frame" aria-valuetext="{{ data.t|mmss(tenths=True) }}">
       </div>
     </div>
   </section>
@@ -44,7 +44,7 @@
       {% with send = {"url": "", "mime": "image/jpeg", "name": "frame.jpg"} %}{% include "_send.html" %}{% endwith %}
       <button class="btn quiet" type="button" data-open-sheet="options">Options</button>
     </div>
-    <p class="err" id="send-error" hidden></p>
+    <p class="err" id="send-error" data-send-error role="status" hidden></p>
   </section>
   <section class="lines">
     <h1 class="where" dir="auto">{{ data.item.where }}</h1>
@@ -70,6 +70,7 @@
       <button class="btn quiet" type="button" data-shift="0">On time</button>
       <button class="btn" type="button" data-shift="250">Later</button>
     </div></div>
+  <p class="err" id="timing-error" role="status" hidden></p>
 </dialog>
 {% endblock %}
 {% block js %}<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/editor.js') }}"></script>{% endblock %}

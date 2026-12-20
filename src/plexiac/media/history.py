@@ -54,8 +54,8 @@ def _row(row: sqlite3.Row) -> dict:
 
 def _make_room(con: sqlite3.Connection, size: int) -> list[sqlite3.Row]:
     """Delete the rows of the oldest entries until `size` more bytes fit under the cap; the rows are returned so the
-    caller can remove their files once the transaction has committed. Everything is removed if need be: a file larger
-    than the whole cap is still stored (shortcut: the cap is soft for a single oversize file; revisit if one matters)."""
+    caller can remove their files once the transaction has committed. `save` has already refused a file larger than the
+    whole cap, so removing every entry always makes room."""
     used = usage(con)
     over = used["bytes"] + size - used["cap"]
     victims: list[sqlite3.Row] = []
@@ -79,9 +79,12 @@ def find_same(con: sqlite3.Connection, *, kind: str, item_id: int | None, params
 
 
 def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id: int | None, params: dict,
-         data: bytes | Path, mime: str, thumb: bytes | Path | None = None) -> int:
+         data: bytes | Path, mime: str, thumb: bytes | Path | None = None, reuse: bool = False) -> int:
     """Store a result and its thumbnail; returns the new id. When the gallery would pass its cap
-    the oldest entries are removed first (rows and files), never the one being written.
+    the oldest entries are removed first (rows and files), never the one being written. A single file larger than the
+    whole cap is refused with a ValueError before anything is removed. With `reuse`, an entry already holding the same
+    piece (see `find_same`) is returned instead of a copy; the check runs inside the write transaction, so two
+    identical saves arriving together store one.
 
     Pillow cannot read an MP4, so a clip passes `thumb` (a poster frame, bytes or a file); without it an MP4 gets
     no thumbnail. For image types `thumb` is optional: the first frame of the saved file is used by default.
@@ -93,6 +96,9 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
     if ext is None:
         raise ValueError(f"unsupported mime type: {mime}")
     size = len(data) if isinstance(data, bytes) else data.stat().st_size
+    cap = usage(con)["cap"]
+    if size > cap:
+        raise ValueError(f"This file is larger than the saved limit of {cap // (1024 * 1024)} MB.")
     cfg.saved_dir.mkdir(parents=True, exist_ok=True)
     tag = uuid.uuid4().hex
     pending, pending_thumb = cfg.saved_dir / f".pending-{tag}.{ext}", cfg.saved_dir / f".pending-{tag}.thumb.jpg"
@@ -105,6 +111,10 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
             shutil.copyfile(data, pending)
         has_thumb = _thumbnail(data if thumb is None else thumb, pending_thumb)
         with db.transaction(con):
+            if reuse and (same := find_same(con, kind=kind, item_id=item_id, params=params)) is not None:
+                pending.unlink(missing_ok=True)
+                pending_thumb.unlink(missing_ok=True)
+                return same["id"]
             pruned = _make_room(con, size)
             saved_id = con.execute(
                 "INSERT INTO saved(kind, item_id, title, params, path, mime, bytes, created_at) "

@@ -122,14 +122,6 @@ async def test_subtitle_text_and_titles_read_in_their_own_direction(site):
     assert re.search(r'<li><a href="[^"]+"><span class="tc">[^<]*</span><span dir="auto">', html)
 
 
-async def test_an_arabic_line_is_marked_in_the_scene_cues(env):
-    client, app, _, _ = env
-    item = _add_item(app.state.con, "Arabic Harbor", cues=[(1000, 3000, ARABIC)])
-    scene = (await client.get(f"/scene/{item}?t=1500")).text
-    assert f'<span class="cue-text" dir="auto">{ARABIC}</span>' in scene
-    assert '<h1 dir="auto">' in scene
-
-
 # ---- D5: a saved item says where it came from --------------------------------------------------------------------
 
 async def test_a_saved_item_names_show_season_episode_and_moment(env):
@@ -154,15 +146,6 @@ async def test_the_empty_correction_and_exact_states_share_one_wording(site):
 
 
 # ---- F4 and the small template fixes -----------------------------------------------------------------------------
-
-async def test_copy_link_has_a_link_icon_and_the_timing_note_is_only_for_no_script(env):
-    client, _, ids, _ = env
-    scene = (await client.get(f"/scene/{ids['episode']}?t=1500")).text
-    assert re.search(r'data-act="link">\s*<svg[^>]*><use href="#i-link"', scene)
-    assert 'id="i-link"' in scene
-    assert "<noscript> The buttons need scripts.</noscript>" in scene
-    assert re.search(r'download="[^":]*\.jpg"', scene)           # the first file name has no colon
-
 
 # ---- W2, W3: never push the address the page is already on ---------------------------------------------------------
 

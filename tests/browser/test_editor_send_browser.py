@@ -74,18 +74,48 @@ def test_copy_writes_a_png_and_pressing_everything_keeps_one_record(page_wide, s
     assert entries[0]["params"]["boxes"][0]["text"] == "one picture, three buttons"
 
 
-def test_a_failed_background_save_never_breaks_share(page_wide, scratch_app_url):
+def test_a_failed_background_save_never_breaks_share_copy_or_save(page_wide, scratch_app_url):
     page = page_wide
     page.add_init_script(RECORDERS)
+    posts: list[str] = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/api/saved") else None)
     page.route("**/api/saved", lambda route: route.fulfill(status=507, content_type="application/json", body='{"error": "full"}')
                if route.request.method == "POST" else route.continue_())
     open_editor(page, scratch_app_url, t=1000, item=1)
     page.locator("[data-act=share]").click()
     page.wait_for_function("() => window.__shared.length === 1")
-    page.locator("[data-act=share]").click()          # and a second press tries the background save again
+    assert len(posts) == 1
+    page.locator("[data-act=share]").click()          # a second press tries the background save again
     page.wait_for_function("() => window.__shared.length === 2")
+    page.wait_for_timeout(300)
+    assert len(posts) == 2, posts
+    page.locator("[data-act=copy]").click()
+    page.wait_for_function("() => window.__copied.length === 1")
+    assert page.evaluate("window.__copied[0].type") == "image/png"
+    with page.expect_download() as download:
+        page.locator("[data-act=save]").click()
+    assert download.value.suggested_filename.endswith(".jpg")
+    assert page.locator("#send-error").is_hidden(), "a failed background save is never shown as a failed Share"
     page.unroute("**/api/saved")
     page.guard.problems[:] = [p for p in page.guard.problems if "status of 507" not in p]
+
+
+def test_a_refused_share_is_said_beside_the_row_and_cleared_by_the_next_success(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script(RECORDERS)
+    page.add_init_script("""
+      let refuse = true;
+      Object.defineProperty(navigator, 'share', { value: async (data) => {
+        if (refuse) { refuse = false; throw new DOMException('used up', 'NotAllowedError'); }
+        window.__shared.push({ name: data.files[0].name }); }, configurable: true });""")
+    open_editor(page, scratch_app_url, t=1000, item=1)
+    page.locator("[data-act=share]").click()
+    error = page.locator("#send-error")
+    expect(error).to_be_visible()
+    assert error.inner_text() == "Tap Share again"
+    page.locator("[data-act=share]").click()
+    page.wait_for_function("() => window.__shared.length === 1")
+    expect(error).to_be_hidden()
 
 
 def test_a_saved_piece_reopens_as_it_was(page_wide, scratch_app_url):

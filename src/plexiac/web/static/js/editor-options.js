@@ -23,6 +23,7 @@ function remember(values) {
 export function createOptions({ sheet, itemId, href, position, size, offsetMs, onChange, onShift }) {
   const state = { position, size, offsetMs };
   const output = sheet.querySelector("#shift");
+  const problem = sheet.querySelector("#timing-error");
   let queue = Promise.resolve();
 
   function paint() {
@@ -40,9 +41,12 @@ export function createOptions({ sheet, itemId, href, position, size, offsetMs, o
     try {
       await fetchJSON(href(`/api/items/${itemId}/offset`), { method: "PUT", body: { sub_offset_ms: wanted }, retries: 1 });
     } catch {
+      problem.textContent = "Couldn't change the timing";
+      problem.hidden = false;
       announce("Couldn't change the timing");
       return;
     }
+    problem.hidden = true;
     state.offsetMs = wanted;
     paint();
     onShift(wanted - previous);

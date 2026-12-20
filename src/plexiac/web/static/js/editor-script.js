@@ -36,9 +36,18 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
     return li;
   }
 
+  // Redrawing replaces every row, so the focused row and the scroll position are put back afterwards: a person who
+  // tapped or tabbed to a line keeps their place when more lines load.
   function draw() {
+    const active = list.contains(document.activeElement) ? document.activeElement : null;
+    const key = active?.dataset.seq ? `[data-seq="${active.dataset.seq}"]`
+      : active?.dataset.gap ? `[data-gap="${active.dataset.gap}"]` : null;
+    const scroller = list.closest(".lines");
+    const top = scroller ? scroller.scrollTop : 0;
     list.replaceChildren(...scriptRows(all).map(row));
     current = null;
+    if (scroller) scroller.scrollTop = top;
+    if (key) list.querySelector(key)?.focus({ preventScroll: true });
   }
 
   async function fetchLines(query) {

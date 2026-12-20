@@ -75,6 +75,25 @@ def _edit_data(html: str) -> dict:
     return json.loads(re.search(r'id="edit-data">(.*?)</script>', html, re.S).group(1))
 
 
+async def test_the_editor_learns_from_sec_fetch_site_whether_it_was_opened_from_this_site(env):
+    client, _, ids, _ = env
+    path = f"/edit/{ids['episode']}?t=3300"
+    same = await client.get(path, headers={"Sec-Fetch-Site": "same-origin"})
+    direct = await client.get(path, headers={"Sec-Fetch-Site": "none"})
+    bare = await client.get(path)
+    assert [_edit_data(r.text)["fromSite"] for r in (same, direct, bare)] == [True, False, False]
+    assert "Sec-Fetch-Site" in same.headers["vary"]
+
+
+async def test_the_scrubber_has_room_when_the_duration_is_unknown(env):
+    client, app, ids, _ = env
+    app.state.con.execute("UPDATE item SET duration_ms = 0 WHERE id = ?", (ids["episode"],))
+    app.state.con.commit()
+    html = (await client.get(f"/edit/{ids['episode']}?t=5000")).text
+    tag = re.search(r'<input class="under"[^>]*>', html).group(0)
+    assert 'min="0" max="17000" step="1" value="5000"' in tag
+
+
 async def test_editor_page_for_an_episode(env):
     client, _, ids, _ = env
     r = await client.get(f"/edit/{ids['episode']}?t=3300")
@@ -86,8 +105,11 @@ async def test_editor_page_for_an_episode(env):
     assert data["item"]["where"] == "Harbor Lights \u00b7 S02 E05"
     assert data["caption"] == 'Never trust a <b>robot</b> & "friends"' and data["captionAuto"] is True
     assert [c["seq"] for c in data["lines"]][:2] == [0, 1] and data["more_after"] is False and data["more_before"] is False
-    assert "&lt;b&gt;robot" in html or "\\u003cb\\u003erobot" in html          # the caption is escaped in the box and in the data
-    assert f'src="/api/frame?item={ids["episode"]}&amp;t=3300&amp;h=720"' in html or f"item={ids['episode']}&t=3300" in html
+    box = re.search(r'<textarea[^>]*id="caption"[^>]*>(.*?)</textarea>', html, re.S).group(1)
+    assert box == "Never trust a &lt;b&gt;robot&lt;/b&gt; &amp; &#34;friends&#34;"        # escaped in the box itself
+    block = re.search(r'<script type="application/json" id="edit-data">(.*?)</script>', html, re.S).group(1)
+    assert "<b>" not in block and "\\u003cb\\u003erobot" in block                        # and in the data block
+    assert re.search(rf'<noscript><img src="/api/frame\?item={ids["episode"]}&amp;t=3300&amp;h=720" alt="Frame at [^"]+"', html)
     assert 'data-act="share"' in html and 'data-act="copy"' in html and 'data-act="save"' in html
     assert html.count('class="btn main"') == 1 and ">Options<" in html and ">Random<" in html
     assert 'href="/random"' in html and "The editor needs JavaScript." in html

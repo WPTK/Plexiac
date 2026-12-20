@@ -10,13 +10,12 @@ import sqlite3
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from plexiac import models
 from plexiac.crawler.worker import WAITING
-from plexiac.index import timing
 from plexiac.web import api
 from plexiac.web.params import Whole
 from plexiac.web.render import env, render, url
@@ -27,7 +26,6 @@ router = APIRouter()
 PAGE_SIZE = 20
 SHOW_TOP = 8            # values listed before "Show all"
 FILTER_BOX_FROM = 12    # facets with more values than this get a type-to-filter box
-CUE_RADIUS = 6
 
 FACET_LABELS = {
     "library": "Library", "kind": "Type", "show": "Show", "season": "Season", "decade": "Decade", "year": "Year",
@@ -362,36 +360,9 @@ async def facets_fragment(request: Request) -> Response:
     return render(request, "_facets.html", view=view, oob=False)
 
 
-# ---- scene ---------------------------------------------------------------------------------------------------------
+# ---- the old scene address -----------------------------------------------------------------------------------------
 
-def _scene_data(request: Request, item_id: int, t: int) -> dict:
-    try:
-        item = api.item(request, item_id)
-    except api.ApiError:
-        raise HTTPException(404, "That episode or film is not in the index.") from None
-    con: sqlite3.Connection = request.app.state.readers.get()
-    off = item["sub_offset_ms"] or 0
-    around = timing.seq_at(con, item_id, t, off)
-    if around is None:
-        first = con.execute("SELECT seq FROM cue WHERE item_id = ? ORDER BY seq LIMIT 1", (item_id,)).fetchone()
-        around = first["seq"] if first else None
-    cues = api.cues(request, item_id, around, CUE_RADIUS)["cues"] if around is not None else []
-    around = around or 0
-    current = next((c["seq"] for c in cues if c["seq"] == around), None)
-    for c in cues:
-        c["mid"] = (c["start_ms"] + c["end_ms"]) // 2
-        c["current"] = c["seq"] == current
-    return {"item": item, "cues": cues, "t": t}
-
-
-@router.get("/scene/{item}", response_class=HTMLResponse)
-async def scene_page(request: Request, item: Whole, t: Whole = 0) -> HTMLResponse:
-    t = max(0, t)
-    data = await run_in_threadpool(_scene_data, request, item, t)
-    return render(request, "scene.html", title=data["item"]["title"], nav="search", **data)
-
-
-@router.get("/scene/{item}/cues", response_class=HTMLResponse)
-async def scene_cues(request: Request, item: Whole, t: Whole = 0) -> HTMLResponse:
-    data = await run_in_threadpool(_scene_data, request, item, max(0, t))
-    return render(request, "_cues.html", **data)
+@router.get("/scene/{item}")
+async def scene_page(request: Request, item: Whole, t: Whole = 0) -> Response:
+    """The old scene address; the editor lives at /edit."""
+    return RedirectResponse(url(request, f"/edit/{item}?t={max(0, t)}"), status_code=308)

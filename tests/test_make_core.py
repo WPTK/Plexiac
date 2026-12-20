@@ -1,6 +1,7 @@
 """The editor's pure helpers (static/js/make-core.js), run under Node when it is installed."""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -63,7 +64,8 @@ assert.equal(c.safeFileName("A: b/c", "jpg"), "A b c.jpg");
 """
 
 
-@pytest.mark.skipif(shutil.which("node") is None, reason="node is not installed")
+@pytest.mark.skipif(shutil.which("node") is None and not os.environ.get("CI"),
+                    reason="node is not installed (on CI a missing node fails the test instead)")
 def test_make_core_under_node(tmp_path: Path):
     core = Path(pages_make.__file__).parent / "static" / "js" / "make-core.js"
     script = tmp_path / "check.mjs"

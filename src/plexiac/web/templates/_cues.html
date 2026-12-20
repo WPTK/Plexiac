@@ -1,9 +1,0 @@
-<ol class="cues" id="cue-list" data-item="{{ item.id }}">
-  {% for c in cues %}
-  <li data-seq="{{ c.seq }}" data-start="{{ c.start_ms }}" data-end="{{ c.end_ms }}" data-mid="{{ c.mid }}">
-    <a href="{{ url('/scene/' ~ item.id) }}?t={{ c.mid }}"{% if c.current %} aria-current="true"{% endif %}><span class="tc">{{ c.start_ms|tc }}</span><span class="cue-text" dir="auto">{{ c.text }}</span></a>
-  </li>
-  {% else %}
-  <li class="muted">This item has no lines in the index.</li>
-  {% endfor %}
-</ol>

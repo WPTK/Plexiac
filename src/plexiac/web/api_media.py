@@ -581,7 +581,10 @@ async def _store_upload(request: Request, cfg: Any, data: Path, mime: str, kind:
             return None
         label = title or (_item_label(con, item) if item else None) or "Saved item"
         return _save(con, cfg, kind=kind, title=label, item_id=item, params=params, data=data, mime=mime)
-    entry = await _db(request, work)
+    try:
+        entry = await _db(request, work)
+    except ValueError as e:                 # a file larger than the whole saved limit
+        return _fail(422, str(e))
     if entry is None:
         return _fail(404, "There is no such item.")
     return JSONResponse(entry, status_code=201)
@@ -628,7 +631,7 @@ async def _save_render(request: Request, raw: dict) -> Response:
         def store(con: sqlite3.Connection) -> dict:
             label = (title or "").strip() or _item_label(con, item) or "Saved item"
             return _save(con, cfg, kind=source, title=label, item_id=item, params=params, data=data, mime=mime,
-                         thumb=thumb)
+                         thumb=thumb, reuse=True)
         async with _ctx(request).gates.decode.enter():          # the thumbnail is decoded here
             return JSONResponse(await _db(request, store), status_code=201)
     return await _serve(request, work)

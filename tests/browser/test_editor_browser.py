@@ -5,6 +5,7 @@ logs a console error."""
 from __future__ import annotations
 
 import contextlib
+import itertools
 import json
 import re
 from urllib.parse import parse_qs, urlsplit
@@ -99,6 +100,24 @@ def test_one_name_and_one_word_per_action_in_the_options_sheet(page_phone, app_u
     assert "File" not in words, "the File row belongs to the GIF step"
 
 
+def test_sheet_buttons_and_script_rows_are_44_px_at_phone_width(page_phone, app_url):
+    page = page_phone
+    open_editor(page, app_url)
+    expect(page.locator("#script button").first).to_be_visible()
+    rows = page.locator("#script button:visible")
+    assert rows.count() > 0
+    for el in rows.all():
+        box = el.bounding_box()
+        assert box["height"] >= 44 and box["width"] >= 44, ("script row", el.inner_text(), box)
+    page.locator("[data-open-sheet=options]").click()
+    expect(page.locator("#options")).to_be_visible()
+    buttons = page.locator("#options button:visible")
+    assert buttons.count() == 9
+    for el in buttons.all():
+        box = el.bounding_box()
+        assert box["height"] >= 44 and box["width"] >= 44, ("sheet button", el.inner_text(), box)
+
+
 # --- the address and the picture ----------------------------------------------------------------------------------------
 
 def test_the_picture_is_the_finished_file_and_the_address_keeps_the_moment(page_phone, app_url):
@@ -145,6 +164,7 @@ def test_a_picture_that_cannot_be_made_says_so_once_and_try_again_works(page_pho
     state["fail"] = False
     page.locator("#pic-retry").click()
     expect(page.locator("#pic-fail")).to_be_hidden()
+    expect(page.locator("#caption")).to_be_focused()            # focus was on the hidden button: it moves on
     wait_for_picture(page)
     assert page.locator("#pic").get_attribute("src") != before
     page.unroute("**/api/meme")
@@ -168,13 +188,17 @@ def test_typing_cancels_the_earlier_request_and_no_stale_picture_arrives_late(pa
             return
         route.continue_()
 
+    page.evaluate("""() => { window.__signals = []; const real = window.fetch.bind(window);
+      window.fetch = (input, init) => { if (init?.signal && String(input).endsWith('/api/meme')) window.__signals.push(init.signal);
+        return real(input, init); }; }""")
     page.route("**/api/meme", slow_first)
     box = page.locator("#caption")
     box.fill("a")
     page.wait_for_function("() => document.querySelector('#pic-fail').hidden")
     page.wait_for_timeout(400)                         # shorter than nothing in the app: the debounce is 150 ms
+    shown = page.locator("#pic").get_attribute("src")
     box.fill("final words")
-    page.wait_for_function("() => document.getElementById('pic').alt.includes('final words')")
+    page.wait_for_function("src => document.getElementById('pic').src !== src", arg=shown)    # the final picture, not 'a'
     wait_for_picture(page)
     for late in held:
         with contextlib.suppress(Exception):           # the page cancelled it: that is the point
@@ -182,7 +206,25 @@ def test_typing_cancels_the_earlier_request_and_no_stale_picture_arrives_late(pa
     page.wait_for_load_state("networkidle")
     assert page.evaluate("document.getElementById('pic').naturalWidth") > 1, "the stale 1x1 picture was shown"
     assert sent[-1] == "final words"
+    aborted = page.evaluate("window.__signals.map((signal) => signal.aborted)")
+    assert aborted[0] is True and aborted[-1] is False, f"the earlier request was not aborted: {aborted}"
     page.unroute("**/api/meme")
+
+
+def test_quick_typing_makes_one_request_for_the_final_text(page_wide, app_url):
+    page = page_wide
+    open_editor(page, app_url)
+    texts: list[str] = []
+    page.on("request", lambda r: texts.append((json.loads(r.post_data)["boxes"] or [{"text": ""}])[0]["text"])
+            if r.url.endswith("/api/meme") and r.method == "POST" else None)
+    page.locator("#caption").fill("")
+    wait_for_picture(page)
+    texts.clear()
+    page.locator("#caption").press_sequentially("abcdef")        # no delay between the keys: well inside 150 ms
+    page.wait_for_function("() => document.getElementById('pic').alt.includes('abcdef')")
+    wait_for_picture(page)
+    page.wait_for_load_state("networkidle")
+    assert texts == ["abcdef"], texts
 
 
 def test_a_busy_answer_is_retried_and_the_picture_still_arrives(page_wide, app_url):
@@ -210,7 +252,7 @@ def test_the_caption_is_the_line_with_speaker_dashes_removed_and_an_empty_box_me
     page = page_wide
     open_editor(page, app_url, t=5000)
     line = page.locator("#script .cur span").inner_text()
-    assert page.locator("#caption").input_value() == re.sub(r"\s+-\s+", "\n", re.sub(r"^-\s*", "", line)) or line.startswith("-") is False
+    assert page.locator("#caption").input_value() == re.sub(r"\s+-\s+", "\n", re.sub(r"^-\s*", "", line))
     with page.expect_request(lambda r: r.url.endswith("/api/meme")) as request:
         page.locator("#caption").fill("")
     assert json.loads(request.value.post_data)["boxes"] == []
@@ -299,9 +341,19 @@ def test_one_tap_on_a_chevron_is_one_real_frame_and_holding_repeats_then_slides(
     assert abs(address_t(page) - 3000) <= 1
     box = forward.bounding_box()
     page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.evaluate("""() => { window.__seen = []; const range = document.getElementById('scrubber');
+      window.__timer = setInterval(() => { const v = Number(range.value), last = window.__seen.at(-1);
+        if (!last || last.v !== v) window.__seen.push({ v, at: performance.now() }); }, 15); }""")
     page.mouse.down()
     page.wait_for_timeout(2200)                           # the waiting here is the hold itself
     page.mouse.up()
+    seen = page.evaluate("() => { clearInterval(window.__timer); return window.__seen; }")
+    steps = [round(b["v"] - a["v"]) for a, b in itertools.pairwise(seen)]
+    by_seconds = [i for i, d in enumerate(steps) if abs(d) >= 1000]
+    assert by_seconds, f"holding never went second by second: {steps}"
+    assert by_seconds[0] >= 3, f"the hold went by whole seconds at once: {steps}"
+    assert all(abs(d - frame_ms) <= 1 for d in steps[:by_seconds[0]]), f"frame by frame comes first: {steps}"
+    assert all(abs(d - 1000) <= 1 for d in steps[by_seconds[0]:by_seconds[0] + 3])
     page.wait_for_function("t => Number(new URL(location.href).searchParams.get('t')) > t + 3000", arg=3000)
     wait_for_picture(page)
 
@@ -381,7 +433,7 @@ def test_the_current_line_is_marked_and_a_tap_on_a_line_moves_the_scrubber_and_f
     stamp = other.locator("time").inner_text()
     other.click()
     expect(page.locator("#script .cur")).to_have_text(re.compile(re.escape(stamp)))
-    assert page.locator("#caption").input_value().replace("\n", " ") in re.sub(r"\s*-\s+", " ", text).strip() + " " or True
+    assert page.locator("#caption").input_value() == re.sub(r"\s+-\s+", "\n", re.sub(r"^-\s*", "", text))
     assert address_t(page) // 1000 in range(int(stamp.split(":")[0]) * 60 + int(stamp.split(":")[1]) - 1,
                                              int(stamp.split(":")[0]) * 60 + int(stamp.split(":")[1]) + 5)
     wait_for_picture(page)
@@ -402,6 +454,28 @@ def test_more_lines_load_as_the_head_moves_past_what_is_loaded(page_wide, app_ur
     assert any("after=" in u for u in requests)
 
 
+def test_loading_more_lines_keeps_the_focused_row_and_the_scroll_position(page_wide, app_url):
+    page = page_wide
+    open_editor(page, app_url)
+    kept = page.evaluate("""async () => {
+      const src = document.querySelector('script[src*="editor.js"]').src.replace('editor.js', 'editor-script.js');
+      const { createScript } = await import(src);
+      const scroller = document.createElement('div');
+      const list = document.createElement('ol');
+      scroller.className = 'lines';
+      scroller.append(list);
+      document.body.append(scroller);
+      const lines = [0, 1, 2].map((seq) => ({ seq, start_ms: seq * 2000, end_ms: seq * 2000 + 1500, text: 'line ' + seq }));
+      const script = createScript({ list, itemId: 1, href: (p) => p, moreBefore: false, moreAfter: false, onPick() {}, lines });
+      list.querySelector('[data-seq="1"]').focus();
+      script.shift(250);                                 // redraws every row
+      const active = document.activeElement;
+      scroller.remove();
+      return active?.dataset.seq ?? null;
+    }""")
+    assert kept == "1", "a redraw dropped the keyboard focus"
+
+
 def test_a_long_silence_is_one_dim_row_that_can_be_tapped(page_wide, app_url):
     page = page_wide
     open_editor(page, app_url)
@@ -418,7 +492,7 @@ def test_a_long_silence_is_one_dim_row_that_can_be_tapped(page_wide, app_url):
       return { rows: [...list.children].map((li) => li.className || 'line'), gap: gap.textContent, picked };
     }""")
     assert rows["rows"] == ["line", "gap", "line", "line"]
-    assert rows["gap"] == "0:0330 s" or rows["gap"].endswith("30 s")
+    assert rows["gap"] == "0:0330 s"          # the time, then the length of the silence
     assert rows["picked"] == [{"gap": True, "t": 18000}]
 
 
@@ -501,21 +575,27 @@ def test_focus_order_is_back_random_scrubber_caption_send_options_script(page_wi
 
 
 def test_the_back_arrow_returns_to_the_results_when_they_are_the_page_before(page_wide, app_url):
-    """The app now sends Referrer-Policy: no-referrer, so the page before is unknown to the editor. This test gives the
-    results page the policy the editor needs (same-origin), which is the change asked of the shell layer."""
+    """Under the app's real Referrer-Policy (no-referrer) the editor learns from Sec-Fetch-Site that it was opened from
+    a page of this site, and the arrow goes back."""
     page = page_wide
-
-    def same_origin_policy(route):
-        response = route.fetch()
-        route.fulfill(response=response, headers={**response.headers, "referrer-policy": "same-origin"})
-
-    page.route(re.compile(r"/search\?q=you"), same_origin_policy)
     page.goto(f"{app_url}/search?q=you", wait_until="domcontentloaded")
     page.evaluate(f"location.href = '/edit/{ITEM}?t=5000'")
     page.locator("#script button").first.wait_for()
     page.locator("[data-back]").click()
     page.wait_for_url(re.compile(r"/search\?q=you"), wait_until="commit")
-    page.unroute(re.compile(r"/search\?q=you"))
+
+
+def test_the_stage_keeps_one_box_when_the_first_picture_arrives(page_phone, app_url):
+    page = page_phone
+    page.goto(f"{app_url}/edit/{ITEM}?t=5000", wait_until="domcontentloaded")
+    page.locator("#script button").first.wait_for()
+    before = page.locator("figure.pic").bounding_box()
+    track_before = page.locator("#track").bounding_box()["y"]
+    wait_for_picture(page)
+    after = page.locator("figure.pic").bounding_box()
+    assert (before["width"], before["height"]) == (after["width"], after["height"])
+    assert page.locator("#track").bounding_box()["y"] == track_before, "the scrubber moved when the picture arrived"
+    assert page.locator("#pic").evaluate("el => getComputedStyle(el).objectFit") == "contain"
 
 
 def test_the_back_arrow_goes_home_when_the_editor_was_opened_directly(page_wide, app_url):
