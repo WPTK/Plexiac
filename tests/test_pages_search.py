@@ -151,7 +151,7 @@ async def test_files_step_notice_and_not_connected(site):
     site.app.state.con.commit()
     html = (await site.get("/search")).text
     assert "cannot read your files" in html and 'href="/setup"' in html
-    site.app.state.cfg = dataclasses.replace(site.app.state.cfg)
+    connection.clear(site.app.state.con)
     r = await site.get("/", follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "/setup"
 

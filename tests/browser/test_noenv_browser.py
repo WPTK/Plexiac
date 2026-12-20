@@ -5,15 +5,20 @@ from __future__ import annotations
 import re
 
 import pytest
+from axe_playwright_python.sync_playwright import Axe
 from playwright.sync_api import expect
 
-from .conftest import PAGES
+from .conftest import PAGES, PHONE, WIDE
 
 pytestmark = pytest.mark.browser
 
 BANNED = re.compile(r"\b(please|simply|just|easily|quickly|now|successfully|oops|sorry|invalid|we|our|your|click|utilise|etc)\b",
                     re.I)
 JARGON = re.compile(r"(?i)\b(host header|cidr|env|environment|restart|reverse proxy|variable)\b")
+
+
+AXE = Axe()
+OPTIONS = {"runOnly": {"type": "tag", "values": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]}, "resultTypes": ["violations"]}
 
 
 def words(text: str) -> int:
@@ -83,6 +88,9 @@ def test_the_first_visit_to_settings_tells_the_server_this_devices_time_zone(bro
     context = browser.new_context(timezone_id="America/New_York", locale="en-US")
     page = context.new_page()
     try:
+        page.goto(scratch_app_url + "/settings/web")          # an earlier test may have stored a zone already: clear it
+        page.evaluate("async () => { await fetch('/api/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, "
+                      "body: JSON.stringify({time_zone: ''})}); }")
         with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/settings")):
             page.goto(scratch_app_url + "/settings")
         zone = page.evaluate("async () => (await (await fetch('/api/settings')).json()).time_zone")
@@ -111,5 +119,29 @@ def test_a_time_element_is_shown_in_the_readers_own_zone_and_keeps_its_plain_tex
 
 
 def test_the_web_address_pages_are_in_the_page_list():
-    assert {"web-address", "web-address-error"} <= {c.name for c in PAGES}
+    assert {"web-address"} <= {c.name for c in PAGES}
 
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@pytest.mark.parametrize("filled", [False, True])
+def test_the_page_and_its_error_state_pass_axe_and_reflow(browser, scratch_app_url, scheme, filled):
+    for size, mobile in ((PHONE, True), (WIDE, False), ({"width": 320, "height": 640}, True)):
+        options = {"viewport": size, "color_scheme": scheme, "device_scale_factor": 1}
+        if mobile:
+            options.update(has_touch=True, is_mobile=True)
+        context = browser.new_context(**options)
+        try:
+            page = context.new_page()
+            page.goto(scratch_app_url + "/settings/web")
+            if filled:
+                page.locator("#w-hosts").fill("bad name")
+                page.locator("#w-path").fill("/a-rather-long-path-to-test-that-nothing-spills-over-the-edge")
+                page.locator("button.btn.main").click()
+                page.locator("#w-hosts-err").wait_for()
+            page.wait_for_load_state("networkidle")
+            bad = [v for v in AXE.run(page, options=OPTIONS).response["violations"] if v["impact"] in ("critical", "serious")]
+            assert not bad, [(v["id"], [n["target"] for n in v["nodes"][:2]]) for v in bad]
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), size
+        finally:
+            context.close()
