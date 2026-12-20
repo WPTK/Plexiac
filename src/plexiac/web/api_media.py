@@ -26,6 +26,7 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from starlette.datastructures import FormData
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from plexiac.lifecycle import RETRY_AFTER_S
 from plexiac.media import clip as clips
 from plexiac.media import frames, history, knobs, probe
 from plexiac.media.cache import Pins
@@ -199,6 +200,9 @@ async def _watch(request: Request, task: asyncio.Task, cancel: asyncio.Event) ->
 
 async def _serve(request: Request, work: Callable[[asyncio.Event], Awaitable[Response]]) -> Response:
     """Run `work(cancel)`; a client that goes away sets `cancel`, which stops the FFmpeg processes it started."""
+    if getattr(request.app.state, "media_closing", False):      # the stop has begun cancelling: no new render may start
+        return _fail(503, "Plexiac is shutting down. Try again in a moment.",
+                     {"Retry-After": RETRY_AFTER_S, "Connection": "close"})
     cancel = asyncio.Event()
     task = asyncio.ensure_future(work(cancel))
     running: set = request.app.state.media_tasks

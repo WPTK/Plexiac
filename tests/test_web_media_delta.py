@@ -79,3 +79,23 @@ async def test_the_gate_lets_in_its_size_and_refuses_the_next():
             async with gate.enter():
                 pass
     assert gate.inside == 0
+
+
+async def test_a_render_requested_while_the_stop_is_cancelling_is_refused_with_503(env):  # noqa: F811
+    from plexiac.web.media_wiring import cancel_media_work
+    client, app, ids = env
+    release = asyncio.Event()
+    real_close = app.state.media.crops.close
+
+    async def slow_close():
+        await release.wait()                 # the stop is in progress, before it has looked at the running requests
+        await real_close()
+    app.state.media.crops.close = slow_close
+    stopping = asyncio.ensure_future(cancel_media_work(app))
+    await asyncio.sleep(0.05)
+    r = await client.get("/api/frame", params={"item": ids["ok"], "t": 1000})
+    release.set()
+    await stopping
+    assert r.status_code == 503
+    assert r.headers["Retry-After"]
+    assert not app.state.media_tasks
