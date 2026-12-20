@@ -185,13 +185,18 @@ class Guard:
         allowed = self._loads_404.get(response.url, 0)
         assert allowed, f"no 404 load of {response.url} was seen"
         about = [text for text, url in self._sources if url == response.url and text in self.problems]
-        if engine_name() == "chromium":   # shortcut: WebKit's logging of a main-frame 404 is unconfirmed; allow zero there until a run shows it
+        if engine_name() == "chromium":
             assert about, f"no console error about {response.url} was logged for the 404 document: {self.problems}"
+        elif not about:
+            # WebKit logs the 404 of the page's own document too, but may leave the message's source URL empty.
+            about = [text for text, url in self._sources if not url and text in self.problems]
         for text in about[:allowed]:
             self.problems.remove(text)
 
     def check(self) -> None:
-        assert not self.problems, "browser reported problems:\n" + "\n".join(self.problems)
+        where = dict(self._sources)
+        assert not self.problems, "browser reported problems:\n" + "\n".join(
+            f"{text}  [source: {where.get(text) or 'none given'}]" for text in self.problems)
 
 
 def _page(browser, **options) -> Iterator:
