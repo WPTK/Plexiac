@@ -1,0 +1,246 @@
+"""Share links: one saved file, uploaded to the owner's bucket under a random name, served from there.
+
+The app only ever makes outgoing requests. It uploads a file the owner chose to share (PutObject), deletes it when the
+piece is removed (DeleteObject), and builds the address `<public address>/<Name>.<ext>`. Nothing from the internet
+reaches the app: the public address is served by a separate Worker (deploy/links-worker.js) that can read the bucket.
+
+Off unless all five settings are filled in. When off, nothing here makes a request.
+
+The signer is AWS Signature Version 4 written with the standard library, so there is no new dependency. A request
+carries the file bytes and their content type and nothing else: no title, caption, id or other metadata, and a
+neutral user agent. The secret is never logged, never put in a message and never in a repr.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import logging
+import re
+import secrets
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from urllib.parse import parse_qsl, quote, urlsplit
+
+import httpx
+
+from plexiac import settings
+
+log = logging.getLogger("plexiac.links")
+
+REGION = "auto"
+SERVICE = "s3"
+USER_AGENT = "s3-client"
+ALPHABET = "0123456789abcdefghjkmnpqrstvwxyz"        # 32 characters, no i, l, o or u
+TAIL = 8
+WORD_FILE = Path(__file__).parent / "data" / "eff_large_wordlist.txt"
+# A finished name that contains any of these is drawn again. Short on purpose: the tail is eight characters of a
+# 32-character alphabet, so only a few strings can form by chance; the words come from a list EFF already screened.
+BLOCKLIST = ("fuck", "shit", "cunt", "nigg", "fag", "rape", "cock", "dick", "slut", "whore", "twat", "piss", "tit",
+             "nazi", "kike", "spic", "coon", "paki", "porn", "sex")
+NAME_SHAPE = re.compile(r"^[a-z0-9]{14,64}$")        # what the Worker accepts before the extension
+TIMEOUT = httpx.Timeout(10.0, read=30.0, write=60.0)
+EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
+
+
+class LinksOff(Exception):
+    """Share links are not set up: one of the five settings is empty."""
+
+
+class LinkFailed(Exception):
+    """The bucket did not take the request. The message is one plain sentence and never holds a secret."""
+
+
+@dataclass(frozen=True)
+class LinkConfig:
+    endpoint: str
+    bucket: str
+    key_id: str
+    public_url: str
+    secret: str = field(repr=False)
+
+
+# --- the five settings ------------------------------------------------------------------------------------------
+
+def _address(value: str, what: str) -> str:
+    if not value:
+        return ""
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        raise ValueError(f"Enter {what} as a web address.") from None
+    if parts.scheme != "https" or not parts.hostname:
+        raise ValueError(f"Enter {what} starting with https://.")
+    if parts.username is not None or parts.password is not None or parts.query or parts.fragment or parts.path not in ("", "/"):
+        raise ValueError(f"Enter {what} with no path, user name or query.")
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    return f"https://{host}" + (f":{port}" if port not in (None, 443) else "")
+
+
+def check_setting(name: str, value: str) -> str:
+    """The value to store for one of the five settings, or ValueError with a plain sentence (never the value)."""
+    value = value.strip()
+    if len(value) > 300:
+        raise ValueError("This is too long.")
+    if name == "links_endpoint":
+        return _address(value, "the bucket address")
+    if name == "links_public_url":
+        return _address(value, "the public address")
+    if name == "links_bucket":
+        if value and not re.fullmatch(r"[a-z0-9][a-z0-9.\-]{1,61}[a-z0-9]", value):
+            raise ValueError("A bucket name has 3 to 63 lowercase letters, digits, dots or dashes.")
+        return value
+    if value and not re.fullmatch(r"[\x21-\x7e]{1,256}", value):
+        raise ValueError("This has a space or a character that is not allowed.")
+    return value
+
+
+def load(con) -> LinkConfig | None:
+    """The settings as one object, or None when any of the five is empty."""
+    values = {name: settings.get(con, name) for name in settings.LINK_KEYS}
+    if not all(values.values()):
+        return None
+    return LinkConfig(values["links_endpoint"], values["links_bucket"], values["links_key_id"],
+                      values["links_public_url"], values["links_secret"])
+
+
+def enabled(con) -> bool:
+    return load(con) is not None
+
+
+# --- names ------------------------------------------------------------------------------------------------------
+
+def _load_words() -> tuple[str, ...]:
+    words = []
+    for line in WORD_FILE.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            words.append(line.split("\t")[1].strip().lower().replace("-", ""))   # four words have a dash; a name has none
+    return tuple(words)
+
+
+WORDS = _load_words()
+
+
+def new_name() -> str:
+    """A link name as it is shown: two capitalised words and eight characters, like `EmberLagoon7kq2xm4p`.
+    Stored and uploaded in lowercase. Every pick is made by the secrets module; nothing else feeds it."""
+    while True:
+        name = (secrets.choice(WORDS).capitalize() + secrets.choice(WORDS).capitalize()
+                + "".join(secrets.choice(ALPHABET) for _ in range(TAIL)))
+        if not any(bad in name.lower() for bad in BLOCKLIST):
+            return name
+
+
+def object_key(name: str, ext: str) -> str:
+    return f"{name.lower()}.{ext}"
+
+
+def public_link(cfg: LinkConfig, name: str, ext: str) -> str:
+    return f"{cfg.public_url}/{name}.{ext}"
+
+
+# --- AWS Signature Version 4 ------------------------------------------------------------------------------------
+
+def _hmac(key: bytes, text: str) -> bytes:
+    return hmac.new(key, text.encode("utf-8"), hashlib.sha256).digest()
+
+
+def _canonical_query(query: str) -> str:
+    pairs = sorted((quote(k, safe="-_.~"), quote(v, safe="-_.~")) for k, v in parse_qsl(query, keep_blank_values=True))
+    return "&".join(f"{k}={v}" for k, v in pairs)
+
+
+def signature(*, method: str, path: str, query: str, headers: dict[str, str], payload_hash: str, region: str,
+              service: str, secret: str, stamp: str) -> tuple[str, str]:
+    """(signed header names, hex signature) for one request. `headers` holds exactly the headers to sign, `stamp` is
+    the request time as 20130524T000000Z. S3 style: the path is encoded once and not normalised."""
+    names = sorted(h.lower() for h in headers)
+    lowered = {h.lower(): " ".join(v.split()) for h, v in headers.items()}
+    canonical = "\n".join([method, quote(path, safe="/-_.~"), _canonical_query(query),
+                           "".join(f"{n}:{lowered[n]}\n" for n in names), ";".join(names), payload_hash])
+    day = stamp[:8]
+    scope = f"{day}/{region}/{service}/aws4_request"
+    to_sign = "\n".join(["AWS4-HMAC-SHA256", stamp, scope, hashlib.sha256(canonical.encode("utf-8")).hexdigest()])
+    key = _hmac(_hmac(_hmac(_hmac(("AWS4" + secret).encode("utf-8"), day), region), service), "aws4_request")
+    return ";".join(names), hmac.new(key, to_sign.encode("utf-8"), hashlib.sha256).hexdigest()
+
+
+def _signed_headers(cfg: LinkConfig, method: str, key: str, payload_hash: str, content_type: str | None,
+                    now: datetime | None = None) -> dict[str, str]:
+    """The headers for one request to `<endpoint>/<bucket>/<key>`, Authorization included."""
+    parts = urlsplit(cfg.endpoint)
+    stamp = (now or datetime.now(UTC)).strftime("%Y%m%dT%H%M%SZ")
+    headers = {"host": parts.netloc, "x-amz-content-sha256": payload_hash, "x-amz-date": stamp}
+    if content_type:
+        headers["content-type"] = content_type
+    path = f"/{cfg.bucket}/{key}"
+    names, sig = signature(method=method, path=path, query="", headers=headers, payload_hash=payload_hash,
+                           region=REGION, service=SERVICE, secret=cfg.secret, stamp=stamp)
+    scope = f"{stamp[:8]}/{REGION}/{SERVICE}/aws4_request"
+    headers["authorization"] = f"AWS4-HMAC-SHA256 Credential={cfg.key_id}/{scope}, SignedHeaders={names}, Signature={sig}"
+    headers["user-agent"] = USER_AGENT
+    return headers
+
+
+# --- upload and delete ------------------------------------------------------------------------------------------
+
+def _send(cfg: LinkConfig, method: str, key: str, body: bytes, content_type: str | None,
+          transport: httpx.BaseTransport | None) -> httpx.Response:
+    """One signed request; one retry when the connection fails. Never raises anything that holds a header."""
+    url = f"{cfg.endpoint}/{cfg.bucket}/{quote(key, safe='-_.~')}"
+    payload_hash = hashlib.sha256(body).hexdigest() if body else EMPTY_SHA256
+    last = ""
+    for _attempt in range(2):
+        headers = _signed_headers(cfg, method, key, payload_hash, content_type)
+        headers.pop("host")                                             # the client sets it from the address
+        try:
+            with httpx.Client(timeout=TIMEOUT, transport=transport, follow_redirects=False, trust_env=False) as client:
+                return client.request(method, url, content=body if body else None, headers=headers)
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
+            last = type(e).__name__
+        except httpx.HTTPError as e:                                    # a timeout while sending is not retried
+            last = type(e).__name__
+            break
+    log.warning("links request failed: %s", last)
+    raise LinkFailed("Could not reach the bucket.")
+
+
+def upload(cfg: LinkConfig, key: str, data: bytes, content_type: str, *, transport: httpx.BaseTransport | None = None) -> None:
+    """PutObject. Raises LinkFailed with one plain sentence when the bucket does not answer 2xx."""
+    response = _send(cfg, "PUT", key, data, content_type, transport)
+    if response.status_code // 100 != 2:
+        log.warning("links upload answered %s", response.status_code)
+        if response.status_code in (401, 403):
+            raise LinkFailed("The bucket refused the key.")
+        if response.status_code == 404:
+            raise LinkFailed("The bucket was not found.")
+        raise LinkFailed("The bucket did not take the file.")
+
+
+def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport | None = None) -> bool:
+    """DeleteObject. True when the object is gone (an object that was already gone counts); False otherwise."""
+    try:
+        response = _send(cfg, "DELETE", key, b"", None, transport)
+    except LinkFailed:
+        return False
+    if response.status_code // 100 == 2 or response.status_code == 404:
+        return True
+    log.warning("links delete answered %s", response.status_code)
+    return False
+
+
+def flush_deletes(con, *, transport: httpx.BaseTransport | None = None) -> int:
+    """Try every object still waiting to be deleted; forget the ones that are gone. Returns how many remain.
+    With links turned off the list is kept: it cannot be emptied without the key."""
+    keys = [r[0] for r in con.execute("SELECT object_key FROM link_deletes ORDER BY object_key")]
+    cfg = load(con) if keys else None
+    if cfg is None:
+        return len(keys)
+    left = 0
+    for key in keys:
+        if delete_object(cfg, key, transport=transport):
+            con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
+        else:
+            left += 1
+    return left

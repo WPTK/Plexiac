@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from plexiac.config import Config
-from plexiac.media import knobs, paths, selftest
+from plexiac.media import knobs, links, paths, selftest
 from plexiac.media.cache import DiskCache
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import Runner
@@ -53,6 +53,14 @@ def clean_pending(directory: Path) -> int:
     return removed
 
 
+def _retry_link_deletes(connect: Any) -> None:
+    con = connect()
+    try:
+        links.flush_deletes(con)
+    finally:
+        con.close()
+
+
 async def start_media(app: Any, cfg: Config) -> None:
     """Build the runner, cache and context from the settings; needs `app.state.con_factory`."""
     connect = app.state.con_factory
@@ -64,6 +72,7 @@ async def start_media(app: Any, cfg: Config) -> None:
         con.close()
     await asyncio.to_thread(clean_scratch, cfg.data_dir / "tmp")      # before the first request can use it
     await asyncio.to_thread(clean_pending, cfg.saved_dir)
+    await asyncio.to_thread(_retry_link_deletes, connect)            # objects whose piece is gone and whose delete failed
     runner = Runner(workers)
     cache = DiskCache(connect, cfg.cache_dir, cap_bytes)
     await asyncio.to_thread(cache.reconcile)

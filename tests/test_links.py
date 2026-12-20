@@ -1,0 +1,612 @@
+"""Share links: names, the SigV4 signer, upload and delete against a fake bucket, the route, and the delete queue.
+
+The fake bucket checks every request the way a real one does: it recomputes the signature from what it received and
+the secret it was given, and compares the body with the payload hash the request claims."""
+from __future__ import annotations
+
+import ast
+import hashlib
+import io
+import re
+import threading
+from collections import Counter
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+import httpx
+import pytest
+from PIL import Image
+
+from plexiac import db, settings
+from plexiac.config import Config
+from plexiac.media import history, links
+from plexiac.web.app import create_app
+from test_web_api import FakeCrawler, FakeSearcher
+
+KEY_ID = "AKIDEXAMPLE0000000001"
+SECRET = "s3cr3t-key-that-must-never-leak-9f2c1d"
+BUCKET = "links-bucket"
+ENDPOINT = "https://storage.example"
+PUBLIC = "https://links.example"
+
+
+def gif_bytes(color=(200, 30, 30)) -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", (64, 36), color).save(out, "GIF")
+    return out.getvalue()
+
+
+# --- a bucket that checks signatures -------------------------------------------------------------------------------
+
+class FakeBucket:
+    """Stands in for the bucket. `handle` answers like S3 does: 200 and 204 on success, 403 on a bad signature."""
+
+    def __init__(self, secret: str = SECRET, key_id: str = KEY_ID, bucket: str = BUCKET) -> None:
+        self.secret, self.key_id, self.bucket = secret, key_id, bucket
+        self.objects: dict[str, tuple[bytes, str]] = {}
+        self.requests: list[httpx.Request] = []
+        self.fail_next = 0              # answer 500 to this many requests
+        self.down = False               # refuse every connection
+
+    def verify(self, request: httpx.Request, body: bytes) -> str | None:
+        """None when the signature is right, otherwise what is wrong."""
+        auth = request.headers.get("authorization", "")
+        m = re.fullmatch(r"AWS4-HMAC-SHA256 Credential=([^/]+)/(\d{8})/auto/s3/aws4_request, "
+                         r"SignedHeaders=([a-z0-9;\-]+), Signature=([0-9a-f]{64})", auth)
+        if not m:
+            return "no usable Authorization header"
+        key_id, day, signed, given = m.groups()
+        if key_id != self.key_id:
+            return "unknown key"
+        stamp = request.headers["x-amz-date"]
+        if not stamp.startswith(day):
+            return "date mismatch"
+        claimed = request.headers["x-amz-content-sha256"]
+        if claimed != hashlib.sha256(body).hexdigest():
+            return "payload hash does not match the body"
+        headers = {name: request.headers[name] for name in signed.split(";")}
+        _, expected = links.signature(method=request.method, path=request.url.raw_path.decode().split("?")[0],
+                                      query=request.url.query.decode(), headers=headers, payload_hash=claimed,
+                                      region="auto", service="s3", secret=self.secret, stamp=stamp)
+        return None if expected == given else "signature does not match"
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        if self.down:
+            raise httpx.ConnectError("refused")
+        self.requests.append(request)
+        if self.fail_next:
+            self.fail_next -= 1
+            return httpx.Response(500)
+        body = request.read()
+        problem = self.verify(request, body)
+        if problem:
+            return httpx.Response(403, text=problem)
+        prefix = f"/{self.bucket}/"
+        path = request.url.path
+        if not path.startswith(prefix):
+            return httpx.Response(404)
+        key = path[len(prefix):]
+        if request.method == "PUT":
+            self.objects[key] = (body, request.headers.get("content-type", ""))
+            return httpx.Response(200)
+        if request.method == "DELETE":
+            self.objects.pop(key, None)
+            return httpx.Response(204)
+        return httpx.Response(405)
+
+    def transport(self) -> httpx.MockTransport:
+        return httpx.MockTransport(self.handle)
+
+
+def link_config(**over) -> links.LinkConfig:
+    values = dict(endpoint=ENDPOINT, bucket=BUCKET, key_id=KEY_ID, public_url=PUBLIC, secret=SECRET)
+    values.update(over)
+    return links.LinkConfig(**values)
+
+
+def turn_on(con) -> None:
+    for name, value in (("links_endpoint", ENDPOINT), ("links_bucket", BUCKET), ("links_key_id", KEY_ID),
+                        ("links_secret", SECRET), ("links_public_url", PUBLIC)):
+        settings.set(con, name, value)
+
+
+# --- the signer ---------------------------------------------------------------------------------------------------
+
+EXAMPLE_SECRET = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY"      # the documented example key of the AWS guide
+EMPTY = hashlib.sha256(b"").hexdigest()
+
+
+def test_the_signer_matches_the_published_aws_get_object_example():
+    names, sig = links.signature(
+        method="GET", path="/test.txt", query="",
+        headers={"Host": "examplebucket.s3.amazonaws.com", "Range": "bytes=0-9", "x-amz-content-sha256": EMPTY,
+                 "x-amz-date": "20130524T000000Z"},
+        payload_hash=EMPTY, region="us-east-1", service="s3", secret=EXAMPLE_SECRET, stamp="20130524T000000Z")
+    assert names == "host;range;x-amz-content-sha256;x-amz-date"
+    assert sig == "f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41"
+
+
+def test_the_signer_matches_the_published_aws_put_object_example():
+    body = hashlib.sha256(b"Welcome to Amazon S3.").hexdigest()
+    names, sig = links.signature(
+        method="PUT", path="/test$file.text", query="",
+        headers={"Date": "Fri, 24 May 2013 00:00:00 GMT", "Host": "examplebucket.s3.amazonaws.com",
+                 "x-amz-date": "20130524T000000Z", "x-amz-storage-class": "REDUCED_REDUNDANCY",
+                 "x-amz-content-sha256": body},
+        payload_hash=body, region="us-east-1", service="s3", secret=EXAMPLE_SECRET, stamp="20130524T000000Z")
+    assert names == "date;host;x-amz-content-sha256;x-amz-date;x-amz-storage-class"
+    assert sig == "98ad721746da40c64f1a55b78f14c238d841ea1380cd77a1b5971af0ece108bd"
+
+
+def test_the_signer_matches_the_published_aws_query_example():
+    _, sig = links.signature(
+        method="GET", path="/", query="lifecycle",
+        headers={"Host": "examplebucket.s3.amazonaws.com", "x-amz-content-sha256": EMPTY,
+                 "x-amz-date": "20130524T000000Z"},
+        payload_hash=EMPTY, region="us-east-1", service="s3", secret=EXAMPLE_SECRET, stamp="20130524T000000Z")
+    assert sig == "fea454ca298b7da1c68078a5d1bdbfbbe0d65c699e0f91ac7a200a0136783543"
+
+
+# --- names --------------------------------------------------------------------------------------------------------
+
+def test_the_word_list_is_the_eff_large_list_without_dashes():
+    assert len(links.WORDS) == 7776
+    assert all(re.fullmatch(r"[a-z]{3,9}", w) for w in links.WORDS)
+    assert "dropdown" in links.WORDS and "yoyo" in links.WORDS
+    assert len(set(links.ALPHABET)) == 32 and links.ALPHABET == "0123456789abcdefghjkmnpqrstvwxyz"
+
+
+def test_a_name_has_the_shape_the_worker_accepts():
+    for _ in range(300):
+        name = links.new_name()
+        key = links.object_key(name, "gif")
+        assert re.fullmatch(r"[a-z0-9]{14,64}\.gif", key), key
+        assert links.NAME_SHAPE.fullmatch(name.lower())
+        assert re.fullmatch(r"(?:[A-Z][a-z]{2,8}){2}[0-9a-hjkmnp-tv-z]{8}", name), name
+
+
+def test_a_name_is_shown_with_capitals_and_stored_in_lowercase():
+    name = links.new_name()
+    assert name != name.lower() and name[0].isupper()
+    assert links.object_key(name, "mp4") == name.lower() + ".mp4"
+    assert links.public_link(link_config(), name, "gif") == f"{PUBLIC}/{name}.gif"
+
+
+def test_only_the_secrets_module_feeds_a_name():
+    source = Path(links.__file__).read_text(encoding="utf-8")
+    tree = ast.parse(source)
+    imported = {a.name.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.Import) for a in n.names}
+    imported |= {n.module.split(".")[0] for n in ast.walk(tree) if isinstance(n, ast.ImportFrom) and n.module}
+    assert "random" not in imported and "time" not in imported and "uuid" not in imported
+    fn = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "new_name")
+    used = {n.id for n in ast.walk(fn) if isinstance(n, ast.Name)} | {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute)}
+    assert "secrets" in used
+    assert not used & {"random", "time", "uuid", "hashlib", "hash", "id", "datetime", "os", "urandom", "getrandbits"}, used
+    assert {n.attr for n in ast.walk(fn) if isinstance(n, ast.Attribute) and isinstance(n.value, ast.Name)
+            and n.value.id == "secrets"} == {"choice"}
+
+
+def test_ten_thousand_names_never_repeat_and_the_tail_uses_the_whole_alphabet():
+    names = [links.new_name() for _ in range(10_000)]
+    assert len({n.lower() for n in names}) == 10_000
+    seen = [set() for _ in range(links.TAIL)]
+    for name in names:
+        for position, char in enumerate(name[-links.TAIL:]):
+            seen[position].add(char)
+    for position, chars in enumerate(seen):
+        assert chars == set(links.ALPHABET), (position, set(links.ALPHABET) - chars)
+    firsts = Counter(n[:3] for n in names)
+    assert len(firsts) > 500                         # the first word is spread over the list, not stuck on a few
+
+
+def test_a_name_with_a_blocked_substring_is_drawn_again(monkeypatch):
+    draws = iter(["fuck", "ember", *"0" * 8,                   # blocked
+                  "lagoon", "river", *"1" * 8])               # fine
+    monkeypatch.setattr(links.secrets, "choice", lambda _seq: next(draws))
+    assert links.new_name() == "LagoonRiver11111111"
+
+
+def test_a_blocked_substring_across_the_word_boundary_is_caught(monkeypatch):
+    draws = iter(["shi", "tty", *"2" * 8, "lagoon", "river", *"3" * 8])
+    monkeypatch.setattr(links.secrets, "choice", lambda _seq: next(draws))
+    assert links.new_name() == "LagoonRiver33333333"
+
+
+# --- the five settings --------------------------------------------------------------------------------------------
+
+def test_links_are_off_until_all_five_settings_are_set(con):
+    assert links.load(con) is None and not links.enabled(con)
+    for name in ("links_endpoint", "links_bucket", "links_key_id", "links_secret"):
+        settings.set(con, name, {"links_endpoint": ENDPOINT, "links_bucket": BUCKET, "links_key_id": KEY_ID,
+                                 "links_secret": SECRET}[name])
+        assert not links.enabled(con), name
+    settings.set(con, "links_public_url", PUBLIC)
+    assert links.enabled(con)
+
+
+@pytest.mark.parametrize("name, value", [
+    ("links_endpoint", "http://storage.example"), ("links_endpoint", "https://storage.example/bucket"),
+    ("links_endpoint", "https://user:pw@storage.example"), ("links_endpoint", "ftp://storage.example"),
+    ("links_endpoint", "storage.example"), ("links_endpoint", "https://storage.example?x=1"),
+    ("links_public_url", "http://links.example"), ("links_public_url", "https://links.example/a"),
+    ("links_bucket", "UPPER"), ("links_bucket", "a"), ("links_bucket", "has space"), ("links_bucket", "a/b"),
+    ("links_key_id", "has space"), ("links_secret", "has space"), ("links_secret", "x" * 400)])
+def test_a_bad_value_is_refused_with_a_sentence_that_does_not_repeat_it(con, name, value):
+    with pytest.raises(ValueError) as e:
+        settings.set(con, name, value)
+    assert value not in str(e.value) or len(value) < 4
+    assert len(str(e.value).split()) <= 20
+
+
+def test_good_values_are_cleaned_and_stored(con):
+    settings.set(con, "links_endpoint", " https://Storage.Example:443/ ")
+    settings.set(con, "links_public_url", "https://links.example/")
+    settings.set(con, "links_endpoint", "https://storage.example:8443")
+    assert settings.get(con, "links_public_url") == "https://links.example"
+    assert settings.get(con, "links_endpoint") == "https://storage.example:8443"
+    settings.set(con, "links_endpoint", "")                 # empty is allowed: it turns the feature off
+    assert settings.get(con, "links_endpoint") == ""
+
+
+def test_the_secret_is_never_in_all_or_in_a_repr(con):
+    settings.set(con, "links_secret", SECRET)
+    everything = settings.all(con)
+    assert "links_secret" not in everything and everything["links_secret_set"] is True
+    assert SECRET not in repr(everything)
+    turn_on(con)
+    assert SECRET not in repr(links.load(con))
+
+
+# --- upload and delete against a fake bucket ----------------------------------------------------------------------
+
+def test_upload_sends_the_file_its_type_and_nothing_else():
+    bucket = FakeBucket()
+    data = gif_bytes()
+    links.upload(link_config(), "ember.gif", data, "image/gif", transport=bucket.transport())
+    assert bucket.objects == {"ember.gif": (data, "image/gif")}
+    (request,) = bucket.requests
+    assert request.method == "PUT" and request.url.path == f"/{BUCKET}/ember.gif"
+    assert request.headers["user-agent"] == links.USER_AGENT
+    assert {k.lower() for k in request.headers} == {"host", "content-type", "content-length", "x-amz-content-sha256",
+                                                    "x-amz-date", "authorization", "user-agent",
+                                                    "accept", "accept-encoding", "connection"}      # the last three: the HTTP client's own
+    assert SECRET not in str(request.headers) and SECRET.encode() not in request.content
+
+
+def test_a_wrong_secret_is_refused_by_the_bucket_with_one_plain_sentence():
+    bucket = FakeBucket()
+    with pytest.raises(links.LinkFailed) as e:
+        links.upload(link_config(secret="a-different-secret"), "x.gif", b"gif", "image/gif", transport=bucket.transport())
+    assert str(e.value) == "The bucket refused the key." and bucket.objects == {}
+
+
+def test_a_failing_bucket_and_an_unreachable_one_both_raise_a_plain_sentence():
+    bucket = FakeBucket()
+    bucket.fail_next = 2
+    with pytest.raises(links.LinkFailed, match="did not take the file"):
+        links.upload(link_config(), "x.gif", b"gif", "image/gif", transport=bucket.transport())
+    bucket.down = True
+    with pytest.raises(links.LinkFailed, match="Could not reach the bucket"):
+        links.upload(link_config(), "x.gif", b"gif", "image/gif", transport=bucket.transport())
+
+
+def test_one_retry_on_a_connection_error_and_no_more():
+    bucket = FakeBucket()
+    calls = []
+    inner = bucket.handle
+
+    def flaky(request):
+        calls.append(1)
+        if len(calls) == 1:
+            raise httpx.ConnectError("reset")
+        return inner(request)
+    links.upload(link_config(), "x.gif", b"gif", "image/gif", transport=httpx.MockTransport(flaky))
+    assert len(calls) == 2 and "x.gif" in bucket.objects
+    calls.clear()
+
+    def dead(request):
+        calls.append(1)
+        raise httpx.ConnectError("down")
+    with pytest.raises(links.LinkFailed):
+        links.upload(link_config(), "y.gif", b"gif", "image/gif", transport=httpx.MockTransport(dead))
+    assert len(calls) == 2
+
+
+def test_delete_removes_the_object_and_counts_a_missing_one_as_gone():
+    bucket = FakeBucket()
+    links.upload(link_config(), "x.gif", b"gif", "image/gif", transport=bucket.transport())
+    assert links.delete_object(link_config(), "x.gif", transport=bucket.transport()) is True
+    assert bucket.objects == {}
+    assert links.delete_object(link_config(), "x.gif", transport=bucket.transport()) is True
+    assert links.delete_object(link_config(secret="wrong"), "x.gif", transport=bucket.transport()) is False
+
+
+def test_the_upload_works_over_a_real_socket_too():
+    bucket = FakeBucket()
+
+    class Handler(BaseHTTPRequestHandler):
+        def _go(self):
+            body = self.rfile.read(int(self.headers.get("content-length") or 0))
+            request = httpx.Request(self.command, f"http://{self.headers['host']}{self.path}", headers=dict(self.headers.items()),
+                                    content=body)
+            answer = bucket.handle(request)
+            self.send_response(answer.status_code)
+            self.send_header("content-length", "0")
+            self.end_headers()
+        do_PUT = do_DELETE = _go
+
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        cfg = link_config(endpoint=f"http://127.0.0.1:{server.server_address[1]}")
+        links.upload(cfg, "real.gif", b"GIF89a", "image/gif")
+        assert bucket.objects["real.gif"][0] == b"GIF89a"
+        assert links.delete_object(cfg, "real.gif") is True and bucket.objects == {}
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+# --- history: the link of a saved piece, and the end of it --------------------------------------------------------
+
+@pytest.fixture
+def home(tmp_path, con):
+    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0)
+    return con, cfg
+
+
+def keep_gif(con, cfg, color=(200, 30, 30)) -> int:
+    return history.save(con, cfg, kind="clip", title="A gif", item_id=None, params={}, data=gif_bytes(color), mime="image/gif")
+
+
+def test_the_first_call_uploads_and_stores_the_name_and_the_next_returns_the_same_link(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    first = history.link(con, cfg, saved, transport=bucket.transport())
+    assert re.fullmatch(rf"{re.escape(PUBLIC)}/(?:[A-Z][a-z]+){{2}}[0-9a-z]{{8}}\.gif", first), first
+    stored = con.execute("SELECT link_name FROM saved WHERE id = ?", (saved,)).fetchone()[0]
+    assert first == f"{PUBLIC}/{stored}.gif"
+    assert list(bucket.objects) == [stored.lower() + ".gif"]
+    again = history.link(con, cfg, saved, transport=bucket.transport())
+    assert again == first and len(bucket.requests) == 1               # nothing uploaded the second time
+
+
+def test_the_object_holds_the_saved_file_and_nothing_about_the_piece(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    con.execute("UPDATE saved SET title = 'Private Title', params = '{\"caption\": \"secret words\"}'")
+    history.link(con, cfg, saved, transport=bucket.transport())
+    (request,) = bucket.requests
+    wire = str(request.headers) + str(request.url)
+    name = con.execute("SELECT link_name FROM saved WHERE id = ?", (saved,)).fetchone()[0]
+    assert "Private" not in wire and "secret words" not in wire
+    assert request.url.path == f"/{BUCKET}/{name.lower()}.gif"        # the path is the random name and nothing else
+    body, content_type = next(iter(bucket.objects.values()))
+    assert body == (cfg.saved_dir / f"{saved}.gif").read_bytes() and content_type == "image/gif"
+
+
+def test_a_failed_upload_stores_no_name(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    bucket.down = True
+    saved = keep_gif(con, cfg)
+    with pytest.raises(links.LinkFailed):
+        history.link(con, cfg, saved, transport=bucket.transport())
+    assert con.execute("SELECT link_name FROM saved WHERE id = ?", (saved,)).fetchone()[0] is None
+    bucket.down = False
+    assert history.link(con, cfg, saved, transport=bucket.transport()).startswith(PUBLIC)
+
+
+def test_off_and_unknown_are_told_apart(home):
+    con, cfg = home
+    saved = keep_gif(con, cfg)
+    with pytest.raises(links.LinksOff):
+        history.link(con, cfg, saved)
+    turn_on(con)
+    with pytest.raises(KeyError):
+        history.link(con, cfg, 9999)
+
+
+def test_removing_the_piece_deletes_the_object(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    keeper, doomed = keep_gif(con, cfg, (1, 2, 3)), keep_gif(con, cfg, (9, 9, 9))
+    history.link(con, cfg, keeper, transport=bucket.transport())
+    history.link(con, cfg, doomed, transport=bucket.transport())
+    assert len(bucket.objects) == 2
+    assert history.delete(con, cfg, doomed, transport=bucket.transport()) is True
+    assert len(bucket.objects) == 1
+    assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+    assert con.execute("SELECT link_name FROM saved WHERE id = ?", (keeper,)).fetchone()[0].lower() + ".gif" in bucket.objects
+
+
+def test_a_piece_without_a_link_deletes_with_no_request(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    assert history.delete(con, cfg, saved, transport=bucket.transport()) is True and bucket.requests == []
+
+
+def test_a_failed_object_delete_still_removes_the_row_and_is_retried_at_the_next_delete(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    first, second = keep_gif(con, cfg, (1, 1, 1)), keep_gif(con, cfg, (2, 2, 2))
+    history.link(con, cfg, first, transport=bucket.transport())
+    history.link(con, cfg, second, transport=bucket.transport())
+    bucket.down = True
+    assert history.delete(con, cfg, first, transport=bucket.transport()) is True
+    assert con.execute("SELECT COUNT(*) FROM saved WHERE id = ?", (first,)).fetchone()[0] == 0     # the row is gone
+    assert len(bucket.objects) == 2 and con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 1
+    bucket.down = False
+    assert history.delete(con, cfg, second, transport=bucket.transport()) is True                    # the next delete
+    assert bucket.objects == {} and con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+
+
+def test_the_list_is_worked_through_at_start(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    bucket.down = True
+    history.delete(con, cfg, saved, transport=bucket.transport())
+    assert links.flush_deletes(con, transport=bucket.transport()) == 1        # still down: it stays on the list
+    bucket.down = False
+    assert links.flush_deletes(con, transport=bucket.transport()) == 0
+    assert bucket.objects == {}
+
+
+def test_the_list_waits_while_links_are_turned_off(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    bucket.down = True
+    history.delete(con, cfg, saved, transport=bucket.transport())
+    settings.set(con, "links_secret", "")
+    bucket.down = False
+    before = len(bucket.requests)
+    assert links.flush_deletes(con, transport=bucket.transport()) == 1 and len(bucket.requests) == before
+
+
+def test_a_row_is_removed_in_one_place_only():
+    """Pruning (the editor's save-on-make) must go through history.delete, so a link can never outlive its piece."""
+    source = Path(history.__file__).read_text(encoding="utf-8")
+    assert len(re.findall(r"DELETE FROM saved\b", source)) == 1
+    tree = ast.parse(source)
+    owner = next(f for f in tree.body if isinstance(f, ast.FunctionDef) and "DELETE FROM saved " in ast.unparse(f))
+    assert owner.name == "delete"
+
+
+def test_a_link_made_while_the_piece_was_removed_is_not_left_in_the_bucket(home, monkeypatch):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    real_upload = links.upload
+
+    def upload_then_remove(*args, **kw):
+        real_upload(*args, **kw)
+        con.execute("DELETE FROM saved WHERE id = ?", (saved,))        # the piece goes while the file is on its way
+    monkeypatch.setattr(links, "upload", upload_then_remove)
+    with pytest.raises(KeyError):
+        history.link(con, cfg, saved, transport=bucket.transport())
+    assert bucket.objects == {}
+
+
+def test_the_migration_adds_one_nullable_unique_column(con):
+    cols = {r["name"]: r for r in con.execute("PRAGMA table_info(saved)")}
+    assert cols["link_name"]["notnull"] == 0
+    assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'saved_link_name' AND sql LIKE '%UNIQUE%'").fetchone()[0] == 1
+    assert db.MIGRATIONS[-1] == db.SCHEMA_V3
+
+
+# --- the route ----------------------------------------------------------------------------------------------------
+
+@pytest.fixture
+async def site(tmp_path):
+    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0)
+    app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
+    bucket = FakeBucket()
+    app.state.links_transport = bucket.transport()
+    async with app.router.lifespan_context(app):
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            yield client, app, bucket, cfg
+
+
+def _saved(app, cfg) -> int:
+    return keep_gif(app.state.con, cfg)
+
+
+async def test_off_answers_409_and_sends_nothing(site):
+    client, app, bucket, cfg = site
+    saved = _saved(app, cfg)
+    r = await client.post(f"/api/saved/{saved}/link")
+    assert r.status_code == 409 and "error" in r.json() and bucket.requests == []
+
+
+async def test_unknown_id_is_404(site):
+    client, app, bucket, _ = site
+    turn_on(app.state.con)
+    assert (await client.post("/api/saved/424242/link")).status_code == 404
+    assert bucket.requests == []
+
+
+async def test_the_route_makes_the_link_once(site):
+    client, app, bucket, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    first = await client.post(f"/api/saved/{saved}/link")
+    assert first.status_code == 200 and first.json()["url"].startswith(PUBLIC + "/") and first.json()["url"].endswith(".gif")
+    second = await client.post(f"/api/saved/{saved}/link")
+    assert second.json() == first.json() and len(bucket.requests) == 1
+    assert SECRET not in first.text
+
+
+async def test_a_failed_upload_is_502_with_one_sentence_and_nothing_is_stored(site):
+    client, app, bucket, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    bucket.down = True
+    r = await client.post(f"/api/saved/{saved}/link")
+    assert r.status_code == 502 and r.json() == {"error": "Could not reach the bucket."}
+    assert app.state.con.execute("SELECT link_name FROM saved WHERE id = ?", (saved,)).fetchone()[0] is None
+    assert SECRET not in r.text
+
+
+async def test_removing_through_the_api_ends_the_link(site):
+    client, app, bucket, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    await client.post(f"/api/saved/{saved}/link")
+    assert len(bucket.objects) == 1
+    assert (await client.delete(f"/api/saved/{saved}")).status_code == 204
+    assert bucket.objects == {}
+
+
+async def test_a_cross_site_request_cannot_make_a_link(site):
+    client, app, bucket, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    r = await client.post(f"/api/saved/{saved}/link", headers={"Origin": "https://elsewhere.example"})
+    assert r.status_code == 403 and bucket.requests == []
+
+
+async def test_the_secret_is_write_only_through_the_api(site):
+    client, _, _, _ = site
+    r = await client.put("/api/settings", json={"links_secret": SECRET, "links_bucket": BUCKET})
+    assert r.status_code == 200 and SECRET not in r.text and r.json()["links_secret_set"] is True
+    assert "links_secret" not in r.json()
+    got = await client.get("/api/settings")
+    assert SECRET not in got.text and got.json()["links_secret_set"] is True
+    bad = await client.put("/api/settings", json={"links_secret": "has a space inside"})
+    assert bad.status_code == 422 and "has a space inside" not in bad.text
+
+
+async def test_the_secret_is_not_logged_by_a_failing_upload(site, caplog):
+    client, app, bucket, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    bucket.fail_next = 2
+    with caplog.at_level("DEBUG"):
+        await client.post(f"/api/saved/{saved}/link")
+    assert SECRET not in caplog.text and KEY_ID not in caplog.text
+
+
+async def test_nothing_is_sent_when_links_are_off_even_for_a_delete(site):
+    client, app, bucket, cfg = site
+    saved = _saved(app, cfg)
+    assert (await client.delete(f"/api/saved/{saved}")).status_code == 204
+    assert bucket.requests == []

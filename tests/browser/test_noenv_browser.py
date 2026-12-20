@@ -31,8 +31,8 @@ def test_the_page_has_one_filled_button_three_labelled_fields_and_few_words(page
     page = page_phone
     page.goto(app_url + "/settings/web")
     assert page.locator(".btn.main").count() == 1
-    assert page.locator("input[type=text]").count() == 3
-    for field in page.locator("input[type=text]").all():
+    assert page.locator("input[type=text]:not([id^=l-])").count() == 3        # the Links part is checked in test_links_browser.py
+    for field in page.locator("input[type=text]:not([id^=l-])").all():
         assert field.bounding_box()["height"] >= 44
         assert page.locator(f"label:has(#{field.get_attribute('id')})").count() == 1      # a visible label
     for box in page.locator("button, a.btn").all():
@@ -40,7 +40,7 @@ def test_the_page_has_one_filled_button_three_labelled_fields_and_few_words(page
     assert page.locator("p:not(.row):not(.note):not(.problem)").count() == 0             # no helper sentence
     text = page.locator("main").inner_text()
     assert not BANNED.search(text) and not JARGON.search(text), text
-    assert words(text) <= 12, text
+    assert words(text.split("Links")[0] + "Save") <= 12, text                     # everything above the Links part
     for label in page.locator(".btn, label span").all_inner_texts():
         assert words(label) <= 3 and not label.endswith("."), label
 
@@ -59,9 +59,8 @@ def test_a_value_saves_with_the_keyboard_alone_and_is_announced(page_wide, scrat
     page.goto(scratch_app_url + "/settings/web")
     page.locator("#w-hosts").focus()
     page.keyboard.type("keyboard.example")
-    page.keyboard.press("Tab")
-    page.keyboard.press("Tab")
-    page.keyboard.press("Tab")
+    for _ in range(3 + 5):                      # proxy, path, then the five boxes of the Links part
+        page.keyboard.press("Tab")
     expect(page.locator("button.btn.main")).to_be_focused()
     with page.expect_navigation():
         page.keyboard.press("Enter")

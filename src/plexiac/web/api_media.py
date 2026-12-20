@@ -28,7 +28,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from plexiac.lifecycle import RETRY_AFTER_S
 from plexiac.media import clip as clips
-from plexiac.media import frames, history, knobs, probe
+from plexiac.media import frames, history, knobs, links, probe
 from plexiac.media.cache import Pins
 from plexiac.media.caption import compose_still
 from plexiac.media.context import MediaContext
@@ -687,10 +687,28 @@ async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     return FileResponse(path, media_type=JPEG, headers={"Cache-Control": "private, max-age=86400"})
 
 
+@router.post("/api/saved/{saved_id}/link")
+async def saved_link(request: Request, saved_id: Whole) -> Response:
+    """The share link of a saved piece. The first call uploads the file to the owner's bucket; later calls answer the
+    same address. Nothing is stored when the upload fails. 409 when links are not set up."""
+    cfg = _ctx(request).cfg
+    transport = getattr(request.app.state, "links_transport", None)      # a test's stand-in for the bucket
+    try:
+        address = await _db(request, lambda con: history.link(con, cfg, saved_id, transport=transport))
+    except KeyError:
+        return _fail(404, "There is no such saved item.")
+    except links.LinksOff:
+        return _fail(409, "Links are not turned on. Fill in the Links part of Settings, Web address.")
+    except links.LinkFailed as e:
+        return _fail(502, str(e))
+    return JSONResponse({"url": address})
+
+
 @router.delete("/api/saved/{saved_id}")
 async def saved_delete(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
-    if not await _db(request, lambda con: history.delete(con, cfg, saved_id)):
+    transport = getattr(request.app.state, "links_transport", None)
+    if not await _db(request, lambda con: history.delete(con, cfg, saved_id, transport=transport)):
         return _fail(404, "There is no such saved item.")
     return Response(status_code=204)
 

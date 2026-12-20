@@ -13,7 +13,7 @@ from PIL import Image
 
 from plexiac import db
 from plexiac.config import Config
-from plexiac.media import knobs
+from plexiac.media import knobs, links
 from plexiac.media.imagesafe import load_rgb
 
 EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "video/mp4": "mp4"}
@@ -130,13 +130,56 @@ def thumb(con: sqlite3.Connection, cfg: Config, saved_id: int) -> Path | None:
     return _inside(cfg, row["thumb_path"]) if row["thumb_path"] else None
 
 
-def delete(con: sqlite3.Connection, cfg: Config, saved_id: int) -> bool:
-    """Remove the row and both files. False when there was no such entry."""
-    row = con.execute("SELECT path, thumb_path FROM saved WHERE id = ?", (saved_id,)).fetchone()
+def delete(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None) -> bool:
+    """Remove the row and both files, and end its share link. False when there was no such entry.
+
+    This is the only place a saved row is removed, by the user and by pruning alike. A link ends with its piece:
+    the object's name goes onto a list in the same transaction as the row, then the list is worked through. A
+    delete the bucket does not accept stays on the list and is tried again at start and at the next delete."""
+    row = con.execute("SELECT path, thumb_path, link_name, mime FROM saved WHERE id = ?", (saved_id,)).fetchone()
     if row is None:
         return False
     for rel in (row["path"], row["thumb_path"]):
         if rel:
             _inside(cfg, rel).unlink(missing_ok=True)
-    con.execute("DELETE FROM saved WHERE id = ?", (saved_id,))
+    with db.transaction(con):
+        con.execute("DELETE FROM saved WHERE id = ?", (saved_id,))
+        if row["link_name"]:
+            con.execute("INSERT OR IGNORE INTO link_deletes(object_key) VALUES (?)",
+                        (links.object_key(row["link_name"], EXTENSIONS[row["mime"]]),))
+    links.flush_deletes(con, transport=transport)
     return True
+
+
+def link(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None) -> str:
+    """The share link of a saved piece, made the first time it is asked for.
+
+    The first call draws a name, uploads the file, and only then stores the name; a failed upload stores nothing.
+    Later calls return the same address and upload nothing. Raises KeyError (no such piece), links.LinksOff (the
+    settings are not filled in) or links.LinkFailed (the bucket did not take the file)."""
+    links_cfg = links.load(con)
+    entry, path = get(con, cfg, saved_id)                  # KeyError first: an unknown id is a 404 even with links off
+    if links_cfg is None:
+        raise links.LinksOff("Links are not set up.")
+    ext = EXTENSIONS[entry["mime"]]
+    if entry["link_name"]:
+        return links.public_link(links_cfg, entry["link_name"], ext)
+    try:
+        data = path.read_bytes()
+    except OSError:
+        raise links.LinkFailed("The saved file is missing.") from None
+    name = links.new_name()
+    while con.execute("SELECT 1 FROM saved WHERE lower(link_name) = ?", (name.lower(),)).fetchone():
+        name = links.new_name()                            # a name already in use is never overwritten
+    key = links.object_key(name, ext)
+    links.upload(links_cfg, key, data, entry["mime"], transport=transport)
+    with db.transaction(con):
+        current = con.execute("SELECT link_name FROM saved WHERE id = ?", (saved_id,)).fetchone()
+        if current is not None and not current["link_name"]:
+            con.execute("UPDATE saved SET link_name = ? WHERE id = ?", (name, saved_id))
+            return links.public_link(links_cfg, name, ext)
+        con.execute("INSERT OR IGNORE INTO link_deletes(object_key) VALUES (?)", (key,))   # someone else won, or it was removed
+    links.flush_deletes(con, transport=transport)
+    if current is None:
+        raise KeyError(saved_id)
+    return links.public_link(links_cfg, current["link_name"], ext)

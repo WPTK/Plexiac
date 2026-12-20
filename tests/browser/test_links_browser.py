@@ -1,0 +1,181 @@
+"""Share links in a real browser: the Links part of the Web address page (counts, words, keyboard, the error beside
+its field, that the secret is never shown) and the copy-link action in share.js (the clipboard, the live region, the
+error line)."""
+from __future__ import annotations
+
+import re
+
+import httpx
+import pytest
+from playwright.sync_api import expect
+
+from plexiac import demo
+from test_links import BUCKET, ENDPOINT, KEY_ID, PUBLIC, FakeBucket, gif_bytes
+from test_links import SECRET as BUCKET_SECRET
+
+from .conftest import Guard, serve
+
+pytestmark = pytest.mark.browser
+
+BANNED = re.compile(r"\b(please|simply|just|easily|quickly|now|successfully|oops|sorry|invalid|we|our|your|click|utilise|etc)\b",
+                    re.I)
+SECRET = "browser-test-secret-5d1e0b72"
+FIVE = {"#l-endpoint": "https://storage.example", "#l-bucket": "links-bucket", "#l-key_id": "AKIDEXAMPLE0000000001",
+        "#l-secret": SECRET, "#l-public_url": "https://links.example"}
+
+
+def words(text: str) -> int:
+    return len(re.findall(r"\S+", text))
+
+
+def test_the_links_part_has_five_labelled_fields_one_filled_button_and_no_helper_sentence(page_phone, scratch_app_url):
+    page = page_phone
+    page.goto(scratch_app_url + "/settings/web")
+    fields = page.locator("input[id^=l-]")
+    assert fields.count() == 5
+    for field in fields.all():
+        assert field.bounding_box()["height"] >= 44
+        assert page.locator(f"label:has(#{field.get_attribute('id')})").count() == 1      # a visible label
+    assert page.locator("#l-secret").get_attribute("type") == "password"
+    assert page.locator("#l-secret").get_attribute("autocomplete") == "new-password"
+    assert page.locator(".btn.main").count() == 1
+    assert page.locator("main h2").all_inner_texts() == ["Links"]
+    labels = page.locator("label span").all_inner_texts()
+    assert labels[-5:] == ["Bucket address", "Bucket name", "Access key", "Secret key", "Public address"]
+    for label in labels:
+        assert words(label) <= 4 and not label.endswith(".") and ":" not in label, label
+    assert page.locator("p:not(.row):not(.note):not(.problem)").count() == 0
+    assert not BANNED.search(page.locator("main").inner_text())
+    assert words(page.locator("main").inner_text()) <= 30
+
+
+def test_all_five_save_with_the_keyboard_turn_links_on_and_the_secret_is_never_shown(page_wide, scratch_app_url):
+    page = page_wide
+    page.goto(scratch_app_url + "/settings/web")
+    expect(page.locator("#links-state")).to_have_text("Links are off.")
+    page.locator("#l-endpoint").focus()
+    for i, (selector, value) in enumerate(FIVE.items()):
+        expect(page.locator(selector)).to_be_focused()
+        page.keyboard.type(value)
+        if i < 4:
+            page.keyboard.press("Tab")
+    page.keyboard.press("Enter")                                  # a form submits from a field
+    expect(page.locator("#web-saved")).to_have_text("Saved.")
+    expect(page.locator("#links-state")).to_have_text("Links are on.")
+    secret = page.locator("#l-secret")
+    expect(secret).to_have_value("")
+    expect(secret).to_have_attribute("placeholder", "Stored")
+    assert SECRET not in page.content()
+    assert SECRET not in page.evaluate("JSON.stringify(Array.from(document.querySelectorAll('input')).map(i => [i.value, i.placeholder]))")
+    expect(page.locator("#l-bucket")).to_have_value("links-bucket")
+    # saving again with the secret box empty keeps the secret: links stay on
+    page.locator("button.btn.main").click()
+    expect(page.locator("#links-state")).to_have_text("Links are on.")
+    page.get_by_role("button", name="Forget secret").click()
+    expect(page.locator("#links-state")).to_have_text("Links are off.")
+    expect(page.get_by_role("button", name="Forget secret")).to_have_count(0)
+    expect(page.locator("#l-secret")).not_to_have_attribute("placeholder", "Stored")
+
+
+def test_a_refused_address_is_explained_beside_its_field_and_keeps_what_was_typed(page_phone, scratch_app_url):
+    page = page_phone
+    page.goto(scratch_app_url + "/settings/web")
+    page.locator("#l-endpoint").fill("http://storage.example")
+    page.locator("#l-secret").fill(SECRET)
+    page.locator("button.btn.main").click()
+    error = page.locator("#l-endpoint-err")
+    expect(error).to_contain_text("https://")
+    assert words(error.inner_text()) <= 20
+    expect(page.locator("#l-endpoint")).to_have_attribute("aria-invalid", "true")
+    expect(page.locator("#l-endpoint")).to_have_attribute("aria-describedby", "l-endpoint-err")
+    expect(page.locator("#l-endpoint")).to_have_value("http://storage.example")
+    expect(page.locator("#l-secret")).to_have_value("")                              # a secret is never put back
+    assert SECRET not in page.content()
+
+
+# --- the copy-link action ----------------------------------------------------------------------------------------
+
+@pytest.fixture(scope="module")
+def link_site(tmp_path_factory):
+    """A server of its own whose bucket is a fake one in this process, with links on and one saved GIF."""
+    bucket = FakeBucket()
+    data = tmp_path_factory.mktemp("links-demo") / "data"
+    demo.build(data, episodes=1, limit=2, seconds=5)
+
+    def wire(app) -> None:
+        app.state.links_transport = bucket.transport()
+    with serve(data, prepare=wire) as base:
+        httpx.put(base + "/api/settings", json={"links_endpoint": ENDPOINT, "links_bucket": BUCKET, "links_key_id": KEY_ID,
+                                                "links_secret": BUCKET_SECRET, "links_public_url": PUBLIC}).raise_for_status()
+        made = httpx.post(base + "/api/saved", data={"kind": "clip", "title": "A GIF", "params": "{}"},
+                          files={"file": ("a.gif", gif_bytes(), "image/gif")})
+        made.raise_for_status()
+        yield base, made.json()["id"], bucket
+
+
+@pytest.mark.chromium_only("the clipboard permissions are a Chromium context option")
+def test_copy_link_makes_the_link_once_copies_it_and_says_so(browser, link_site):
+    base, saved_id, bucket = link_site
+    context = browser.new_context(permissions=["clipboard-read", "clipboard-write"], viewport={"width": 390, "height": 844},
+                                  has_touch=True, is_mobile=True)
+    page = context.new_page()
+    guard = Guard(page)
+    try:
+        page.goto(base + "/settings")
+        page.evaluate("""async () => {
+            window.__share = await import("/static/js/share.js");
+            const p = document.createElement("p"); p.id = "send-error"; p.hidden = true; document.body.append(p);
+        }""")
+        assert page.evaluate("window.__share.canCopyShareLink()") is True
+        done = page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})")
+        assert done is True
+        copied = page.evaluate("navigator.clipboard.readText()")
+        assert re.fullmatch(re.escape(PUBLIC) + r"/(?:[A-Z][a-z]+){2}[0-9a-z]{8}\.gif", copied), copied
+        expect(page.locator("#live")).to_have_text("Link copied")
+        expect(page.locator("#send-error")).to_be_hidden()
+        assert len(bucket.objects) == 1 and copied.rsplit("/", 1)[1].lower() in bucket.objects
+        uploads = len(bucket.requests)
+        page.evaluate("navigator.clipboard.writeText('')")
+        assert page.evaluate(f"window.__share.copyShareLink({saved_id})") is True
+        assert page.evaluate("navigator.clipboard.readText()") == copied and len(bucket.requests) == uploads   # nothing uploaded twice
+    finally:
+        context.close()
+    guard.check()
+
+
+@pytest.mark.chromium_only("the clipboard permissions are a Chromium context option")
+def test_a_failed_upload_puts_one_sentence_in_the_error_line_and_says_nothing_was_copied(browser, tmp_path_factory):
+    bucket = FakeBucket()
+    bucket.down = True
+    data = tmp_path_factory.mktemp("links-down") / "data"
+    demo.build(data, episodes=1, limit=2, seconds=5)
+
+    def wire(app) -> None:
+        app.state.links_transport = bucket.transport()
+    with serve(data, prepare=wire) as base:
+        httpx.put(base + "/api/settings", json={"links_endpoint": ENDPOINT, "links_bucket": BUCKET, "links_key_id": KEY_ID,
+                                                "links_secret": BUCKET_SECRET, "links_public_url": PUBLIC}).raise_for_status()
+        saved_id = httpx.post(base + "/api/saved", data={"kind": "clip", "title": "A GIF", "params": "{}"},
+                              files={"file": ("a.gif", gif_bytes(), "image/gif")}).json()["id"]
+        context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
+        page = context.new_page()
+        page.on("console", lambda m: None)          # the failed request is expected to log a 502 in the console
+        try:
+            page.goto(base + "/settings")
+            page.evaluate("""async () => {
+                window.__share = await import("/static/js/share.js");
+                const p = document.createElement("p"); p.id = "send-error"; p.hidden = true; document.body.append(p);
+            }""")
+            page.evaluate("navigator.clipboard.writeText('before')")
+            assert page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})") is False
+            error = page.locator("#send-error")
+            expect(error).to_be_visible()
+            expect(error).to_have_text("Could not reach the bucket.")
+            assert page.evaluate("document.getElementById('live').textContent") != "Link copied"
+            assert page.evaluate("navigator.clipboard.readText()") != PUBLIC
+            bucket.down = False                                    # and the next press works and clears the line
+            assert page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})") is True
+            expect(error).to_be_hidden()
+        finally:
+            context.close()
+

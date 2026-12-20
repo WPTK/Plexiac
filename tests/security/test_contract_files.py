@@ -352,12 +352,15 @@ def _imports(tree: ast.AST) -> set[str]:
     return out
 
 
-def test_only_the_plex_package_imports_a_network_library() -> None:
+NETWORK_FILES = ("plex/", "media/links.py")     # the Plex client, and the optional share-link upload (T19)
+
+
+def test_only_the_plex_package_and_the_link_upload_import_a_network_library() -> None:
     offenders = {}
     for path in sorted(PACKAGE.rglob("*.py")):
         rel = path.relative_to(PACKAGE).as_posix()
         hit = sorted(i for i in _imports(ast.parse(path.read_text(encoding="utf-8"))) if i in HTTP_CLIENTS)
-        if hit and not rel.startswith("plex/"):
+        if hit and not rel.startswith(NETWORK_FILES):
             offenders[rel] = hit
     assert not offenders, offenders
 

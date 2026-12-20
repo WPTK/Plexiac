@@ -40,7 +40,15 @@ DEFAULTS: dict[str, Any] = {
     "allowed_hosts": [],               # extra names the app answers to; numbers and private names always work
     "trusted_proxies": [],             # addresses or ranges whose forwarded headers are believed; empty = this machine only
     "root_path": "",                   # a sub-path a proxy serves the app under, like /plexiac
+    # share links (media/links.py): all five must be set, or the feature is off and nothing is sent anywhere
+    "links_endpoint": "",              # the bucket's S3 address, https only, no path
+    "links_bucket": "",
+    "links_key_id": "",
+    "links_secret": "",                # write-only: never shown, never returned, never logged
+    "links_public_url": "",            # the address that serves the bucket, https only, no path
 }
+LINK_KEYS = ("links_endpoint", "links_bucket", "links_key_id", "links_secret", "links_public_url")
+SECRET_KEYS = frozenset({"links_secret"})
 NETWORK_KEYS = ("allowed_hosts", "trusted_proxies", "root_path")
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
@@ -141,6 +149,9 @@ def validate(name: str, value: Any) -> Any:
     if name == "root_path":
         from plexiac import config
         return config.normalise_root_path(value)
+    if name in LINK_KEYS:
+        from plexiac.media import links
+        return links.check_setting(name, value)
     return value
 
 
@@ -151,11 +162,15 @@ def set(con: sqlite3.Connection, name: str, value: Any) -> None:
 
 
 def all(con: sqlite3.Connection) -> dict[str, Any]:
+    """Every setting and its value. A write-only secret is never in the answer: `<name>_set` says whether one is stored,
+    so no page and no API response built from this can show it."""
     out = dict(DEFAULTS)
     for key, value in con.execute("SELECT key, value FROM meta WHERE key LIKE 'setting:%'"):
         name = key[len("setting:"):]
         if name in DEFAULTS:       # a stored value for a setting that no longer exists (default_layout) is ignored
             out[name] = json.loads(value)
+    for name in SECRET_KEYS:
+        out[name + "_set"] = bool(out.pop(name))
     return out
 
 

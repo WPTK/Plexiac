@@ -135,7 +135,20 @@ CREATE TABLE saved(
 );
 """
 
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2]
+SCHEMA_V3 = """
+-- A share link: the random name of the object uploaded for a saved piece (shown with capitals, matched without).
+-- Added by the optional links feature; NULL until someone asks for a link.
+ALTER TABLE saved ADD COLUMN link_name TEXT;
+CREATE UNIQUE INDEX saved_link_name ON saved(lower(link_name)) WHERE link_name IS NOT NULL;
+
+-- Objects in the bucket whose piece is gone and whose delete has not succeeded yet. Retried at start and on the
+-- next delete.
+CREATE TABLE link_deletes(
+    object_key TEXT PRIMARY KEY               -- lowercase "<name>.<ext>"
+);
+"""
+
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]
 
 
 class UnsupportedSqlite(RuntimeError):

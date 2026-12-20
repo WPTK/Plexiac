@@ -2,6 +2,11 @@
 {% from "_ui.html" import page_bar %}
 {% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/admin.css') }}">{% endblock %}
 {% block bar %}{{ page_bar("Web address", url('/settings')) }}{% endblock %}
+{% macro links_field(id, label, type="text", placeholder="", autocomplete="off") -%}
+    <label class="field"><span>{{ label }}</span>
+      <input id="l-{{ id }}" name="{{ id }}" type="{{ type }}" autocomplete="{{ autocomplete }}" spellcheck="false" autocapitalize="none" placeholder="{{ placeholder }}"{% if type != "password" %} value="{{ values[id] }}"{% endif %}{% if errors[id] %} aria-invalid="true" aria-describedby="l-{{ id }}-err"{% endif %}></label>
+    {% if errors[id] %}<p class="problem" id="l-{{ id }}-err"><span class="vh">Error: </span>{{ errors[id] }}</p>{% endif %}
+{%- endmacro %}
 {% block main %}
 <div class="plain">
   {% if saved %}<p class="note" id="web-saved" role="status" data-announce="Saved.">Saved.</p>{% endif %}
@@ -15,7 +20,14 @@
     <label class="field"><span>Path</span>
       <input id="w-path" name="path" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="/plexiac" value="{{ values.path }}"{% if errors.path %} aria-invalid="true" aria-describedby="w-path-err"{% endif %}></label>
     {% if errors.path %}<p class="problem" id="w-path-err"><span class="vh">Error: </span>{{ errors.path }}</p>{% endif %}
-    <div class="acts"><button class="btn main" type="submit">Save</button></div>
+    <h2 id="links-head">Links</h2>
+    <p class="note" id="links-state">{% if links_on() %}Links are on.{% else %}Links are off.{% endif %}</p>
+    {{ links_field("endpoint", "Bucket address", "url") }}
+    {{ links_field("bucket", "Bucket name", "text") }}
+    {{ links_field("key_id", "Access key") }}
+    {{ links_field("secret", "Secret key", "password", "Stored" if secret_set else "", "new-password") }}
+    {{ links_field("public_url", "Public address", "url") }}
+    <div class="acts"><button class="btn main" type="submit">Save</button>{% if secret_set %}<button class="btn quiet" type="submit" name="forget_secret" value="1">Forget secret</button>{% endif %}</div>
   </form>
 </div>
 {% endblock %}

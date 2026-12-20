@@ -78,6 +78,38 @@ function absolute(path) {
   return new URL(path, window.location.href).href;
 }
 
+/** True when this browser can put text on the clipboard. "Copy link" is left out of the page when it cannot. */
+export function canCopyShareLink() {
+  return capabilities().copyText;
+}
+
+/** Copy the share link of one saved piece: ask the app for it (the first time the app uploads the file), put it on
+ *  the clipboard and say "Link copied". One sentence goes in `errorEl` when it fails. Resolves to true or false.
+ *
+ *  The clipboard is written from the tap with a promise for the text, so Safari accepts it after the wait. */
+export async function copyShareLink(saveId, { errorEl = null, root = document.body.dataset.root || "/" } = {}) {
+  const say = (message) => { if (errorEl) { errorEl.textContent = message; errorEl.hidden = !message; } };
+  say("");
+  clearStatus();
+  const address = fetchJSON(`${root}api/saved/${encodeURIComponent(saveId)}/link`, { method: "POST", key: "share-link", retries: 0 })
+    .then((answer) => answer.url);
+  try {
+    if (typeof ClipboardItem !== "undefined" && typeof navigator.clipboard?.write === "function") {
+      const text = address.then((url) => new Blob([url], { type: "text/plain" }));
+      await navigator.clipboard.write([new ClipboardItem({ "text/plain": text })]);
+    } else {
+      await navigator.clipboard.writeText(await address);
+    }
+  } catch (error) {
+    const fromApp = await address.then(() => null, (e) => e);
+    if (fromApp?.aborted) return false;
+    say(fromApp ? fromApp.message : "Could not copy the link.");
+    return false;
+  }
+  announce("Link copied");
+  return true;
+}
+
 export function initOutputBar(root, options) {
   const opts = { ...options };
   const q = (act) => root.querySelector(`[data-act="${act}"]`);
