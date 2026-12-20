@@ -139,6 +139,14 @@ class Searcher:
             ids, counts = self.engine.match_phrase(fixed, prefix)
             if len(ids):
                 return _Match("corrected", fixed, ids, counts)
+        # While typing, a misspelled last word matches nothing as a stem, so the submitted search would find what the
+        # live one does not. Only when the stem starts no vocabulary word at all is it a typo; then try the whole text
+        # as complete words. This runs on the zero-result path only.
+        if prefix and not exact and words and not len(self.engine.match_phrase(words[-1:], True)[0]):
+            for fixed in candidates(words, self.engine, self._get_speller()):
+                ids, counts = self.engine.match_phrase(fixed, False)
+                if len(ids):
+                    return _Match("corrected", fixed, ids, counts)
         if len(words) >= 2:
             ids, scores, lower_bound = self.engine.match_near(words, near_distance)
             if len(ids):

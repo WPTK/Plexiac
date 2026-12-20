@@ -96,6 +96,15 @@ async def test_user_text_is_escaped(site):
     check_page(scene_title.text)
 
 
+async def test_typing_a_misspelled_word_shows_the_same_correction_notice(site):
+    typing = (await site.get("/search", params={"q": "harbr", "prefix": "1"}, headers=HX)).text
+    assert 'Showing results for &#34;harbor&#34;' in typing and "Nothing found" not in typing
+    still_typing = (await site.get("/search", params={"q": "harb", "prefix": "1"}, headers=HX)).text
+    assert "Showing results for" not in still_typing and "Nothing found" not in still_typing    # a stem is left alone
+    exact = (await site.get("/search", params={"q": "harbr", "prefix": "1", "exact": "1"}, headers=HX)).text
+    assert "Nothing found" in exact
+
+
 async def test_notices(site):
     corrected = (await site.get("/search", params={"q": "harbr"}, headers=HX)).text
     assert 'Showing results for &#34;harbor&#34;' in corrected and "Nothing was found for &#34;harbr&#34;" in corrected

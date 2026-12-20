@@ -227,3 +227,58 @@ def test_cache_holds_at_most_64_matches(con, engine, lib):
     for i in range(80):
         s.search(f"word{i}", {})
     assert len(s._cache) == 64
+
+
+# ---- D1: typing a misspelled last word --------------------------------------------------------------------------
+
+def _typing_library(con, engine, lib):
+    film(con, engine, lib, "B Film", "Stop kidding around")       # the speller only offers words found in two items
+    a = film(con, engine, lib, "A Film", "Are you kidding me?", "No, I am not kidding.", "Anybody home")
+    store.refresh_vocab(con, engine)
+    return a
+
+
+def test_typing_a_misspelled_last_word_is_corrected_like_a_submitted_search(con, engine, lib):
+    a = _typing_library(con, engine, lib)
+    live = Searcher(con, engine).search("are you kiding", {}, prefix=True)
+    sent = Searcher(con, engine).search("are you kiding", {})
+    assert (live.mode, live.used_text, ids(live)) == ("corrected", "are you kidding", [a])
+    assert live.corrected == [{"from": "kiding", "to": "kidding"}] == sent.corrected
+    assert (sent.mode, ids(sent)) == ("corrected", [a])
+
+
+def test_a_single_misspelled_word_while_typing_is_corrected(con, engine, lib):
+    a = _typing_library(con, engine, lib)
+    live = Searcher(con, engine).search("kiding", {}, prefix=True)
+    assert live.mode == "corrected" and a in ids(live) and len(ids(live)) == 2
+
+
+def test_a_last_word_that_starts_a_vocabulary_word_is_never_rewritten(con, engine, lib):
+    a = _typing_library(con, engine, lib)
+    for typed in ("are you kidd", "are you kid", "are you k"):
+        live = Searcher(con, engine).search(typed, {}, prefix=True)
+        assert (live.mode, ids(live)) == ("exact", [a]), typed
+    stays = Searcher(con, engine).search("zebra kidd", {}, prefix=True)
+    assert stays.corrected == [] or all(c["from"] != "kidd" for c in stays.corrected)
+
+
+def test_exact_turns_the_typing_correction_off(con, engine, lib):
+    _typing_library(con, engine, lib)
+    live = Searcher(con, engine).search("are you kiding", {}, prefix=True, exact=True)
+    assert live.mode == "none" and live.hits == []
+
+
+def test_a_word_in_the_vocabulary_is_not_rewritten_by_the_typing_retry(con, engine, lib):
+    _typing_library(con, engine, lib)
+    live = Searcher(con, engine).search("anybody kiding", {}, prefix=True)
+    assert all(c["from"] != "anybody" for c in live.corrected)
+
+
+def test_the_extra_attempt_costs_nothing_when_something_matches(con, engine, lib):
+    _typing_library(con, engine, lib)
+    counting = CountingEngine(engine)
+    Searcher(con, counting).search("are you kidd", {}, prefix=True)
+    hit_calls, counting.calls = counting.calls, 0
+    Searcher(con, counting).search("are you kidx", {}, prefix=True)
+    assert hit_calls == 1                         # one phrase match, no retry
+    assert counting.calls > hit_calls             # only the zero-result path pays for the retry
