@@ -45,7 +45,7 @@ LAUNCHER = textwrap.dedent('''
                         f.write(str(folder) + "\\n")
                     await ctx.runner.run(
                         ["-re", "-f", "lavfi", "-i", f"testsrc2=size=64x64:rate=25", "-t", "60", "-f", "null", "-"],
-                        timeout_s=120, cancel=cancel, key=f"slow-{n}", on_start=lambda p: open(os.environ["PIDS_FILE"], "a").write(f"pid {p}\\n"))
+                        weight_mb=10, timeout_s=120, cancel=cancel, key=f"slow-{n}", on_start=lambda p: open(os.environ["PIDS_FILE"], "a").write(f"pid {p}\\n"))
                 from fastapi.responses import JSONResponse
                 return JSONResponse({"done": True})
             return await api_media._serve(request, work)
