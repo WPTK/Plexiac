@@ -4,11 +4,13 @@
 {% from "_outputbar.html" import outputbar %}
 {% block css %}<link rel="stylesheet" href="{{ static('css/make.css') }}">{% endblock %}
 {% block main %}
+{% set start_t = start_clock ~ "." ~ ((start // 100) % 10) %}
+{% set end_t = end_clock ~ "." ~ ((end // 100) % 10) %}
 <div class="page make" data-make="clip">
   <div class="page-head">
     <a class="btn btn-link back" href="{{ url('/scene/' ~ item.id) }}?t={{ start }}">{{ icon("back") }}<span>Back to the scene</span></a>
     <h1>Make a clip</h1>
-    <p class="source"><span class="source-title" dir="auto">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc" data-range-clock>{{ start_clock }} to {{ end_clock }}</span></p>
+    <p class="source"><span class="source-title" dir="auto">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc" data-range-clock>{{ start_t }} to {{ end_t }}</span></p>
   </div>
 
   <noscript><div class="notice notice-warn">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">Clips need scripts</span><span>Turn scripts on for this site to choose the lines and make the clip. Memes and strips work without them.</span></div></div></noscript>
@@ -17,6 +19,7 @@
     <input type="hidden" name="item" value="{{ item.id }}">
 
     <div class="stack make-stage">
+      <div class="stack make-pin">
       <figure class="stage" id="stage" data-stage>
         <img class="stage-img" id="preview" src="{{ frame_src }}" alt="The picture where the clip starts, at {{ start_clock }}">
       </figure>
@@ -29,14 +32,8 @@
         </div>
         <p class="field-help" id="film-note">The shaded part is the clip.</p>
       </section>
+      </div>
 
-      <section id="result" class="stack" hidden aria-labelledby="result-title">
-        <h2 class="section-title" id="result-title">Your clip</h2>
-        <figure class="result-media" id="result-media"></figure>
-        <p class="result-facts tc" id="result-facts"></p>
-        <div id="result-notes" class="stack"></div>
-        {{ outputbar(frame_src, "clip.mp4", keep=True, copy_hint=False) }}
-      </section>
     </div>
 
     <div class="stack controls">
@@ -59,12 +56,12 @@
           <summary>Fine tune the start and end {{ icon("chevron", "icon-sm") }}</summary>
           <div class="fine">
             <div class="cluster" role="group" aria-label="Start of the clip">
-              <span class="fine-label">Start <span class="tc" data-start-clock>{{ start_clock }}</span></span>
+              <span class="fine-label">Start <span class="tc" data-start-clock>{{ start_t }}</span></span>
               <button class="btn btn-sm" type="button" data-nudge="start" data-ms="-100">0.1 s earlier</button>
               <button class="btn btn-sm" type="button" data-nudge="start" data-ms="100">0.1 s later</button>
             </div>
             <div class="cluster" role="group" aria-label="End of the clip">
-              <span class="fine-label">End <span class="tc" data-end-clock>{{ end_clock }}</span></span>
+              <span class="fine-label">End <span class="tc" data-end-clock>{{ end_t }}</span></span>
               <button class="btn btn-sm" type="button" data-nudge="end" data-ms="-100">0.1 s earlier</button>
               <button class="btn btn-sm" type="button" data-nudge="end" data-ms="100">0.1 s later</button>
             </div>
@@ -124,12 +121,20 @@
           <button class="btn btn-primary" type="button" id="make-clip"{% if over_cap %} disabled{% endif %} aria-describedby="cap-reason">{{ icon("clip") }}<span>Make clip</span></button>
           <button class="btn" type="button" id="cancel-clip" hidden>{{ icon("close") }}<span>Cancel</span></button>
         </div>
-        <p class="field-help"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> makes the clip. <kbd>Esc</kbd> cancels it.</p>
+        <p class="field-help key-hint"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> makes the clip. <kbd>Esc</kbd> cancels it.</p>
         <div class="progress-row" id="make-progress" hidden>
           <div class="row"><span id="make-status">Making the clip</span><span class="tc" id="make-elapsed">0 s</span></div>
           <progress aria-labelledby="make-status"></progress>
         </div>
         <div id="make-notice" role="alert"></div>
+      </section>
+
+      <section id="result" class="stack" hidden aria-labelledby="result-title">
+        <h2 class="section-title" id="result-title">Your clip</h2>
+        <figure class="result-media" id="result-media"></figure>
+        <p class="result-facts tc" id="result-facts"></p>
+        <div id="result-notes" class="stack"></div>
+        {{ outputbar(frame_src, "clip.mp4", keep=True, copy_hint=False) }}
       </section>
     </div>
   </form>
