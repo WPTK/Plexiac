@@ -3,7 +3,8 @@
 //   t is milliseconds into the item. Moving shows a quick keyframe preview first, then the accurate frame once the
 //   person stops; every new request aborts the previous one (net.js keys).
 
-import { fetchBlob, fetchText } from "./net.js";
+import { fetchBlob, fetchJSON, fetchText } from "./net.js";
+import { initOutputBar } from "./share.js";
 import { register } from "./keys.js";
 import { announce } from "./ui.js";
 
@@ -14,13 +15,15 @@ const itemId = scene.dataset.item;
 const frameUrl = scene.dataset.frameUrl;
 const cuesUrl = scene.dataset.cuesUrl;
 const duration = Number(scene.dataset.duration) || 0;
-const fps = Number(scene.dataset.fps) || 24;      // shortcut: the item's real frame rate is not in the API yet; 24 is used
+let fps = Number(scene.dataset.fps) || 24;      // replaced by the real rate from /api/items/{id}/media when it arrives
+const base = document.body.dataset.root || "/";
 const img = $("#frame");
 const box = $("#frame-box");
 const errorBox = $("#frame-error");
 const tcEl = $("#scene-tc");
 const name = scene.dataset.name || "frame";
 
+let bar = null;               // the output bar, set up at the end of this file
 let t = Number(scene.dataset.t) || 0;
 let accurateTimer = 0;
 let accurateBlob = null;      // the accurate picture for the current t, for Copy / Share / Save
@@ -80,9 +83,9 @@ function updateLinks() {
   const clip = $("#act-clip");
   const range = currentRange() ?? [t, t + 3000];
   clip.href = clip.href.replace(/start=\d+&end=\d+/, `start=${range[0]}&end=${range[1]}`);
-  const save = $('[data-frame-act="save"]');
-  save.download = `${name} ${tc(t)}.jpg`.replace(/[\\/:*?"<>|]/g, "-");
-  save.href = frameSrc(t, "");
+  const fileName = `${name} ${tc(t)}.jpg`.replace(/[\\/:*?"<>|]/g, "-");
+  $('[data-act="save"]').href = frameSrc(t, "");
+  bar?.update({ fileName });
   const url = new URL(location.href);
   url.searchParams.set("t", String(t));
   history.replaceState(null, "", url);
@@ -167,50 +170,16 @@ for (const [key, id] of [["m", "act-meme"], ["s", "act-strip"], ["c", "act-clip"
   register(key, () => { location.assign($(`#${id}`).href); });
 }
 
-// ---- the bare frame: Copy, Share, Save ---------------------------------------------------------------------------
-// shortcut: a small local copy of the sharing rules; switch to static/js/share.js when that file lands.
-const bar = $("#frame-actions");
-const canCopy = window.isSecureContext && !!navigator.clipboard?.write && "ClipboardItem" in window;
-$('[data-frame-act="copy"]').hidden = !canCopy;
-$("#copy-hint").hidden = canCopy;
-const sampleFile = new File([new Blob()], "x.jpg", { type: "image/jpeg" });
-$('[data-frame-act="share"]').hidden = !(navigator.canShare && navigator.canShare({ files: [sampleFile] }));
-
-async function fullFrame() {
-  return accurateBlob ?? fetchBlob(frameSrc(t, ""), { key: "frame-export" });
-}
-async function toPng(blob) {
-  const bitmap = await createImageBitmap(blob);
-  const canvas = document.createElement("canvas");
-  canvas.width = bitmap.width;
-  canvas.height = bitmap.height;
-  canvas.getContext("2d").drawImage(bitmap, 0, 0);
-  return new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("no image"))), "image/png"));
-}
-function flash(button, state, message) {
-  button.dataset.state = state;
-  announce(message);
-  setTimeout(() => { delete button.dataset.state; }, 2000);
-}
-bar.addEventListener("click", async (event) => {
-  const button = event.target instanceof Element ? event.target.closest("button[data-frame-act]") : null;
-  if (!button) return;
-  const act = button.dataset.frameAct;
-  button.setAttribute("aria-busy", "true");
-  try {
-    if (act === "copy") {
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": fullFrame().then(toPng) })]);
-      flash(button, "ok", "Picture copied.");
-    } else if (act === "share") {
-      const file = new File([await fullFrame()], `${name} ${tc(t)}.jpg`, { type: "image/jpeg" });
-      await navigator.share({ files: [file] });
-      flash(button, "ok", "Shared.");
-    }
-  } catch (e) {
-    if (e?.name !== "AbortError") flash(button, "error", "That did not work. Use Save instead.");
-  } finally {
-    button.removeAttribute("aria-busy");
-  }
+// ---- the bare frame: Copy, Share, Save, Copy link (the same output bar the builders use) -----------------------------
+bar = initOutputBar($("[data-output]"), {
+  getBlob: () => accurateBlob ?? fetchBlob(frameSrc(t, ""), { key: "frame-export" }),
+  fileName: `${name} ${tc(t)}.jpg`, mime: "image/jpeg",
+  linkUrl: () => `${base}scene/${itemId}?t=${t}`,
 });
+
+// the real frame rate, so a frame step is exactly one frame
+fetchJSON(`${base}api/items/${itemId}/media`, { key: "item-media", retries: 0 })
+  .then((facts) => { if (facts?.fps > 0) fps = facts.fps; })
+  .catch(() => { /* the default of 24 stays */ });
 
 img.addEventListener("error", () => { box.removeAttribute("aria-busy"); errorBox.hidden = false; });

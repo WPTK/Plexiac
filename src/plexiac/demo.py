@@ -371,17 +371,13 @@ def demo_app(data_dir: Path | str):
     """The real app on demo data, with the setup check forced to "done" (there is no Plex server to connect).
 
     Test-only: it raises unless `data_dir` holds the marker file `build()` writes, and nothing in the product imports
-    it. The override is one extra route placed ahead of the real `/api/setup`; everything else is the real app.
+    it. The override is one `app.state` flag that `api.setup_step` reads; everything else is the real app.
     """
-    from fastapi.routing import APIRoute
-
     from plexiac.web.app import create_app
     data = Path(data_dir)
     if not (data / MARKER).is_file():
         raise RuntimeError(f"{data} is not a demo data directory; demo_app() only runs on one made by demo.build().")
     app = create_app(demo_config(data))
 
-    async def setup_done() -> dict:
-        return {"step": "done"}
-    app.router.routes.insert(0, APIRoute("/api/setup", setup_done, methods=["GET"]))
+    app.state.setup_step_override = "done"    # read by api.setup_step, for the JSON route and the pages alike
     return app

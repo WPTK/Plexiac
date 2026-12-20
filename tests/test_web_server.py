@@ -406,6 +406,8 @@ async def test_security_headers_and_nonce(env):
     ("POST", "http://evil.example", None, "app.lan", True),
     ("POST", "http://app.lan:8000", None, "app.lan", True),           # another port is another origin
     ("PATCH", "null", None, "app.lan", True),
+    ("POST", "null", "same-origin", "app.lan", False),                # a plain form POST under no-referrer
+    ("POST", "null", "cross-site", "app.lan", True),
     ("POST", "not a url", None, "app.lan", True),
     ("POST", "http://app.lan", None, None, True),
     ("POST", None, "cross-site", "app.lan", True),

@@ -106,6 +106,17 @@ def test_mistyped_word_is_corrected(con, engine, lib):
     assert (r.mode, r.used_text) == ("corrected", "because of") and ids(r) == [two]
 
 
+def test_exact_search_never_corrects(con, engine, lib):
+    film(con, engine, lib, "One", "I did it because I could")
+    film(con, engine, lib, "Two", "this is because of you")
+    store.refresh_vocab(con, engine)
+    searcher = Searcher(con, engine)
+    assert searcher.search("becuase of", {}).mode == "corrected"
+    r = searcher.search("becuase of", {}, exact=True)          # the cached corrected answer must not leak in
+    assert r.mode != "corrected" and r.corrected == []
+    assert searcher.search("becuase of", {}).mode == "corrected"
+
+
 def test_a_rare_real_word_is_left_alone(con, engine, lib):
     film(con, engine, lib, "Rare", "kenobi is here")
     film(con, engine, lib, "Common one", "kenobe wars begin")

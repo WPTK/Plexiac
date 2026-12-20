@@ -9,6 +9,15 @@
 import { register } from "./keys.js";
 import { announce, closeDialog } from "./ui.js";
 
+// htmx reports every search it replaces while the person is still typing as a console error ("htmx:sendAbort"). That is
+// the expected outcome of typing, not a fault, so those two lines are dropped and nothing else is touched.
+// shortcut: wraps console.error for this page only; drop it when htmx lets the abort be reported quietly.
+const consoleError = console.error.bind(console);
+console.error = (...args) => {
+  if (args.length === 1 && (args[0] === "htmx:sendAbort" || args[0] === "htmx:afterRequest")) return;
+  consoleError(...args);
+};
+
 const $ = (sel, root = document) => root.querySelector(sel);
 const wide = matchMedia("(min-width: 900px)");
 const form = $("#search-form");

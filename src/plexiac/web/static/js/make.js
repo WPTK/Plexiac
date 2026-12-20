@@ -22,6 +22,7 @@ const busy = document.getElementById("busy");
 const notice = document.getElementById("make-notice");
 const tInput = form.querySelector("[data-t]");
 const DEBOUNCE_MS = 250;
+let frameMs = FRAME_MS;       // replaced by the real frame length once the media facts arrive
 
 let cues = data.cues.slice();
 let t = data.t;
@@ -234,17 +235,20 @@ function stepTime(delta) {
 }
 
 if (mode === "meme") {
+  fetchJSON(`${base}api/items/${item.id}/media`, { key: "item-media", retries: 0 })
+    .then((facts) => { if (facts?.frame_ms > 0) frameMs = Math.round(facts.frame_ms); })
+    .catch(() => { /* the default of one 24th of a second stays */ });
   for (const link of document.querySelectorAll("[data-nudge]")) {
     link.addEventListener("click", (event) => {
       event.preventDefault();
       const kind = link.dataset.nudge;
       if (kind === "prev-line") stepLine(-1);
       else if (kind === "next-line") stepLine(1);
-      else stepTime(Number(kind));
+      else stepTime(Math.abs(Number(kind)) === FRAME_MS ? Math.sign(Number(kind)) * frameMs : Number(kind));
     });
   }
-  register(",", () => stepTime(-FRAME_MS));
-  register(".", () => stepTime(FRAME_MS));
+  register(",", () => stepTime(-frameMs));
+  register(".", () => stepTime(frameMs));
   register("Shift+,", () => stepTime(-1000));
   register("Shift+.", () => stepTime(1000));
   register("[", () => stepLine(-1));

@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% from "_ui.html" import icon %}
+{% from "_outputbar.html" import outputbar %}
 {% block css %}<link rel="stylesheet" href="{{ static('css/search.css') }}">{% endblock %}
 {% macro scrub(label, unit, n) -%}
 <div class="scrub-group" role="group" aria-label="{{ label }}">
@@ -41,12 +42,7 @@
         <a class="btn" id="act-strip" href="{{ url('/make/strip') }}?item={{ item.id }}&amp;t={{ t }}">{{ icon("strip") }}Strip</a>
         <a class="btn" id="act-clip" href="{{ url('/make/clip') }}?item={{ item.id }}&amp;start={{ cur.start_ms if cur else t }}&amp;end={{ cur.end_ms if cur else t + 3000 }}">{{ icon("clip") }}Clip</a>
       </div>
-      <div class="outputbar" id="frame-actions" aria-label="This picture" role="group">
-        <button class="btn" type="button" data-frame-act="copy" hidden>{{ icon("copy") }}<span>Copy</span></button>
-        <button class="btn" type="button" data-frame-act="share" hidden>{{ icon("share") }}<span>Share</span></button>
-        <a class="btn" data-frame-act="save" href="{{ fr }}" download="{{ item.show_title or item.title }} {{ t|tc }}.jpg">{{ icon("download") }}<span>Save</span></a>
-      </div>
-      <p class="muted" id="copy-hint" hidden>Copy needs HTTPS. Use Save, or press and hold the picture.</p>
+      {{ outputbar(fr, (item.show_title or item.title) ~ " " ~ (t|tc) ~ ".jpg", keep=False) }}
       </div>
     </div>
     <section class="scene-text" aria-labelledby="cues-title">

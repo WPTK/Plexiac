@@ -1,6 +1,6 @@
 // Pure helpers for the builders: no DOM, no network, so Node can test them.
 
-export const FRAME_MS = 42;          // shortcut: one frame is taken as 1/24 s; read the real rate from the media facts when exposed
+export const FRAME_MS = 42;          // shortcut: 1/24 s until /api/items/{id}/media answers with the real frame length
 export const MIN_CLIP_MS = 1000;
 export const NUDGE_MS = 100;
 

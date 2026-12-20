@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import shutil
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -13,7 +14,7 @@ from PIL import Image
 from plexiac import settings
 from plexiac.media import chains, probe
 from plexiac.media.context import MediaContext
-from plexiac.media.runner import FFmpegError
+from plexiac.media.runner import Cancelled, FFmpegError
 from plexiac.models import MediaFacts
 
 APPROX_SUFFIX = ".approx.jpg"       # the cached file's name records that the colours are approximate
@@ -78,6 +79,22 @@ def _result(path: Path) -> FrameResult:
     return FrameResult(path, width, height, path.name.endswith(APPROX_SUFFIX))
 
 
+_LOCKS: dict[str, list] = {}      # key -> [lock, users]; an entry exists only while someone holds or awaits it
+
+
+@contextlib.asynccontextmanager
+async def _one_at_a_time(key: str):
+    entry = _LOCKS.setdefault(key, [asyncio.Lock(), 0])
+    entry[1] += 1
+    try:
+        async with entry[0]:
+            yield
+    finally:
+        entry[1] -= 1
+        if entry[1] == 0 and _LOCKS.get(key) is entry:
+            del _LOCKS[key]
+
+
 async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, accurate: bool,
                  cancel: asyncio.Event | None) -> FrameResult:
     f = plan.facts
@@ -88,6 +105,19 @@ async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, 
     hit = ctx.cache.get(key)
     if hit is not None:
         return _result(hit)
+    async with _one_at_a_time(key):
+        # Two requests for the same picture used to share one work folder and one FFmpeg run, and the first to finish
+        # removed the folder under the second ("FFmpeg wrote no frame"). Now the second waits and finds the cache hit.
+        hit = ctx.cache.get(key)
+        if hit is not None:
+            return _result(hit)
+        if cancel is not None and cancel.is_set():
+            raise Cancelled("cancelled while waiting for the same picture")
+        return await _make_still(ctx, plan, f, t_ms, height, accurate, cancel, key, placebo)
+
+
+async def _make_still(ctx: MediaContext, plan: _Plan, f: MediaFacts, t_ms: int, height: int, accurate: bool,
+                      cancel: asyncio.Event | None, key: str, placebo: bool) -> FrameResult:
     with _workdir(ctx.tmp_dir, key[:24]) as work:
         out = work / "frame.jpg"
         approximate = f.hdr == "DV5"

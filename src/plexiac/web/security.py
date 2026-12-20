@@ -71,7 +71,9 @@ def cross_site_reason(method: str, origin: str | None, fetch_site: str | None, h
         return None
     if origin is not None:
         if origin == "null":
-            return CROSS_SITE_REFUSAL
+            # Chromium sends Origin: null for a plain form POST under Referrer-Policy: no-referrer. That is
+            # fine when the browser itself says the request is same-origin.
+            return None if (fetch_site or "").lower() == "same-origin" else CROSS_SITE_REFUSAL
         parts = urlsplit(origin)
         if not parts.netloc or not host:
             return CROSS_SITE_REFUSAL

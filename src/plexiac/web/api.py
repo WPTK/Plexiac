@@ -65,11 +65,12 @@ async def healthz() -> dict[str, str]:
 
 
 @router.get("/api/search")
-def search(request: Request, q: str = "", prefix: bool = False, page: int = 1, page_size: int = 20) -> dict:
+def search(request: Request, q: str = "", prefix: bool = False, page: int = 1, page_size: int = 20,
+           exact: bool = False) -> dict:
     if page < 1 or not 1 <= page_size <= 100:
         raise ApiError(400, "page must be 1 or more and page_size between 1 and 100.")
     result = request.app.state.searcher.search(q, parse_filters(request), prefix=prefix, page=page,
-                                               page_size=page_size)
+                                               page_size=page_size, exact=exact)
     payload = dataclasses.asdict(result)
     items = _item_summaries(_read(request), [h["item_id"] for h in payload["hits"]])
     for hit in payload["hits"]:
@@ -94,6 +95,21 @@ def item(request: Request, item_id: int) -> dict:
     out["facets"] = json.loads(r["facets"])
     out["sub_detail"] = json.loads(r["sub_detail"]) if r["sub_detail"] else None
     return out
+
+
+@router.put("/api/items/{item_id}/offset")
+async def set_offset(request: Request, item_id: int) -> dict:
+    """The timing nudge: every cue of this item is shown `sub_offset_ms` later (or earlier, when negative)."""
+    con = _con(request)
+    body = await _json_object(request)
+    value = body.get("sub_offset_ms")
+    if isinstance(value, bool) or not isinstance(value, int) or abs(value) > 600_000:
+        raise ApiError(422, "The timing change must be a whole number of milliseconds, within ten minutes either way.",
+                       "sub_offset_ms")
+    _item_row(con, item_id)
+    with transaction(con):
+        con.execute("UPDATE item SET sub_offset_ms = ? WHERE id = ?", (value, item_id))
+    return {"id": item_id, "sub_offset_ms": value}
 
 
 @router.get("/api/items/{item_id}/cues")
@@ -300,6 +316,9 @@ async def setup_step(request: Request) -> dict:
     """The one place that says what the person has left to do: connect, libraries, files or done."""
     from plexiac.plex import connection
     con = _con(request)
+    forced = getattr(request.app.state, "setup_step_override", None)     # set only by plexiac.demo.demo_app()
+    if forced:
+        return {"step": forced}
     if connection.resolve(request.app.state.cfg, con) is None:
         return {"step": "connect"}
     if con.execute("SELECT 1 FROM library WHERE synced_at IS NOT NULL LIMIT 1").fetchone() is None:

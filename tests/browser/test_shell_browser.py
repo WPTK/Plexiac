@@ -10,7 +10,7 @@ from .conftest import shot
 pytestmark = pytest.mark.browser
 
 ROUTES = ["/", "/search?q=are+you+kidding", "/scene/1?t=5000", "/make/meme", "/make/strip", "/make/clip", "/saved", "/status",
-          "/settings", "/setup", "/_kit"]
+          "/settings", "/setup", "/setup/connect", "/_kit"]
 
 # Runs before any page script: remembers the look at "interactive", which is after parsing and before module scripts.
 EARLY = """window.__early = null;

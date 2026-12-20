@@ -104,6 +104,16 @@ async def test_frame_etag_and_304(env):
     assert other.status_code == 200 and other.headers["etag"] != etag
 
 
+async def test_item_media_facts_give_the_frame_rate(env):
+    client, _, ids = env
+    r = await client.get(f"/api/items/{ids['ok']}/media")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["item_id"] == ids["ok"] and body["fps"] > 0 and body["duration_ms"] > 0
+    assert abs(body["frame_ms"] * body["fps"] - 1000) < 1
+    assert (await client.get("/api/items/9999/media")).status_code == 404
+
+
 async def test_frame_validation_and_unknown_item(env):
     client, _, ids = env
     r = await client.get("/api/frame", params={"item": ids["ok"], "t": 0, "h": 50})

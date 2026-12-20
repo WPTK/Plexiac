@@ -527,6 +527,16 @@ async def cache_clear(request: Request) -> Response:
     return JSONResponse({"removed": removed})
 
 
+@router.get("/api/items/{item_id}/media")
+async def item_media(request: Request, item_id: int) -> Response:
+    """The few facts about the video file a page needs to step by exact frames."""
+    async def work(cancel: asyncio.Event) -> Response:
+        f = await probe.facts(_ctx(request), item_id)
+        return JSONResponse({"item_id": item_id, "fps": round(f.fps, 3), "frame_ms": round(1000 / f.fps, 3),
+                             "duration_ms": f.duration_ms})
+    return await _serve(request, work)
+
+
 @router.get("/api/media/limits")
 async def media_limits(request: Request) -> Response:
     ctx = _ctx(request)

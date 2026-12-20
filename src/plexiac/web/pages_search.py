@@ -187,7 +187,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
         view["state"] = "empty"
         return view
     try:
-        res = api.search(request, q, prefix, page, PAGE_SIZE)
+        res = api.search(request, q, prefix, page, PAGE_SIZE, exact=exact)
     except api.ApiError as e:
         view.update(state="error", message=e.message)
         return view
@@ -205,11 +205,8 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
     if not q and not filters:
         view["state"] = "building" if index["indexed"] == 0 and index["pending"] else "invite"
         return view
-    if exact and res["mode"] == "corrected":
-        # shortcut: the search code has no switch to turn typo correction off, so an exact search discards a corrected
-        # answer; upgrade when the API grows an `exact` flag
-        view.update(corrected_url=_link(request, q, filters), state="none", mode="none")
-        res["hits"], res["total_items"] = [], 0
+    if exact and q and not res["hits"]:
+        view["corrected_url"] = _link(request, q, filters)
         view["notices"].append({"kind": "info", "title": f"Nothing found for \"{q}\"",
                                 "text": "You asked for exactly these words.", "link": view["corrected_url"],
                                 "link_text": "Show close matches instead"})

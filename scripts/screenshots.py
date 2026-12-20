@@ -32,6 +32,7 @@ PAGES = [
     ("status", "/status", False),
     ("settings", "/settings", False),
     ("setup", "/setup", False),
+    ("setup-connect", "/setup/connect", False),
 ]
 SIZES = {"phone": {"width": 390, "height": 844}, "wide": {"width": 1280, "height": 800}}
 MODES = ("light", "dark")

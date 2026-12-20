@@ -98,28 +98,29 @@ class Searcher:
                 self._speller_generation = generation
             return self._speller
 
-    def _resolve(self, words: list[str], prefix: bool, near_distance: int) -> _Match:
-        """Exact, then corrected, then near. The outcome is cached whole, so a repeat costs no engine call."""
+    def _resolve(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False) -> _Match:
+        """Exact, then corrected (unless `exact`), then near. The outcome is cached whole, so a repeat costs no
+        engine call."""
         # The vocabulary generation is part of the key: a "no correction found" outcome must not outlive a refresh.
-        key = (tuple(words), prefix, near_distance, vocab_generation(self.con))
+        key = (tuple(words), prefix, near_distance, vocab_generation(self.con), exact)
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
                 return self._cache[key]
-        match = self._match(words, prefix, near_distance)
+        match = self._match(words, prefix, near_distance, exact)
         with self._lock:
             self._cache[key] = match
             if len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
         return match
 
-    def _match(self, words: list[str], prefix: bool, near_distance: int) -> _Match:
+    def _match(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False) -> _Match:
         ids, counts = self.engine.match_phrase(words, prefix)
         if len(ids):
             return _Match("exact", words, ids, counts)
         # With prefix on, the last word is only a stem, so only the words before it can be corrected.
         fixable = words[:-1] if prefix else words
-        for fixed in candidates(fixable, self.engine, self._get_speller()):
+        for fixed in ([] if exact else candidates(fixable, self.engine, self._get_speller())):
             fixed = fixed + words[len(fixable):]
             ids, counts = self.engine.match_phrase(fixed, prefix)
             if len(ids):
@@ -131,7 +132,7 @@ class Searcher:
         return _NO_MATCH
 
     def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False, page: int = 1,
-               page_size: int = 20, more_per_item: int = 10) -> SearchResult:
+               page_size: int = 20, more_per_item: int = 10, exact: bool = False) -> SearchResult:
         t0 = time.perf_counter()
         facets = self._refresh()
         b = settings.get(self.con, "rank_length_normalisation")
@@ -147,7 +148,7 @@ class Searcher:
         score = np.zeros(n)                     # relevance per row; only meaningful where `matched`
         occurrences = np.zeros(n, np.int64)     # engine's phrase count per row
         if words:
-            match = self._resolve(words, prefix, near_distance)
+            match = self._resolve(words, prefix, near_distance, exact)
             rows = facets.rows(match.ids)
             known = rows >= 0
             rows = rows[known]
