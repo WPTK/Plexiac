@@ -57,6 +57,7 @@
   .plain fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
   .plain .setup-progress, .plain .setup progress { display: block; width: 100%; height: 8px; margin: var(--space-4) 0; accent-color: var(--text); }
   .plain .acts form { display: contents; }
+  .plain .acts { flex-wrap: wrap; }   /* two buttons side by side do not fit a 320 px window */
   .plain .row > form { display: contents; }
   .plain .row a:not(.btn) { min-height: 44px; display: inline-flex; align-items: center; }
   .plain.setup > .lead { margin: var(--space-5) 0 var(--space-4); font-weight: var(--fw-2); }
