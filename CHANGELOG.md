@@ -6,6 +6,13 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Maintenance
+
+- Hardening, first wave: a threat model and a list of invariants whose code and test pointers are checked in CI,
+  and a gate that scores a running instance against real media.
+
+## 2026.12.20.d4f91d5389de (2026-12-20)
+
 ### Fixed
 
 - Searching no longer pauses for about two seconds on a large library while it is still being indexed. The filter
