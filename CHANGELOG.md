@@ -27,6 +27,9 @@ plus a "Maintenance" section for upkeep that users do not see.
 - A bad stored media setting of any type (a list, a huge integer, NaN) falls back to its default instead of raising.
 - Concurrent `probe.facts` calls for one item share one ffprobe run.
 - `.pending-*` files left in the saved directory by a crash are removed at start-up.
+- A GIF clip no longer hangs on a long film: every clip pass now limits its input to the requested range, so the
+  palette pass stops after the clip instead of reading the rest of the file (which also gave a palette made from the
+  wrong scenes). MP4 and WebP take the same limit.
 
 ### Security (follow-up)
 

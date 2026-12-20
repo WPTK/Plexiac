@@ -86,10 +86,18 @@ def _graph(f: MediaFacts, shape: Shape, *, crop: str | None, tonemap: str, dv5_p
     return graph + f"[v];[v][{caption_input}:v]overlay=format=auto[o]"
 
 
-def _inputs(f: MediaFacts, start_ms: int, threads: int, extra: list[str]) -> tuple[list[str], list[str]]:
-    """(arguments up to the last input, output-side seek arguments) so a hybrid seek's second `-ss` follows every input."""
-    before, after = chains.seek_args(f, start_ms)
-    return [*before, "-threads", str(threads), "-i", f.path, *extra], after
+def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list[str], *,
+            hybrid: bool = True) -> tuple[list[str], list[str]]:
+    """(arguments up to the last input, output-side seek arguments) so a hybrid seek's second `-ss` follows every input.
+
+    The input carries `-t` (the decoder run-in plus the clip), so no pass can read past the requested range whatever
+    filter follows. A filter that emits only at end of stream (`palettegen`) never sees an output-side limit; this
+    one is what ends its input. The run-in is the part the output-side `-ss` then discards; the output `-t` stays
+    only to pin the exact frame count of an encoder.
+    """
+    before, after = chains.seek_args(f, start_ms) if hybrid else (["-ss", _secs(max(0, start_ms))], [])
+    run_in_ms = int(float(after[1]) * 1000) if after else 0
+    return [*before, "-t", _secs(run_in_ms + dur_ms), "-threads", str(threads), "-i", f.path, *extra], after
 
 
 def _caption_input(caption_png: str | None) -> list[str]:
@@ -99,7 +107,7 @@ def _caption_input(caption_png: str | None) -> list[str]:
 def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,
             tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False, caption_png: str | None = None,
             maxrate_kbps: int | None = None, no_tonemap: bool = False) -> list[str]:
-    head, after = _inputs(f, start_ms, threads, _caption_input(caption_png))
+    head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png))
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
     cmd = [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
@@ -112,7 +120,7 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
 def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,
              tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
              caption_png: str | None = None, no_tonemap: bool = False) -> list[str]:
-    head, after = _inputs(f, start_ms, threads, _caption_input(caption_png))
+    head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png))
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
     return [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
@@ -128,7 +136,7 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
     early timestamp, so an output-side `-ss` would discard it and leave no palette. A few imperfect frames at the
     start do not matter for a palette.
     """
-    head = ["-ss", _secs(start_ms), "-threads", str(threads), "-i", f.path, *_caption_input(caption_png)]
+    head, _ = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png), hybrid=False)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
     graph += f";[o]palettegen=stats_mode=diff:max_colors={shape.colors}[p]"
@@ -140,7 +148,7 @@ def gif_render_cmd(f: MediaFacts, start_ms: int, dur_ms: int, palette: str, out:
                    crop: str | None, tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
                    caption_png: str | None = None, no_tonemap: bool = False) -> list[str]:
     """Pass 2: the media and the palette file as two inputs (the caption is a third). Never a `split` graph."""
-    head, after = _inputs(f, start_ms, threads, ["-i", palette, *_caption_input(caption_png)])
+    head, after = _inputs(f, start_ms, dur_ms, threads, ["-i", palette, *_caption_input(caption_png)])
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=2 if caption_png else None, no_tonemap=no_tonemap)
     graph += ";[o][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[g]"
