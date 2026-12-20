@@ -123,9 +123,9 @@ Plexiac is young and changes quickly; the changelog lists what each release does
 
 ## Credits
 
-Screenshots show scenes from [Sintel](https://durian.blender.org/) and
-[Tears of Steel](https://mango.blender.org/), (c) Blender Foundation, used under the
-[Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/) licence.
+Screenshots show scenes from [Tears of Steel](https://mango.blender.org/), (CC) Blender Foundation |
+mango.blender.org, used under the [Creative Commons Attribution 3.0](https://creativecommons.org/licenses/by/3.0/)
+licence.
 
 Built with [FastAPI](https://fastapi.tiangolo.com/), [SQLite](https://sqlite.org/), [FFmpeg](https://ffmpeg.org/),
 [htmx](https://htmx.org/) and [Pillow](https://python-pillow.org/).
