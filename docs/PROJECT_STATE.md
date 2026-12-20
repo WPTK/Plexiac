@@ -1,8 +1,10 @@
 # Plexiac project state
 
-Last updated: 2026-12-19, night. **Gate 1 is approved. The search bake-off is done and the owner has approved
-the architecture. Phase 2 build work is under way.** The repository has baseline files only: no application code, no
-running service. Host-specific facts and raw benchmark data stay in the untracked `.local/` folder.
+Last updated: 2026-12-19, late night. **Gate 1 is approved, the architecture is approved, Phase 2 is being
+built.** M1 (index and search) is integrated on its pull request with CI green and is in review. M2 (media
+pipeline) has stills, captions, strips, cache and saved gallery built; the clip encoder is in progress. M3 (web
+UI) has its design contract; the shared shell, theme system and server additions are in progress. No service is
+installed or running on any host. Host-specific facts and raw benchmark data stay in the untracked `.local/` folder.
 
 ## Decisions
 
@@ -30,7 +32,8 @@ running service. Host-specific facts and raw benchmark data stay in the untracke
 | Cache | Bounded least-recently-used cache on disk for frames and renders; saved history sits outside the cap | M2 |
 | Captions | One text renderer for stills, strips and clip overlays, so all outputs look the same | M2 |
 | Clips | MP4 and animated WebP first, GIF last. Size presets with a check-and-retry loop | M2 |
-| Frontend | Server-rendered HTML, htmx (pinned), a few small ES modules, no build step. Theme follows the device, with a manual switch | Owner decision on theme |
+| Frontend | Server-rendered HTML, htmx (pinned, vendored), a few small ES modules, no build step, no web fonts | M3 |
+| Look | Plain standard media-library look, no signature styling. Mode follows the device with an override. Many colour themes to choose from (24 or more, each light and dark, contrast-tested) and three result layouts: rows, cards, panels | Owner decision, from mockups |
 | Sharing | Plain HTTP on the LAN with honest fallbacks (save, long-press, drag out, copy link); full copy and share over HTTPS | M3 |
 | Attribution | Four layers: local tool settings with empty attribution, the written rule (public in `CONTRIBUTING.md`, plus a local rules file), commits under the local git identity only, and a CI check on files, commits and pull request text | In place |
 | Development runs | The unfinished app may run as a plain process on the Plex host, loopback only, media read-only, for timings and screenshots | Owner approved |
@@ -112,6 +115,29 @@ how many episodes match, not how many lines. Result ranking is M1 work.
    and slang. Correction only runs when the query as typed finds nothing.
 5. **Vocabulary size.** The benchmark corpus repeats transcripts, so a real library's vocabulary will be two
    to three times larger. The typo lookup is sized and tested for that.
+
+## M1 as built (2026-12-19)
+
+Measured through the real code path on the benchmark corpus (about 27,000 items, about 17 million lines),
+warm, milliseconds, median / 95th percentile. "Locate" is the cue-locator stage on the visible page.
+
+| Query class | Match | Rank | Facets | Locate | Total |
+|---|---|---|---|---|---|
+| Common word | 134 / 147 | 4 / 4 | 16 / 20 | 19 / 28 | 173 / 192 |
+| Ordinary word | 3 / 11 | 0.3 / 0.7 | 11 / 18 | 5 / 8 | 19 / 33 |
+| Common phrase | 135 / 162 | 2 / 3 | 15 / 17 | 7 / 8 | 160 / 186 |
+| Sampled phrase | 9 / 70 | 0.2 / 0.4 | 9 / 11 | 2 / 4 | 20 / 87 |
+| Phrase across lines | 8 / 68 | 0.2 / 0.4 | 9 / 13 | 2 / 4 | 20 / 78 |
+| Typo | 21 / 69 | 0.3 / 0.8 | 15 / 22 | 2 / 6 | 40 / 97 |
+| Search as you type | 18 / 89 | 0.2 / 0.8 | 10 / 14 | 3 / 6 | 31 / 108 |
+
+Index build about 295 s (about 93 items a second), database about 2.2 GB including every subtitle line,
+search memory about 460 MB, vocabulary about 162,000 words. Known costs: the very commonest words and phrases
+take about 135 ms to match, because per-item occurrence counts (needed for ranking) are recovered from the
+engine's scores; a repeat of the same query with different filters is served from a cache in about 1 ms.
+Filtered facet counts have a slow tail (about 100 to 150 ms at the 95th percentile). The first query after a
+start was 1.8 s before warm-up at start was added. The bake-off table above measured matching only, which is
+why its numbers are lower.
 
 ## Phase 2 plan
 
