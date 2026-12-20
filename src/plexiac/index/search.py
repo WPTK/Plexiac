@@ -205,7 +205,7 @@ class Searcher:
                              int(occurrences[r]) if counted else None)
                    for r in page_rows)
         hits = [h for h in located if h is not None]
-        suggestion = self._suggest(words, prefix, facets, mask, len(rows)) if words else None
+        suggestion = self._suggest(words, prefix, facets, mask, len(rows)) if words and not exact else None
         t_locate = time.perf_counter()
 
         total_occurrences = (int(occurrences[rows].sum())

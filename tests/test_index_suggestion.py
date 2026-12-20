@@ -77,3 +77,8 @@ def test_the_suggestion_is_in_the_api_payload(con, engine, corpus):
     import dataclasses
     payload = dataclasses.asdict(Searcher(con, engine).search("definately not", {}))
     assert payload["suggestion"]["text"] == "definitely not" and payload["total_is_lower_bound"] is False
+
+
+def test_an_exact_search_offers_no_suggestion(con, engine, corpus):
+    r = Searcher(con, engine).search("definately not", {}, exact=True)
+    assert r.mode == "exact" and r.total_items == 1 and r.suggestion is None
