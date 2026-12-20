@@ -34,6 +34,12 @@ plus a "Maintenance" section for upkeep that users do not see.
   off the event loop with a warm-up at start, a Content-Security-Policy with a per-request nonce, a same-origin guard
   for state-changing requests, and proxy header support from trusted addresses only (`PLEXIAC_TRUSTED_PROXIES`,
   `PLEXIAC_ROOT_PATH`).
+- Search page: a spelling suggestion ("Did you mean ...? (60 episodes and films)") above the results or the empty
+  state, keeping the filters and announced to screen readers, and "at least N" when a near-match count stopped at its
+  cap. An exact search offers no suggestion.
+- Scene page: a "Subtitles early or late?" control that moves the subtitles in 100 ms and 1 s steps for one episode or
+  film, saves each press, and re-reads the lines and the current frame.
+- Strip builder: the per-panel frame buttons step by the real frame length of the file, like the meme builder.
 - Every setting is validated (bounds and shapes); a bad value answers 422 with the setting's name.
 - A setting, `embedded_lane_enabled`, that stops the crawler from reading subtitles inside video files; the status
   page says so while it is off.

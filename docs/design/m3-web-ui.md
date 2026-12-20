@@ -82,6 +82,12 @@ work adds its own CSS and JS files and does not edit the shell; a needed shell c
   line); each opens the scene at that moment. Closed by default, first result open on wide screens.
 - **Corrections:** when the query was corrected, say so above the results ("Showing results for ..., nothing found
   for ..."). When only a near match exists, say that the words were found near each other.
+- **Suggestion:** when `/api/search` answers with a `suggestion` (a word that exists in the index, but a close, far more
+  common word matches many more items), one line in the notice style sits above the results, or above the empty
+  state when nothing was found: `Did you mean <a>definitely not</a>? (60 episodes and films)`. The link is a plain
+  search link that keeps the active filters and the text is escaped. The line is read out through the live region
+  together with the count. The search itself is never rewritten, and `exact=1` offers no suggestion.
+- **Lower bound:** when `total_is_lower_bound` is true the count line starts "at least".
 - **Facets:** live multi-select with counts. Wide: a rail. Phone: a "Filters" button with the active count opens a
   bottom sheet built on `<dialog>` (`showModal()`, closes on Escape, backdrop tap and a Done button, focus
   returns to the button). Selected values also show as removable chips above the results. Counts update after
@@ -99,7 +105,14 @@ work adds its own CSS and JS files and does not edit the shell; a needed shell c
   moves there. **Frame scrubbing:** back/forward 1 frame, 1 s, 10 s, 30 s. Scrub requests use keyframe previews
   while moving and one accurate frame when the user stops; every new request aborts the previous one.
 - **Timing nudge:** when subtitles are early or late for this item, shift them in 100 ms steps; saved per item
-  (`sub_offset_ms`) and applied to every search result for it.
+  (`sub_offset_ms`) and applied to every search result for it. It is a `details.disclosure` called "Subtitles early
+  or late?" under the transcript: the current offset in words ("Subtitles shown 300 ms later", "No adjustment"),
+  buttons "100 ms earlier", "100 ms later", "1 s earlier", "1 s later" and "Reset" (44 px targets) and a line that it
+  applies to this episode or film only and is remembered. Each press saves with `PUT /api/items/{id}/offset`, re-reads
+  the lines, moves the frame when the current line changed, and announces the new offset in the live region. When
+  the save fails the error text shows and the words go back to the last saved value. No keyboard shortcuts. Every
+  cue time the server returns (`/api/cues`, search hits, the scene and builder defaults) already includes the
+  offset, so a picture made from a hit is taken at the shifted time.
 - Actions: Meme, Strip, Clip from this moment; Copy, Share, Save for the bare frame.
 
 ### Builders (`/make/meme`, `/make/strip`, `/make/clip`)
