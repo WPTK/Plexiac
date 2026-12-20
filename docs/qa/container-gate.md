@@ -63,17 +63,17 @@ budget means "the measured value must be at most the limit".
 | Container memory peak | 1.6 GiB |
 | Sum of FFmpeg RSS at any sample | 1024 MiB |
 | Largest single FFmpeg RSS | 640 MiB |
-| App RSS at idle | 250 MiB |
-| Cold thumbnail p95 / the very first thumbnail, long | 1.0 s |
-| Cold thumbnail p95 / the very first thumbnail, 4K | 3.0 s |
-| Cached thumbnail p95 | 150 ms |
-| Cold accurate still, long / 4K | 2 s / 4 s |
-| 4 s clip from minute 20: GIF / WebP / MP4 | 10 s / 8 s / 8 s |
-| Minute 20 over minute 1 (minute 1 floored at 0.5 s), each format | 2x |
-| 2 s clip from 4K: GIF / WebP / MP4 | 30 s / 20 s / 20 s |
-| 4-panel strip, long / 4K | 10 s / 20 s |
+| App RSS at idle | 160 MiB |
+| Cold thumbnail p95 / the very first thumbnail, long | 0.5 s / 0.5 s |
+| Cold thumbnail p95 / the very first thumbnail, 4K | 0.75 s / 1.6 s |
+| Cached thumbnail p95 | 50 ms |
+| Cold accurate still, long / 4K | 0.5 s / 1.5 s |
+| 4 s clip from minute 20: GIF / WebP / MP4 | 0.8 s / 0.5 s / 0.5 s |
+| Minute 20 over minute 1 (minute 1 floored at 0.5 s), each format | 1.5x |
+| 2 s clip from 4K: GIF / WebP / MP4 | 6 s / 2.2 s / 2.5 s |
+| 4-panel strip, long / 4K | 0.7 s / 3.6 s |
 | FFmpeg processes 2 s after a cancel | 0 |
-| SIGTERM exit time / exit code | 10 s / 0 |
+| SIGTERM exit time / exit code | 2.3 s / 0 |
 | FFmpeg left after SIGTERM | 0 |
 | 5xx responses (not counting answers to requests sent at shutdown) | 0 |
 | Pressure answers that were not a result or a 429 with `Retry-After` | 0 |
@@ -82,6 +82,10 @@ budget means "the measured value must be at most the limit".
 
 Each format's minute-20 and minute-1 clips are preceded by a throwaway render at another time, and minute 1 is measured first, so
 start-up cost never lands on the minute-20 time.
+
+The time budgets were calibrated on 2026-12-20 from four runs (two on a 4-core Linux box, two on the CI runner): each
+is about twice the slowest value seen, with a floor of 0.5 s (50 ms for the cached figure) for figures too small to
+measure steadily. The three memory budgets had less than 2x slack and were left as they were.
 
 p95 is nearest-rank: with 20 samples it is the 19th value, so the single slowest one is not in it. That is why the very
 first thumbnail of an item has its own budget.
