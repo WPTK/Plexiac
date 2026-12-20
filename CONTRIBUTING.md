@@ -104,9 +104,18 @@ python scripts/changelog.py cut CHANGELOG.md "$V" "$(echo "$V" | cut -c1-10 | tr
 git commit -am "docs: record release $V in the changelog" && git push -u origin HEAD   # open a pull request
 ```
 
-If the workflow fails before the image is pushed, fix the cause and run it again from the Actions page ("Run workflow",
-giving the same tag). Only the latest release moves the `latest` image tag, and only while the tagged commit is still
-the head of `main`.
+If the workflow fails, fix the cause and run it again from the Actions page ("Run workflow", giving the same tag). A
+version that is already in the registry is never built or pushed again, so a second run cannot change an image people
+have pinned. Only the latest release moves the `latest` image tag, and only while the tagged commit is still the head
+of `main`.
+
+**Once, after the very first release.** GitHub makes a new container package private, and only the owner can change
+that, by hand. The workflow's last step fails until it is done, and says so. On GitHub open the package `plexiac`
+(the repository's Packages box), then Package settings, Change visibility, Public. Run the workflow again for the
+same tag: it rebuilds nothing and the last step passes.
+
+The changelog commit above merges with an empty `## Unreleased`: CI accepts that only when the section was emptied by
+`cut`, with the version heading straight after it.
 
 ## Licence
 

@@ -42,7 +42,8 @@ services:
     # Limits: a runaway job cannot take the whole machine.
     mem_limit: 2g
     cpus: 2.0
-    pids_limit: 256
+    # FFmpeg starts threads in proportion to the machine's processor count, so the ceiling leaves room on big machines.
+    pids_limit: 1024
 
     # Hardening: nothing inside the container can write outside /data and /tmp, or gain privileges.
     read_only: true

@@ -99,8 +99,42 @@ def test_cut_refuses_a_hand_written_version(tmp_path: Path, version: str) -> Non
     assert _changelog("cut", str(path), version, "2026-12-20").returncode == 1
 
 
-def test_the_real_changelog_has_release_notes() -> None:
-    assert _changelog("notes", str(ROOT / "CHANGELOG.md")).returncode == 0
+JUST_CUT = re.compile(r"^## Unreleased\n\n## \d{4}\.\d{2}\.\d{2}\.[0-9a-f]{12} \(\d{4}-\d{2}-\d{2}\)\n", re.M)
+
+
+def _ready_or_just_cut(path: Path) -> bool:
+    """Either there are notes to release, or the section was emptied by `cut` and a version heading follows it."""
+    return _changelog("notes", str(path)).returncode == 0 or bool(JUST_CUT.search(path.read_text(encoding="utf-8")))
+
+
+def test_the_real_changelog_is_ready_to_release_or_was_just_cut(tmp_path: Path) -> None:
+    assert _ready_or_just_cut(ROOT / "CHANGELOG.md")
+    # the documented step after a release leaves the file in a state this same check accepts, so that commit can merge
+    copy = tmp_path / "CHANGELOG.md"
+    copy.write_bytes((ROOT / "CHANGELOG.md").read_bytes())
+    if _changelog("notes", str(copy)).returncode == 0:
+        assert _changelog("cut", str(copy), "2026.12.20.abcdef012345", "2026-12-20").returncode == 0
+        assert _changelog("notes", str(copy)).returncode == 1
+    assert _ready_or_just_cut(copy)
+
+
+def test_an_unreleased_section_emptied_by_hand_is_not_accepted(tmp_path: Path) -> None:
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text("# Changelog\n\n## Unreleased\n\nNothing yet.\n\n## 2026.01.01.0123456789ab (2026-01-01)\n\n- Old.\n", encoding="utf-8")
+    assert not _ready_or_just_cut(path)
+
+
+def test_release_workflow_never_rebuilds_a_published_version_and_checks_it_is_public() -> None:
+    text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    steps = re.split(r"\n      - name: ", text)
+    build = next(s for s in steps if s.startswith("Build the image"))
+    assert "if: env.PUBLISHED != 'true'" in build
+    assert '$(git rev-parse HEAD)' in build and "github.sha" not in text      # the tagged commit, not the branch run from
+    push = next(s for s in steps if s.startswith("Push the image"))
+    assert re.search(r'if \[ "\$PUBLISHED" != "true" \]; then\n\s+docker push "\$IMAGE:\$TAG"', push)
+    last = steps[-1]
+    assert last.startswith("Anyone can pull the image without signing in")
+    assert last.index("docker logout ghcr.io") < last.index("docker manifest inspect") and "exit 1" in last
 
 
 def test_release_workflow_checks_the_tag_and_publishes_with_its_own_token() -> None:

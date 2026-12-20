@@ -61,7 +61,22 @@ jobs:
           python3 scripts/changelog.py notes CHANGELOG.md > "$RUNNER_TEMP/notes.md"
           PR_BODY="$(cat "$RUNNER_TEMP/notes.md")" python3 scripts/check_attribution.py
 
+      - name: Sign in to GitHub's container registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: A version that is already published is never built again
+        run: |
+          if docker manifest inspect "$IMAGE:$TAG" > /dev/null 2>&1; then
+            echo "::notice::$IMAGE:$TAG is already published. It is left exactly as it is."
+            echo "PUBLISHED=true" >> "$GITHUB_ENV"
+          else
+            echo "PUBLISHED=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Build the image
+        if: env.PUBLISHED != 'true'
         run: |
           docker build \
             --build-arg PLEXIAC_VERSION="$TAG" \
@@ -69,10 +84,14 @@ jobs:
             --label "org.opencontainers.image.description=Search the dialogue of a Plex library and turn scenes into captioned stills, strips and clips." \
             --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
             --label org.opencontainers.image.url="https://github.com/${{ github.repository }}" \
-            --label org.opencontainers.image.revision="${{ github.sha }}" \
+            --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
             --label org.opencontainers.image.version="$TAG" \
             --label org.opencontainers.image.licenses=MIT \
             -t "$IMAGE:$TAG" .
+
+      - name: Fetch the published image instead
+        if: env.PUBLISHED == 'true'
+        run: docker pull "$IMAGE:$TAG"
 
       - name: Check what is inside the image
         run: |
@@ -80,12 +99,11 @@ jobs:
           docker run --rm --entrypoint ffmpeg "$IMAGE:$TAG" -hide_banner -filters | grep -E " (zscale|tonemap|bwdif|palettegen|paletteuse|libplacebo) "
           test "$(docker run --rm --entrypoint python "$IMAGE:$TAG" -c "from plexiac import version; print(version())")" = "$TAG"
 
-      - name: Push the image to GitHub's container registry
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Push the image
         run: |
-          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-          docker push "$IMAGE:$TAG"
+          if [ "$PUBLISHED" != "true" ]; then
+            docker push "$IMAGE:$TAG"
+          fi
           if [ "$PUSH_LATEST" = "true" ]; then
             docker tag "$IMAGE:$TAG" "$IMAGE:latest"
             docker push "$IMAGE:latest"
@@ -101,4 +119,14 @@ jobs:
             gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
           else
             gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
+          fi
+
+      # GitHub makes a new container package private. Nothing in a workflow can change that: the owner does it once,
+      # on the package's settings page. Until then nobody else can install the image, so say so loudly.
+      - name: Anyone can pull the image without signing in
+        run: |
+          docker logout ghcr.io
+          if ! docker manifest inspect "$IMAGE:$TAG" > /dev/null 2>&1; then
+            echo "::error::$IMAGE:$TAG is published but cannot be pulled without signing in. On GitHub open the package 'plexiac' (the repository's Packages box), Package settings, Change visibility, Public. This is needed once. Then run this workflow again for the same tag: it rebuilds nothing and repeats this check."
+            exit 1
           fi
