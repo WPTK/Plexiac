@@ -71,8 +71,8 @@ sudo chown "$USER" /srv/plexiac
 ```
 
 The `chown 10001:10001` line matters. Plexiac runs inside its box as an ordinary, non-administrator user whose number
-is 10001, and it can only write to a data folder that user owns. Without that line the container stops at start-up
-and the log says `unable to open database file`.
+is 10001, and it can only write to a data folder that user owns. Without that line the container stops at start-up,
+keeps trying again, and each time the log says `Plexiac cannot use its data folder /data: it cannot be written to`.
 
 If you have no `sudo`, this does the same with Docker alone (run it after the folders exist):
 
@@ -389,8 +389,11 @@ file next to the video, or one downloaded through Plex), then **Sync now**.
 docker compose logs --tail 40
 ```
 
-- `unable to open database file`: the data folder is not owned by user 10001. On Linux run
-  `sudo chown 10001:10001 /srv/plexiac-data` (use your folder), then `docker compose up -d`.
+- `Plexiac cannot use its data folder /data: ...`: the rest of the line says why. Most often the folder is not owned
+  by user 10001: on Linux run `sudo chown -R 10001:10001 /srv/plexiac-data` (use your folder), then
+  `docker compose up -d`.
+- `This data folder was last used by a newer version of Plexiac ...`: you went back to an older version after an
+  update. See "Roll back" in the [maintenance sheet](maintenance.md).
 - `Set PLEXIAC_MEDIA in .env ...`: the `.env` file is missing a required line, or is not next to `compose.yaml`.
 - `port is already allocated` or `address already in use`: change `PLEXIAC_PORT` in `.env`.
 - Nothing obvious: `docker compose ps` shows whether it is `healthy`; give it a minute after a big update.

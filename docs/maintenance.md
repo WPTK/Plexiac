@@ -42,8 +42,10 @@ To stay on a version until you choose to move, put the full version in `.env`, f
 2. Edit `.env`: set `PLEXIAC_VERSION` to the version that worked before (the releases page lists them).
 3. Start it: `docker compose up -d`
 
-If the old version then fails to start with a database error, the update changed the database. Stop it again, and
-restore the backup you took before the update (see "Back up and restore").
+If the update changed the database, the old version refuses to start: `docker compose logs --tail 5` shows
+`This data folder was last used by a newer version of Plexiac ...`, and it changes nothing in the folder. Stop it
+again, and either go back to the newer version or restore the backup you took before the update (see "Back up and
+restore").
 
 ## Back up and restore
 
@@ -118,13 +120,14 @@ is broken. Rename the old files rather than deleting them, so you can put them b
 
 ```
 docker compose stop
-mv /srv/plexiac-data/plexiac.db /srv/plexiac-data/plexiac.db.old
-mv /srv/plexiac-data/plexiac.db-wal /srv/plexiac-data/plexiac.db-wal.old
-mv /srv/plexiac-data/plexiac.db-shm /srv/plexiac-data/plexiac.db-shm.old
+sudo mv /srv/plexiac-data/plexiac.db /srv/plexiac-data/plexiac.db.old
+sudo mv /srv/plexiac-data/plexiac.db-wal /srv/plexiac-data/plexiac.db-wal.old
+sudo mv /srv/plexiac-data/plexiac.db-shm /srv/plexiac-data/plexiac.db-shm.old
 docker compose start
 ```
 
-(`-wal` and `-shm` may not exist; skip a line that says "No such file".) Then go through the setup pages again.
+(`sudo` is needed because the data folder belongs to the container's user. `-wal` and `-shm` may not exist; skip a
+line that says "No such file".) Then go through the setup pages again.
 On Windows, rename those files in File Explorer with Plexiac stopped.
 
 ## Read the logs
