@@ -105,8 +105,7 @@ def make_lavfi_sources(root: Path, seconds: int) -> dict[str, dict]:
         "h264": ("testsrc2=size=960x540:rate=25", [*x264, "-g", "50"], "h264", "SDR", False),
         "mpeg2": ("testsrc2=size=720x576:rate=25", ["-c:v", "mpeg2video", "-flags", "+ilme+ildct", "-top", "1",
                                                       "-b:v", "4M", "-vf", "setsar=16/15"], "mpeg2video", "SDR", True),
-        "hdr10": ("testsrc2=size=640x360:rate=25", [*x264, "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-                                                      "-colorspace", "bt2020nc"], "h264", "HDR", False),
+        "hdr10": ("testsrc2=size=640x360:rate=25", [*x264, "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc"], "h264", "HDR", False),
     }
     out = {}
     for name, (source, codec_args, codec, hdr, interlaced) in specs.items():

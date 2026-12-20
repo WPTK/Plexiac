@@ -195,8 +195,7 @@ def sources(tmp_path_factory) -> dict[str, Path]:
     return {
         "h264": make_source(root / "plain.mp4", *H264, "-g", "50"),
         "mpeg2": make_source(root / "old.mpg", *MPEG2_INTERLACED, size="320x240", seconds=14),
-        "hdr": make_source(root / "tagged.mp4", *H264, "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-                           "-colorspace", "bt2020nc", seconds=6),
+        "hdr": make_source(root / "tagged.mp4", *H264, "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc", seconds=6),
         "big": make_source(root / "big.mp4", *H264, size="1920x1080", seconds=20),
     }
 
