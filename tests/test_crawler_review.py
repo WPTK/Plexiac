@@ -167,7 +167,7 @@ async def test_embedded_job_outside_the_allowed_roots_fails_with_a_reason(path, 
 
 async def test_playback_starting_mid_extraction_cancels_and_requeues_without_a_failed_attempt(path, con):
     item = add_item(con, add_library(con), "A", lane="embedded")
-    settings.set(con, "sessions_poll_s", 0.05)
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))  # below the allowed range on purpose
     started = asyncio.Event()
     fake, client, cancelled = FakeDeps(), FakeClient(), []
     deps = fake.deps()

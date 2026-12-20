@@ -62,7 +62,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
 
     @app.exception_handler(ApiError)
     async def api_error(_: Request, e: ApiError) -> JSONResponse:
-        return JSONResponse({"error": e.message}, status_code=e.status)
+        body = {"error": e.message, **({"field": e.field} if e.field else {})}
+        return JSONResponse(body, status_code=e.status)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_: Request, e: StarletteHTTPException) -> JSONResponse:
