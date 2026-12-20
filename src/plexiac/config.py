@@ -24,6 +24,10 @@ class Config:
     def cache_dir(self) -> Path:
         return self.data_dir / "cache"
 
+    @property
+    def saved_dir(self) -> Path:
+        return self.data_dir / "saved"
+
 
 def load() -> Config:
     env = os.environ.get

@@ -18,6 +18,7 @@ dependencies = [
     "rapidfuzz>=3.9",
     "pysubs2>=1.7",
     "charset-normalizer>=3.3",
+    "pillow>=11.0",
 ]
 
 [project.optional-dependencies]

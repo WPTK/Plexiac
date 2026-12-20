@@ -54,3 +54,8 @@ def test_settings_defaults_overrides_and_generation(con):
     settings.bump_generation(con)
     settings.bump_generation(con)
     assert settings.generation(con) == 2
+
+
+def test_media_tables_exist(con):
+    names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+    assert {"probe", "cache_entry", "saved"} <= names

@@ -25,6 +25,16 @@ DEFAULTS: dict[str, Any] = {
     "idle_workers": 2,
     "quiet_hours": [],                 # ["18:00-23:30", ...]: the embedded lane does not run in these ranges
     "sessions_poll_s": 20,
+    # media
+    "ffmpeg_workers": 3,               # FFmpeg processes allowed to run at once
+    "ffmpeg_threads": 4,               # decoder threads per process
+    "still_timeout_s": 20,
+    "clip_timeout_s": 120,
+    "cache_cap_mb": 5000,              # frames and renders; saved history is not counted
+    "auto_crop": True,                 # remove black bars when detection is confident
+    "tonemap": "hable",                # hable | mobius | reinhard
+    "still_height": 720,
+    "clip_max_s": {"gif": 8, "webp": 10, "mp4": 20},
 }
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it

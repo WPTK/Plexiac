@@ -96,3 +96,38 @@ class SearchResult:
     hits: list[Hit]
     facets: dict[str, list[tuple[str, int]]]
     timings_ms: dict[str, float]     # match, rank, facets, locate, total
+
+
+@dataclass(frozen=True)
+class MediaFacts:
+    """What the frame and clip code needs to know about one media file."""
+    path: str                        # local path under the media mount
+    duration_ms: int
+    width: int
+    height: int
+    fps: float
+    codec: str                       # h264, hevc, mpeg2video, vc1, av1, ...
+    interlaced: bool
+    sar: float                       # pixel aspect ratio; 1.0 = square pixels
+    hdr: Literal["SDR", "HDR10", "HLG", "DV5", "DV-HDR10", "DV-HLG", "DV-SDR"]
+    fingerprint: str                 # changes when the file changes
+
+
+@dataclass(frozen=True)
+class CaptionBox:
+    text: str
+    position: Literal["top", "bottom", "custom"] = "bottom"
+    x: float = 0.5                   # centre of the box, fractions of the image, used when position = custom
+    y: float = 0.9
+    size: float = 1.0                # multiplier on the default font size
+    align: Literal["left", "center", "right"] = "center"
+
+
+@dataclass(frozen=True)
+class CaptionStyle:
+    font: str = "anton"              # anton | noto
+    fill: str = "#ffffff"
+    stroke: str = "#000000"
+    stroke_ratio: float = 0.07       # outline width as a fraction of the font size
+    uppercase: bool = True
+    max_width: float = 0.92          # text block width as a fraction of the image width
