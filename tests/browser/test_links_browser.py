@@ -7,13 +7,14 @@ import re
 
 import httpx
 import pytest
+from axe_playwright_python.sync_playwright import Axe
 from playwright.sync_api import expect
 
 from plexiac import demo
 from test_links import BUCKET, ENDPOINT, KEY_ID, PUBLIC, FakeBucket, gif_bytes
 from test_links import SECRET as BUCKET_SECRET
 
-from .conftest import Guard, serve
+from .conftest import PHONE, WIDE, Guard, serve
 
 pytestmark = pytest.mark.browser
 
@@ -22,6 +23,11 @@ BANNED = re.compile(r"\b(please|simply|just|easily|quickly|now|successfully|oops
 SECRET = "browser-test-secret-5d1e0b72"
 FIVE = {"#l-endpoint": "https://storage.example", "#l-bucket": "links-bucket", "#l-key_id": "AKIDEXAMPLE0000000001",
         "#l-secret": SECRET, "#l-public_url": "https://links.example"}
+
+
+AXE = Axe()
+AXE_OPTIONS = {"runOnly": {"type": "tag", "values": ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]},
+               "resultTypes": ["violations"]}
 
 
 def words(text: str) -> int:
@@ -91,6 +97,42 @@ def test_a_refused_address_is_explained_beside_its_field_and_keeps_what_was_type
     expect(page.locator("#l-endpoint")).to_have_value("http://storage.example")
     expect(page.locator("#l-secret")).to_have_value("")                              # a secret is never put back
     assert SECRET not in page.content()
+
+
+@pytest.mark.parametrize("scheme", ["light", "dark"])
+@pytest.mark.parametrize("state", ["saved", "refused"])
+def test_the_links_states_pass_axe_and_reflow(browser, scratch_app_url, scheme, state):
+    """Links on (saved, a secret stored) and a refused address, at phone, desktop and 320 px wide."""
+    for size, mobile in ((PHONE, True), (WIDE, False), ({"width": 320, "height": 640}, True)):
+        options = {"viewport": size, "color_scheme": scheme, "device_scale_factor": 1}
+        if mobile:
+            options.update(has_touch=True, is_mobile=True)
+        context = browser.new_context(**options)
+        try:
+            page = context.new_page()
+            page.goto(scratch_app_url + "/settings/web")
+            for selector, value in FIVE.items():
+                page.locator(selector).fill(value)
+            if state == "refused":
+                page.locator("#l-endpoint").fill("http://storage.example")
+            page.locator("button.btn.main").click()
+            page.locator("#l-endpoint-err" if state == "refused" else "#links-state").wait_for()
+            if state == "saved":
+                expect(page.locator("#links-state")).to_have_text("Links are on.")
+                assert page.get_by_role("button", name="Forget secret").count() == 1
+            page.wait_for_load_state("networkidle")
+            bad = [v for v in AXE.run(page, options=AXE_OPTIONS).response["violations"] if v["impact"] in ("critical", "serious")]
+            assert not bad, [(v["id"], [n["target"] for n in v["nodes"][:2]]) for v in bad]
+            assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), size
+            for box in page.locator("button, a.btn").all():
+                if mobile:
+                    assert box.bounding_box()["height"] >= 44, box.inner_text()
+        finally:
+            context.close()
+    if state == "saved":                                         # leave the shared server with links off
+        page = browser.new_context().new_page()
+        page.goto(scratch_app_url + "/settings/web")
+        page.get_by_role("button", name="Forget secret").click()
 
 
 # --- the copy-link action ----------------------------------------------------------------------------------------
