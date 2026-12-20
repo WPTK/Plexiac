@@ -33,7 +33,7 @@
   .more .count { font-size: var(--fs-1); color: var(--muted); }
   .empty { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: var(--space-7) var(--space-4); }
   .none { margin: 0; text-align: center; font-size: var(--fs-4); font-weight: var(--fw-2); }
-  @media (pointer: coarse) { .lk { min-height: 44px; } }
+  @media (pointer: coarse), (max-width: 699.98px) { .lk { min-height: 44px; } }
 
   @media (min-width: 700px) {
     .bar .q { max-width: 560px; }
@@ -70,4 +70,10 @@
   .filterpage > footer { display: flex; gap: var(--space-2); }
   .filterpage > footer .main { flex: 1; }
   @media (scripting: none) { .hit img[data-src] { display: none; } }
+}
+
+@layer utilities {
+  @media (forced-colors: active) {
+    .q input { border: 1px solid FieldText; }
+  }
 }

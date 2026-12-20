@@ -94,6 +94,7 @@
   --nlh: 270; --ndh: 270; --nc: 0.01;
   --ah: 280; --ac: 0.19;
   --al: 0.55; --ad: 0.58; --aol: 1; --aod: 1;
+  --muted: light-dark(oklch(.45 var(--nc) var(--nlh)), oklch(.84 var(--nc) var(--ndh)));  /* .76 gives 4.1:1 on --surface-2 */
   --field: light-dark(oklch(1 var(--nc) var(--nlh)), oklch(calc(var(--bgd) - .08) var(--nc) var(--ndh)));
 }
 

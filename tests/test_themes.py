@@ -133,7 +133,9 @@ def resolve(theme_id: str, dark: bool) -> dict[str, tuple[float, float, float]]:
     return {t: _color(_subst(env[f"--{t}"], env), dark) for t in TOKENS}
 
 
+# muted on raise is not held to 4.5: the raised (pressed) segment always sets --text.
 PAIRS_45 = [("text", "bg"), ("text", "surface"), ("text", "raise"), ("muted", "bg"), ("muted", "surface"),
+            ("text", "surface-2"), ("muted", "surface-2"),
             ("on-accent", "accent"), ("danger", "bg"), ("danger", "surface"), ("ok", "bg"), ("warn", "bg")]
 # The text-input ring must be seen against the page; the line is only a divider and is not held to 3:1.
 PAIRS_3 = [("ring", "bg"), ("focus", "bg"), ("focus", "surface")]
