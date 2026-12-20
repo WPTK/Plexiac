@@ -37,6 +37,15 @@ class PlexNotConfigured(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class Claim:
+    """What a job looked like when the crawler took it: the write is dropped when sync has changed any of it."""
+    item_id: int
+    lane: str
+    fingerprint: str | None
+    stamp: int            # the job's updated_at at claim time; a job sync replaced has another one
+
+
 @dataclass
 class Deps:
     """The functions this module needs from the other modules, with the contract's signatures."""
@@ -45,16 +54,16 @@ class Deps:
     index_item: Callable[..., None]
     refresh_vocab: Callable[..., int]
     engine_factory: Callable[[sqlite3.Connection], Any]
-    map_path: Callable[[str, list], Path | None]
+    local_path: Callable[[Any, list, str], Path | None]   # (cfg, mappings, plex path); None: not allowed
 
     @classmethod
     def default(cls) -> Deps:
         from plexiac.index.sqlite_engine import SqliteTextIndex
         from plexiac.index.store import index_item, refresh_vocab
-        from plexiac.plex.sync import map_path
+        from plexiac.plex.sync import local_path
         from plexiac.subtitles.extract import extract_embedded
         from plexiac.subtitles.parse import parse
-        return cls(parse, extract_embedded, index_item, refresh_vocab, SqliteTextIndex, map_path)
+        return cls(parse, extract_embedded, index_item, refresh_vocab, SqliteTextIndex, local_path)
 
 
 def default_client_factory(cfg: Config, con_factory: Callable[[], sqlite3.Connection]) -> Callable[[], Any]:
@@ -99,6 +108,9 @@ class Crawler:
         self._done: deque[float] = deque()
         self._state = "starting"
         self._reason = ""
+        self._sessions_ok = True
+        self._errors = 0
+        self._error_delay_s = 5.0
 
     # -- control -------------------------------------------------------------------------------------------------
 
@@ -124,7 +136,7 @@ class Crawler:
         current = next(iter(self._active.items()), None)
         return {"state": self._state, "reason": self._reason,
                 "current": {"item_id": current[0], "title": current[1]} if current else None,
-                "lanes": lanes, "items_per_minute": round(len(self._done) * 60 / RATE_WINDOW_S, 1)}
+                "lanes": lanes, "errors": self._errors, "items_per_minute": round(len(self._done) * 60 / RATE_WINDOW_S, 1)}
 
     # -- main loop -----------------------------------------------------------------------------------------------
 
@@ -137,7 +149,12 @@ class Crawler:
             with transaction(con):
                 con.execute("UPDATE job SET state = 'pending' WHERE state = 'running'")
             while True:
-                await self._tick(con)
+                try:
+                    await self._tick(con)
+                except Exception:   # one bad tick never ends the crawler; it is logged, counted and tried again
+                    self._errors += 1
+                    log.exception("crawler loop error")
+                    await asyncio.sleep(self._error_delay_s)
         finally:
             self._state, self._reason = "stopped", "The crawler is not running."
             self._con = None
@@ -165,12 +182,12 @@ class Crawler:
                 self._set("paused", str(e) or "Plex is not set up yet.")
                 return await asyncio.sleep(self._tick_s)
         await self._poll_sessions(s)
-        decision = decide(self._sessions, self._now(), ThrottleSettings.from_settings(s))
+        decision = self._decision(s)
         lanes = [lane for lane, ok in (("api", decision.api), ("embedded", decision.action != "pause")) if ok]
         n = 1 if decision.action == "slow" else int(s["idle_workers"])
-        jobs: list[tuple[str, int]] = []
+        jobs: list[Claim] = []
         for lane in lanes:
-            jobs = [(lane, i) for i in self._claim(con, lane, n)]
+            jobs = self._claim(con, lane, n)
             if jobs:
                 break
         if not jobs:
@@ -178,9 +195,43 @@ class Crawler:
             return
         self._announce(decision)
         readrate = float(s["slow_readrate"]) if decision.action == "slow" else None
-        await asyncio.gather(*(self._process(con, lane, item_id, readrate, s) for lane, item_id in jobs))
+        await self._run_jobs(con, jobs, decision, readrate, s)
         if self._since_vocab >= VOCAB_EVERY:
             await self._refresh_vocab()
+
+    def _decision(self, s: dict[str, Any]) -> Decision:
+        """The throttle's verdict. When Plex's sessions cannot be read nobody can say who is watching: slow, not run."""
+        decision = decide(self._sessions, self._now(), ThrottleSettings.from_settings(s))
+        if not self._sessions_ok and decision.action == "run":
+            return Decision("slow", "Cannot see Plex playback, so file reading is slowed.", api=decision.api)
+        return decision
+
+    async def _run_jobs(self, con: sqlite3.Connection, jobs: list[Claim], decision: Decision, readrate: float | None,
+                        s: dict[str, Any]) -> None:
+        """Run the batch, polling sessions on their own timer. When the verdict gets stricter (run to slow, or to
+        pause) the embedded extractions are cancelled and put back to pending; api downloads in flight finish."""
+        tasks = {asyncio.create_task(self._process(con, c, readrate, s)): c for c in jobs}
+        try:
+            while True:
+                pending = {t for t in tasks if not t.done()}
+                if not pending:
+                    break
+                await asyncio.wait(pending, timeout=max(0.01, float(s["sessions_poll_s"])))
+                if all(t.done() for t in tasks):
+                    break
+                await self._poll_sessions(s, force=True)
+                now = self._decision(s)
+                if _stricter(now, decision):
+                    self._announce(now)
+                    for t, c in tasks.items():
+                        if c.lane == "embedded" and not t.done():
+                            t.cancel()
+                    await asyncio.wait(tasks)
+                    break
+        finally:
+            for t in tasks:
+                t.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _announce(self, decision: Decision) -> None:
         self._set({"run": "running", "slow": "slowed", "pause": "paused"}[decision.action], decision.reason)
@@ -193,15 +244,16 @@ class Crawler:
             self._announce(decision)
         await asyncio.sleep(self._tick_s)
 
-    async def _poll_sessions(self, s: dict[str, Any]) -> None:
-        if time.monotonic() - self._sessions_at < s["sessions_poll_s"]:
+    async def _poll_sessions(self, s: dict[str, Any], *, force: bool = False) -> None:
+        if not force and time.monotonic() - self._sessions_at < s["sessions_poll_s"]:
             return
         self._sessions_at = time.monotonic()
         try:
             self._sessions = await self._client.sessions()
-        except Exception as e:   # Plex unreachable: carry on, the job's own request will fail and be retried
+            self._sessions_ok = True
+        except Exception as e:   # cannot see playback: _decision slows the crawler instead of assuming nobody watches
             log.warning("could not read Plex sessions: %s", e)
-            self._sessions = []
+            self._sessions, self._sessions_ok = [], False
 
     async def _refresh_vocab(self) -> None:
         if self._since_vocab:
@@ -217,48 +269,83 @@ class Crawler:
 
     # -- jobs ----------------------------------------------------------------------------------------------------
 
-    def _claim(self, con: sqlite3.Connection, lane: str, n: int) -> list[int]:
-        """Mark up to n pending jobs of the lane as running, highest priority first, skipping ones backing off."""
+    def _claim(self, con: sqlite3.Connection, lane: str, n: int) -> list[Claim]:
+        """Mark up to n pending jobs of the lane as running, highest priority first, skipping ones backing off.
+        Each claim remembers the item's subtitle fingerprint and the job's stamp, so a stale result can be spotted."""
         now = time.monotonic()
         waiting = {i for i, t in self._retry_at.items() if t > now}
         rows = con.execute("SELECT j.item_id FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
                            "WHERE j.lane = ? AND j.state = 'pending' ORDER BY j.priority DESC, j.item_id LIMIT ?",
                            (lane, n + len(waiting))).fetchall()
         ids = [r[0] for r in rows if r[0] not in waiting][:n]
+        stamp = int(time.time())
+        claims: list[Claim] = []
         with transaction(con):
-            con.executemany("UPDATE job SET state = 'running', updated_at = ? WHERE item_id = ?",
-                            [(int(time.time()), i) for i in ids])
-        return ids
+            for i in ids:
+                cur = con.execute("UPDATE job SET state = 'running', updated_at = ? WHERE item_id = ? AND state = 'pending'",
+                                  (stamp, i))
+                fp = con.execute("SELECT sub_fingerprint FROM item WHERE id = ?", (i,)).fetchone()
+                if cur.rowcount:
+                    claims.append(Claim(i, lane, fp[0] if fp else None, stamp))
+        return claims
 
-    async def _process(self, con: sqlite3.Connection, lane: str, item_id: int, readrate: float | None,
-                       s: dict[str, Any]) -> None:
-        row = con.execute("SELECT title, show_title, season, episode, media, sub_detail FROM item WHERE id = ?",
-                          (item_id,)).fetchone()
-        self._active[item_id] = row["title"]
+    async def _process(self, con: sqlite3.Connection, claim: Claim, readrate: float | None, s: dict[str, Any]) -> None:
+        """Never raises except to pass a cancellation on: whatever goes wrong is logged and counted against the job."""
+        item_id = claim.item_id
         try:
-            cues, source = await self._fetch(lane, row, readrate, s)
-            await asyncio.to_thread(self._write, item_id, cues, source, int(s["scene_gap_ms"]))
-            self._retry_at.pop(item_id, None)
-            self._since_vocab += 1
-            self._done.append(time.monotonic())
+            row = con.execute("SELECT title, show_title, season, episode, media, sub_detail FROM item WHERE id = ?",
+                              (item_id,)).fetchone()
+            if row is None:
+                return
+            self._active[item_id] = row["title"]
+            cues, source = await self._fetch(claim.lane, row, readrate, s)
+            if await asyncio.to_thread(self._write, claim, cues, source, int(s["scene_gap_ms"])):
+                self._retry_at.pop(item_id, None)
+                self._since_vocab += 1
+                self._done.append(time.monotonic())
         except asyncio.CancelledError:
-            with transaction(con):
-                con.execute("UPDATE job SET state = 'pending' WHERE item_id = ?", (item_id,))
+            self._requeue(con, claim)
             raise
         except Exception as e:
-            self._fail(con, item_id, e)
+            try:
+                self._fail(con, claim, e)
+            except Exception:
+                self._errors += 1
+                log.exception("item %s: could not record a failure", item_id)
         finally:
             self._active.pop(item_id, None)
 
-    def _write(self, item_id: int, cues: list, source: str, gap_ms: int) -> None:
+    @staticmethod
+    def _mine(con: sqlite3.Connection, claim: Claim) -> bool:
+        """True while the job is still the one that was claimed and the item is unchanged and not gone."""
+        row = con.execute("SELECT 1 FROM job j JOIN item i ON i.id = j.item_id WHERE j.item_id = ? AND j.state = 'running' "
+                          "AND j.updated_at = ? AND i.gone = 0 AND i.sub_fingerprint IS ?",
+                          (claim.item_id, claim.stamp, claim.fingerprint)).fetchone()
+        return row is not None
+
+    def _requeue(self, con: sqlite3.Connection, claim: Claim) -> None:
+        """Put a cancelled job back to pending without counting an attempt (only if it is still the claimed one)."""
+        with transaction(con):
+            con.execute("UPDATE job SET state = 'pending' WHERE item_id = ? AND state = 'running' AND updated_at = ?",
+                        (claim.item_id, claim.stamp))
+
+    def _write(self, claim: Claim, cues: list, source: str, gap_ms: int) -> bool:
         """Index one item in one transaction on this thread's own connection (WAL: readers are not blocked).
+
+        Nothing is written unless, inside the transaction, the item is not gone, its fingerprint is what it was at
+        claim time and the same job is still running; otherwise the result is dropped (sync has queued a fresh job).
+        Returns whether it was written.
 
         The crawler owns the outcome states of a job (indexed, none after an empty parse, failed); the sync owns
         pending and the no-track states (see plex/sync.py)."""
+        item_id = claim.item_id
         con = self._con_factory()
         try:
             engine = self._deps.engine_factory(con)
             with transaction(con):
+                if not self._mine(con, claim):
+                    log.info("item %s: result dropped, the item changed while it was being read", item_id)
+                    return False
                 self._deps.index_item(con, engine, item_id, cues, gap_ms=gap_ms)
                 if cues:
                     con.execute("UPDATE item SET sub_state = 'indexed', sub_source = ? WHERE id = ?", (source, item_id))
@@ -268,6 +355,7 @@ class Crawler:
                 con.execute("UPDATE job SET state = 'done', last_error = NULL, updated_at = ? WHERE item_id = ?",
                             (int(time.time()), item_id))
                 settings.bump_generation(con)
+            return True
         finally:
             con.close()
 
@@ -287,21 +375,26 @@ class Crawler:
             source = "sidecar" if track.get("external") else "plex"
         else:
             media = json.loads(row["media"])
-            path = self._deps.map_path(media["file"], [tuple(m) for m in s["path_mappings"]])
+            path = self._deps.local_path(self._cfg, [tuple(m) for m in s["path_mappings"]], media["file"])
             if path is None:
-                raise RuntimeError("The media file is outside every configured path mapping.")
+                raise RuntimeError("The media file is not under the media folder or any configured path mapping.")
             data = await self._deps.extract_embedded(path, track["index"], readrate=readrate,
                                                      timeout_s=EXTRACT_TIMEOUT_S)
             source = "embedded"
         codec = "srt" if lane == "embedded" else track.get("codec")   # extraction always converts to SRT
         return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source
 
-    def _fail(self, con: sqlite3.Connection, item_id: int, exc: Exception) -> None:
+    def _fail(self, con: sqlite3.Connection, claim: Claim, exc: Exception) -> None:
+        item_id = claim.item_id
         reason = f"Could not read the subtitles: {exc or type(exc).__name__}"
         log.warning("item %s: %s", item_id, reason)
-        attempts = con.execute("SELECT attempts FROM job WHERE item_id = ?", (item_id,)).fetchone()[0] + 1
-        failed = attempts > MAX_RETRIES
         with transaction(con):
+            row = con.execute("SELECT attempts FROM job WHERE item_id = ? AND state = 'running' AND updated_at = ?",
+                              (item_id, claim.stamp)).fetchone()
+            if row is None:        # sync deleted or replaced the job meanwhile: nothing of ours left to mark
+                return
+            attempts = row[0] + 1
+            failed = attempts > MAX_RETRIES
             con.execute("UPDATE job SET state = ?, attempts = ?, last_error = ?, updated_at = ? WHERE item_id = ?",
                         ("failed" if failed else "pending", attempts, reason, int(time.time()), item_id))
             if failed:
@@ -312,6 +405,12 @@ class Crawler:
         else:
             delay = self._backoff[min(attempts, len(self._backoff)) - 1] if self._backoff else 0.0
             self._retry_at[item_id] = time.monotonic() + delay
+
+
+def _stricter(now: Decision, before: Decision) -> bool:
+    """True when the throttle has tightened: run to slow or pause, or slow to pause."""
+    order = {"run": 0, "slow": 1, "pause": 2}
+    return order[now.action] > order[before.action]
 
 
 def open_connection(cfg: Config) -> sqlite3.Connection:
