@@ -202,11 +202,11 @@ async def test_saved_from_json_and_multipart(env):
     png = io.BytesIO()
     Image.new("RGB", (40, 30), "#336699").save(png, "PNG")
     r = await client.post("/api/saved", data={"kind": "strip", "title": "Upload", "item": str(ids["ok"]),
-                                              "params": json.dumps({"width": 40})},
+                                              "params": json.dumps({"t": 40})},
                           files={"file": ("x.png", png.getvalue(), "image/png")})
     assert r.status_code == 201, r.text
     upload = r.json()
-    assert upload["params"] == {"width": 40} and upload["item"] == ids["ok"]
+    assert upload["params"] == {"t": 40} and upload["item"] == ids["ok"]
 
     listing = (await client.get("/api/saved", params={"limit": 2})).json()
     assert [e["id"] for e in listing["items"]] == [upload["id"], clip["id"]]
@@ -328,7 +328,8 @@ async def test_disconnect_mid_clip_stops_ffmpeg_and_leaves_no_scratch(env):
 
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
              "path": "/api/clip", "raw_path": b"/api/clip", "query_string": b"", "scheme": "http",
-             "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+             "headers": [(b"host", b"test"), (b"content-type", b"application/json"),
+                             (b"content-length", str(len(body)).encode())],
              "server": ("test", 80), "client": ("test", 1)}
     call = asyncio.create_task(app(scope, receive, send))
     deadline = time.monotonic() + 30
