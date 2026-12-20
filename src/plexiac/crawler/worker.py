@@ -11,7 +11,6 @@ import json
 import logging
 import sqlite3
 import time
-import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
@@ -33,8 +32,7 @@ EXTRACT_TIMEOUT_S = 1800.0
 LANES = ("api", "embedded")
 
 
-class PlexNotConfigured(RuntimeError):
-    pass
+from plexiac.plex.connection import PlexNotConfigured  # noqa: E402,F401  (stays importable from here)
 
 
 @dataclass(frozen=True)
@@ -67,23 +65,9 @@ class Deps:
 
 
 def default_client_factory(cfg: Config, con_factory: Callable[[], sqlite3.Connection]) -> Callable[[], Any]:
-    """Builds PlexClient from the configured address and token, with this install's own client identifier."""
-    def make() -> Any:
-        if not (cfg.plex_url and cfg.plex_token):
-            raise PlexNotConfigured("Plex is not set up yet.")
-        from plexiac.plex.client import PlexClient
-        con = con_factory()
-        try:
-            row = con.execute("SELECT value FROM meta WHERE key = 'client_id'").fetchone()
-            if row is None:
-                client_id = str(uuid.uuid4())
-                con.execute("INSERT INTO meta(key, value) VALUES ('client_id', ?)", (client_id,))
-            else:
-                client_id = row[0]
-        finally:
-            con.close()
-        return PlexClient(cfg.plex_url, cfg.plex_token, client_id)
-    return make
+    """Builds PlexClient from the saved or configured connection; see plex/connection.py."""
+    from plexiac.plex.connection import default_client_factory as make
+    return make(cfg, con_factory)
 
 
 class Crawler:

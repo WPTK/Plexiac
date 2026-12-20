@@ -1,0 +1,59 @@
+"""Every setting has a validator; the API answers 422 with the field name and a plain message."""
+from __future__ import annotations
+
+import pytest
+
+from plexiac import settings
+from plexiac.config import Config
+from test_web_api import env  # noqa: F401  (fixture)
+
+
+@pytest.fixture
+def cfg(tmp_path) -> Config:
+    return Config(tmp_path, tmp_path, "127.0.0.1", 0, None, None)
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("near_distance", -1), ("near_distance", 0), ("near_distance", 1000),
+    ("idle_workers", 0), ("idle_workers", 99),
+    ("scene_gap_ms", -1), ("max_cue_span", 0), ("rank_length_normalisation", 1.5),
+    ("index_refresh_s", -1), ("pause_at_streams", 0), ("slow_readrate", 0), ("sessions_poll_s", 0),
+    ("path_mappings", [["x"]]), ("path_mappings", [["a", ""]]), ("path_mappings", "x"), ("path_mappings", [[1, 2]]),
+    ("quiet_hours", ["late"]),
+])
+def test_invalid_values_are_refused_before_storage(con, name, value):
+    before = settings.get(con, name)
+    with pytest.raises((ValueError, TypeError)):
+        settings.set(con, name, value)
+    assert settings.get(con, name) == before
+
+
+def test_valid_values_are_stored_and_mappings_are_trimmed(con):
+    settings.set(con, "near_distance", 20)
+    settings.set(con, "path_mappings", [[" /data/Films ", "/media/films"]])
+    assert settings.get(con, "near_distance") == 20
+    assert settings.get(con, "path_mappings") == [["/data/Films", "/media/films"]]
+    settings.set(con, "rank_length_normalisation", 1)    # an int where a float is expected is fine
+
+
+@pytest.mark.parametrize(("body", "field"), [
+    ({"near_distance": -1}, "near_distance"),
+    ({"idle_workers": 0}, "idle_workers"),
+    ({"scene_gap_ms": -1}, "scene_gap_ms"),
+    ({"path_mappings": [["x"]]}, "path_mappings"),
+    ({"idle_workers": "many"}, "idle_workers"),
+    ({"quiet_hours": ["late"]}, "quiet_hours"),
+])
+async def test_put_settings_answers_422_with_the_field(env, body, field):  # noqa: F811
+    client, *_ = env
+    r = await client.put("/api/settings", json=body)
+    assert r.status_code == 422, r.text
+    assert r.json()["field"] == field and r.json()["error"]
+    assert (await client.get("/api/settings")).json()["idle_workers"] == 2
+
+
+async def test_put_settings_is_all_or_nothing(env):  # noqa: F811
+    client, *_ = env
+    r = await client.put("/api/settings", json={"idle_workers": 4, "near_distance": -1})
+    assert r.status_code == 422
+    assert (await client.get("/api/settings")).json()["idle_workers"] == 2

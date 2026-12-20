@@ -15,15 +15,16 @@ from fastapi import APIRouter, Request, Response
 from plexiac import models, settings, version
 from plexiac.crawler.coverage import bucket_items, coverage
 from plexiac.crawler.sync_all import sync_libraries
-from plexiac.crawler.throttle import parse_range
 from plexiac.db import transaction
 
 router = APIRouter()
 
 
 class ApiError(Exception):
-    def __init__(self, status: int, message: str):
-        self.status, self.message = status, message
+    """`field` names the input the message is about, so a form can put it next to that input."""
+
+    def __init__(self, status: int, message: str, field: str | None = None):
+        self.status, self.message, self.field = status, message, field
 
 
 def _con(request: Request) -> sqlite3.Connection:
@@ -139,30 +140,22 @@ async def get_settings(request: Request) -> dict:
 
 @router.put("/api/settings")
 async def put_settings(request: Request) -> dict:
+    """All or nothing: every value is checked first. A bad value answers 422 with the setting's name."""
     con = _con(request)
     body = await _json_object(request)
-    for name, value in body.items():
+    for name in body:
         if name not in settings.DEFAULTS:
-            raise ApiError(400, f"'{name}' is not a setting.")
-        if name == "quiet_hours":
-            _check_quiet_hours(value)
-    try:
-        with transaction(con):
-            for name, value in body.items():
-                settings.set(con, name, value)
-    except TypeError as e:
-        raise ApiError(400, str(e)) from None
+            raise ApiError(400, f"'{name}' is not a setting.", name)
+    clean: dict[str, Any] = {}
+    for name, value in body.items():
+        try:
+            clean[name] = settings.validate(name, value)
+        except (TypeError, ValueError) as e:
+            raise ApiError(422, str(e), name) from None
+    with transaction(con):
+        for name, value in clean.items():
+            settings.set(con, name, value)
     return settings.all(con)
-
-
-def _check_quiet_hours(value: Any) -> None:
-    if not isinstance(value, list) or not all(isinstance(x, str) for x in value):
-        raise ApiError(400, "quiet_hours expects a list of ranges like 22:00-06:00.")
-    try:
-        for text in value:
-            parse_range(text)
-    except ValueError as e:
-        raise ApiError(400, str(e)) from None
 
 
 async def _json_object(request: Request) -> dict[str, Any]:
