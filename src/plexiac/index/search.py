@@ -1,0 +1,225 @@
+"""The public search entry point: exact, then typo-corrected, then near matches, ranked, filtered and located."""
+from __future__ import annotations
+
+import sqlite3
+import threading
+import time
+from collections import OrderedDict
+from collections.abc import Callable
+from dataclasses import dataclass
+
+import numpy as np
+
+from .. import settings, textnorm
+from ..models import Hit, SearchResult
+from . import locator
+from .engine import TextIndex
+from .facets import ItemFacets
+from .speller import Speller, candidates
+from .store import vocab_generation
+
+K1 = 1.2
+CACHE_SIZE = 64
+MAX_QUERY_CHARS = 200     # a longer query is cut; the result says so (`truncated`)
+MAX_QUERY_WORDS = 32
+
+
+@dataclass(frozen=True)
+class _Match:
+    """What the engine said about a query: the mode that produced it and the matched items."""
+    mode: str                      # exact | corrected | near | none
+    words: list[str]               # the words that produced the match (differs from the query when corrected)
+    ids: np.ndarray
+    values: np.ndarray             # occurrences (exact, corrected) or relevance score (near)
+
+
+_NO_MATCH = _Match("none", [], np.empty(0, np.int64), np.empty(0, np.int32))
+
+
+class Searcher:
+    """Safe to share between threads. With `connections` (returns the calling thread's own read connection) and
+    `engine_factory` (builds an engine on a connection), searches run concurrently on per-thread connections; one
+    lock guards the shared state (facets, speller, match cache) and is never held while the engine is queried."""
+
+    def __init__(self, con: sqlite3.Connection, engine: TextIndex, *, clock: Callable[[], float] = time.monotonic,
+                 connections: Callable[[], sqlite3.Connection] | None = None,
+                 engine_factory: Callable[[sqlite3.Connection], TextIndex] | None = None):
+        self._con, self._engine = con, engine
+        self._connections, self._engine_factory = connections, engine_factory
+        self._local = threading.local()
+        self._lock = threading.RLock()
+        self._clock = clock
+        self._checked_at = float("-inf")
+        self._generation = -1
+        self._facets: ItemFacets | None = None
+        self._cache: OrderedDict[tuple, _Match] = OrderedDict()
+        self._speller: Speller | None = None
+        self._speller_generation = -1
+
+    @property
+    def con(self) -> sqlite3.Connection:
+        return self._connections() if self._connections else self._con
+
+    @property
+    def engine(self) -> TextIndex:
+        if self._connections is None or self._engine_factory is None:
+            return self._engine
+        engine = getattr(self._local, "engine", None)
+        if engine is None:
+            engine = self._local.engine = self._engine_factory(self.con)
+        return engine
+
+    def warm(self) -> None:
+        """Load facets and the speller and touch the index, so the first real search is not the slow one."""
+        self._refresh()
+        self._get_speller()
+        self.engine.match_phrase(["a"], False)
+
+    def _refresh(self) -> ItemFacets:
+        """Reload facets and drop cached matches when sync or indexing changed anything. The generation is read at
+        most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search."""
+        with self._lock:
+            now = self._clock()
+            if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
+                return self._facets
+            self._checked_at = now
+            generation = settings.generation(self.con)
+            if self._facets is None or generation != self._generation:
+                self._facets = ItemFacets.load(self.con)
+                self._cache.clear()
+                self._generation = generation
+            return self._facets
+
+    def _get_speller(self) -> Speller:
+        with self._lock:
+            generation = vocab_generation(self.con)
+            if self._speller is None or generation != self._speller_generation:
+                self._speller = Speller.load(self.con)
+                self._speller_generation = generation
+            return self._speller
+
+    def _resolve(self, words: list[str], prefix: bool, near_distance: int) -> _Match:
+        """Exact, then corrected, then near. The outcome is cached whole, so a repeat costs no engine call."""
+        # The vocabulary generation is part of the key: a "no correction found" outcome must not outlive a refresh.
+        key = (tuple(words), prefix, near_distance, vocab_generation(self.con))
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+        match = self._match(words, prefix, near_distance)
+        with self._lock:
+            self._cache[key] = match
+            if len(self._cache) > CACHE_SIZE:
+                self._cache.popitem(last=False)
+        return match
+
+    def _match(self, words: list[str], prefix: bool, near_distance: int) -> _Match:
+        ids, counts = self.engine.match_phrase(words, prefix)
+        if len(ids):
+            return _Match("exact", words, ids, counts)
+        # With prefix on, the last word is only a stem, so only the words before it can be corrected.
+        fixable = words[:-1] if prefix else words
+        for fixed in candidates(fixable, self.engine, self._get_speller()):
+            fixed = fixed + words[len(fixable):]
+            ids, counts = self.engine.match_phrase(fixed, prefix)
+            if len(ids):
+                return _Match("corrected", fixed, ids, counts)
+        if len(words) >= 2:
+            ids, scores = self.engine.match_near(words, near_distance)
+            if len(ids):
+                return _Match("near", words, ids, scores)
+        return _NO_MATCH
+
+    def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False, page: int = 1,
+               page_size: int = 20, more_per_item: int = 10) -> SearchResult:
+        t0 = time.perf_counter()
+        facets = self._refresh()
+        b = settings.get(self.con, "rank_length_normalisation")
+        near_distance = settings.get(self.con, "near_distance")
+        max_span = settings.get(self.con, "max_cue_span")
+        truncated = len(text) > MAX_QUERY_CHARS
+        words = textnorm.words(text[:MAX_QUERY_CHARS])
+        if len(words) > MAX_QUERY_WORDS:
+            words, truncated = words[:MAX_QUERY_WORDS], True
+        n = len(facets)
+
+        # match
+        score = np.zeros(n)                     # relevance per row; only meaningful where `matched`
+        occurrences = np.zeros(n, np.int64)     # engine's phrase count per row
+        if words:
+            match = self._resolve(words, prefix, near_distance)
+            rows = facets.rows(match.ids)
+            known = rows >= 0
+            rows = rows[known]
+            matched = np.zeros(n, bool)
+            matched[rows] = True
+            if match.mode == "near":
+                score[rows] = match.values[known]
+            elif match.mode != "none":
+                occurrences[rows] = match.values[known]
+        else:
+            match = _NO_MATCH
+            matched = np.ones(n, bool)
+        t_match = time.perf_counter()
+
+        # rank
+        mask = facets.mask(filters)
+        final = matched if mask is None else matched & mask
+        rows = np.nonzero(final)[0]
+        if match.mode in ("exact", "corrected"):
+            tf = occurrences[rows].astype(np.float64)
+            dl = facets.n_tokens[rows].astype(np.float64)
+            avgdl = max(float(facets.n_tokens[facets.n_tokens > 0].mean()), 1.0)
+            score[rows] = tf * (K1 + 1) / (tf + K1 * (1 - b + b * dl / avgdl))
+            order = np.lexsort((facets.title_rank[rows], -occurrences[rows], -score[rows]))
+        elif match.mode == "near":
+            order = np.lexsort((facets.title_rank[rows], -score[rows]))
+        else:
+            order = np.argsort(facets.title_rank[rows])
+        rows = rows[order]
+        t_rank = time.perf_counter()
+
+        # facets
+        facet_counts = facets.counts(matched, filters)
+        t_facets = time.perf_counter()
+
+        # locate, for the requested page only
+        page_rows = rows[(page - 1) * page_size: page * page_size]
+        counted = match.mode in ("exact", "corrected")
+        located = (self._hit(int(facets.ids[r]), match, prefix, max_span, near_distance, more_per_item,
+                             int(occurrences[r]) if counted else None)
+                   for r in page_rows)
+        hits = [h for h in located if h is not None]
+        t_locate = time.perf_counter()
+
+        total_occurrences = (int(occurrences[rows].sum())
+                             if match.mode in ("exact", "corrected") else None)
+        ms = 1000.0
+        return SearchResult(
+            mode=match.mode, used_text=" ".join(match.words), total_items=len(rows),
+            total_occurrences=total_occurrences, hits=hits, facets=facet_counts,
+            timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
+                        "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,
+                        "total": (t_locate - t0) * ms}, truncated=truncated)
+
+    def _hit(self, item_id: int, match: _Match, prefix: bool, max_span: int, near_distance: int,
+             more_per_item: int, engine_count: int | None = None) -> Hit | None:
+        """None when the engine matched the item but its transcript is gone (it vanished since the last refresh).
+
+        One counting rule for the whole result: an occurrence is every match of the phrase the engine counts,
+        however many cues it runs across. `total_occurrences` sums those counts and so does `Hit.occurrences`
+        (`engine_count`), so "+N more" and the total agree. `best` and `more` are placements within `max_cue_span`
+        cues (every placement when none is that narrow), so `more` can be shorter than N."""
+        if match.mode == "none":
+            return Hit(item_id, 0, None, [])
+        if match.mode == "near":
+            total, found = locator.locate_near(self.con, item_id, match.words, near_distance, limit=more_per_item + 1)
+        else:
+            total, found = locator.locate(self.con, item_id, match.words, prefix=prefix, max_span=max_span,
+                                          limit=more_per_item + 1)
+            if not found:   # only wide placements: retry with no span limit so the hit still has a timestamp
+                total, found = locator.locate(self.con, item_id, match.words, prefix=prefix, max_span=None,
+                                              limit=more_per_item + 1)
+        if not found:
+            return None
+        return Hit(item_id, engine_count if engine_count is not None else total, found[0], found[1:])

@@ -1,0 +1,78 @@
+"""The FastAPI app. The lifespan opens the database, starts the crawler task and stops both on shutdown."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import sqlite3
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from starlette.exceptions import HTTPException as StarletteHTTPException
+
+from plexiac import db
+from plexiac.config import Config
+from plexiac.crawler.worker import Crawler, Deps, default_client_factory, open_connection
+from plexiac.web.api import ApiError, router
+
+
+def _default_searcher(con: sqlite3.Connection) -> Any:
+    from plexiac.index.search import Searcher
+    from plexiac.index.sqlite_engine import SqliteTextIndex
+    return Searcher(con, SqliteTextIndex(con))
+
+
+async def _default_sync_library(con: sqlite3.Connection, client: Any, library_id: int) -> Any:
+    from plexiac.plex.sync import sync_library
+    return await sync_library(con, client, library_id)
+
+
+def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[sqlite3.Connection], Any] | None = None,
+               client_factory: Callable[[], Any] | None = None, sync_library: Callable | None = None) -> FastAPI:
+    """Every collaborator can be passed in; the defaults build the real ones on first use (tests pass fakes)."""
+    con_factory = lambda: open_connection(cfg)  # noqa: E731
+    client_factory = client_factory or default_client_factory(cfg, con_factory)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        app.state.con = db.open_database(cfg.db_path)
+        app.state.con_factory = con_factory
+        app.state.client_factory = client_factory
+        app.state.sync_library = sync_library or _default_sync_library
+        app.state.searcher = (searcher_factory or _default_searcher)(app.state.con)
+        app.state.crawler = crawler or Crawler(cfg, con_factory, client_factory, deps=Deps.default())
+        app.state.sync = {"running": False, "error": None, "stats": None}
+        app.state.sync_task = None
+        crawler_task = asyncio.create_task(app.state.crawler.run())
+        try:
+            yield
+        finally:
+            for task in (crawler_task, app.state.sync_task):
+                if task is not None:
+                    task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await task
+            app.state.con.close()
+
+    app = FastAPI(title="Plexiac", lifespan=lifespan)
+    app.include_router(router)
+
+    @app.exception_handler(ApiError)
+    async def api_error(_: Request, e: ApiError) -> JSONResponse:
+        body = {"error": e.message, **({"field": e.field} if e.field else {})}
+        return JSONResponse(body, status_code=e.status)
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(_: Request, e: StarletteHTTPException) -> JSONResponse:
+        message = "There is nothing at this address." if e.status_code == 404 else str(e.detail)
+        return JSONResponse({"error": message}, status_code=e.status_code)
+
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(_: Request, e: RequestValidationError) -> JSONResponse:
+        where = ".".join(str(p) for p in e.errors()[0]["loc"][1:])
+        return JSONResponse({"error": f"The value for '{where}' is not valid."}, status_code=422)
+
+    return app

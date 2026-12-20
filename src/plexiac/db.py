@@ -1,0 +1,163 @@
+"""The single SQLite database: app state and the search index together, so they change in one transaction."""
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+
+MIN_SQLITE = (3, 43, 0)  # contentless-delete FTS5 tables
+
+SCHEMA_V1 = """
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+
+CREATE TABLE library(
+    id INTEGER PRIMARY KEY,
+    plex_key TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    kind TEXT NOT NULL CHECK (kind IN ('movie', 'show')),
+    enabled INTEGER NOT NULL DEFAULT 1,
+    locations TEXT NOT NULL DEFAULT '[]',     -- JSON list of folder paths as Plex reports them
+    path_ok INTEGER,                          -- NULL = not checked, 1 = a sample file was readable, 0 = not
+    synced_at INTEGER
+);
+
+CREATE TABLE item(
+    id INTEGER PRIMARY KEY,                   -- also the rowid of this item's search document
+    rating_key TEXT NOT NULL UNIQUE,
+    library_id INTEGER NOT NULL REFERENCES library(id),
+    kind TEXT NOT NULL CHECK (kind IN ('movie', 'episode')),
+    title TEXT NOT NULL,
+    show_title TEXT,
+    season INTEGER,
+    episode INTEGER,
+    year INTEGER,
+    air_date TEXT,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    added_at INTEGER,
+    plex_updated_at INTEGER,
+    last_viewed_at INTEGER,
+    watched INTEGER NOT NULL DEFAULT 0,
+    facets TEXT NOT NULL DEFAULT '{}',        -- JSON: genre, actor, director, collection (lists), studio (string)
+    resolution TEXT,
+    hdr TEXT NOT NULL DEFAULT 'SDR',          -- SDR | HDR | Dolby Vision
+    media TEXT NOT NULL DEFAULT '{}',         -- JSON: chosen file and its video and subtitle stream facts
+    sub_state TEXT NOT NULL DEFAULT 'pending'
+        CHECK (sub_state IN ('pending', 'indexed', 'none', 'bitmap', 'captions', 'foreign', 'failed')),
+    sub_source TEXT CHECK (sub_source IN ('sidecar', 'plex', 'embedded')),
+    sub_detail TEXT,                          -- JSON: the chosen track and why, or the failure reason
+    sub_fingerprint TEXT,                     -- changes when the file or the chosen track changes
+    sub_offset_ms INTEGER NOT NULL DEFAULT 0, -- user timing nudge
+    n_cues INTEGER NOT NULL DEFAULT 0,
+    n_tokens INTEGER NOT NULL DEFAULT 0,
+    indexed_at INTEGER,
+    gone INTEGER NOT NULL DEFAULT 0           -- no longer in Plex; removed from search, row kept until purge
+);
+CREATE INDEX item_library ON item(library_id);
+CREATE INDEX item_sub_state ON item(sub_state);
+
+CREATE TABLE cue(
+    item_id INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER NOT NULL,
+    text TEXT NOT NULL,
+    PRIMARY KEY (item_id, seq)
+) WITHOUT ROWID;
+
+-- What the cue locator reads: the item's whole normalised transcript and where each cue starts in it.
+CREATE TABLE transcript(
+    item_id INTEGER PRIMARY KEY,
+    norm TEXT NOT NULL,                       -- ' word word _ word ... ' (leading and trailing space, GAP tokens)
+    starts BLOB NOT NULL,                     -- int32 array: character offset of each cue's first word in norm
+    seqs BLOB NOT NULL                        -- int32 array: cue seq for each entry of starts
+);
+
+-- One search document per item. rowid = item.id. Contentless: the text lives in transcript.norm.
+CREATE VIRTUAL TABLE doc USING fts5(
+    t, content='', contentless_delete=1, tokenize="ascii tokenchars '_'", prefix='2 3'
+);
+
+-- Vocabulary snapshot for typo correction, refreshed after indexing.
+CREATE TABLE vocab(term TEXT PRIMARY KEY, docs INTEGER NOT NULL) WITHOUT ROWID;
+
+CREATE TABLE job(
+    item_id INTEGER PRIMARY KEY,
+    lane TEXT NOT NULL CHECK (lane IN ('api', 'embedded')),
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'running', 'done', 'failed')),
+    priority INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    updated_at INTEGER NOT NULL
+);
+CREATE INDEX job_pick ON job(state, lane, priority DESC);
+
+CREATE TABLE preset(
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL UNIQUE,
+    query TEXT NOT NULL DEFAULT '',
+    filters TEXT NOT NULL DEFAULT '{}',
+    created_at INTEGER NOT NULL
+);
+"""
+
+MIGRATIONS: list[str] = [SCHEMA_V1]
+
+
+class UnsupportedSqlite(RuntimeError):
+    pass
+
+
+def self_test() -> None:
+    """Fail early, with a clear message, when the SQLite this Python was built with cannot run the index."""
+    if sqlite3.sqlite_version_info < MIN_SQLITE:
+        need = ".".join(map(str, MIN_SQLITE))
+        raise UnsupportedSqlite(f"SQLite {sqlite3.sqlite_version} is too old; Plexiac needs {need} or newer.")
+    con = sqlite3.connect(":memory:")
+    try:
+        con.execute("CREATE VIRTUAL TABLE t USING fts5(x, content='', contentless_delete=1)")
+    except sqlite3.OperationalError as e:
+        raise UnsupportedSqlite(f"This SQLite build has no usable FTS5: {e}") from e
+    finally:
+        con.close()
+
+
+def connect(path: Path | str, *, readonly: bool = False) -> sqlite3.Connection:
+    """Open a connection with the project's pragmas. Autocommit mode: use `with transaction(con):` to group writes."""
+    if readonly:
+        con = sqlite3.connect(f"file:{Path(path).as_posix()}?mode=ro", uri=True, isolation_level=None, check_same_thread=False)
+    else:
+        con = sqlite3.connect(path, isolation_level=None, check_same_thread=False)
+    con.row_factory = sqlite3.Row
+    for pragma in ("journal_mode=WAL", "synchronous=NORMAL", "foreign_keys=ON", "busy_timeout=10000",
+                   "cache_size=-65536", "mmap_size=4294967296", "temp_store=MEMORY"):
+        con.execute("PRAGMA " + pragma)
+    return con
+
+
+class transaction:
+    """`with transaction(con):` commits on success and rolls back on any exception."""
+
+    def __init__(self, con: sqlite3.Connection):
+        self.con = con
+
+    def __enter__(self) -> sqlite3.Connection:
+        self.con.execute("BEGIN IMMEDIATE")
+        return self.con
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.con.execute("ROLLBACK" if exc_type else "COMMIT")
+
+
+def migrate(con: sqlite3.Connection) -> int:
+    """Bring the database to the latest schema. Returns the schema version."""
+    current = con.execute("PRAGMA user_version").fetchone()[0]
+    for n in range(current, len(MIGRATIONS)):
+        con.executescript("BEGIN;" + MIGRATIONS[n] + f"PRAGMA user_version={n + 1};COMMIT;")
+    return len(MIGRATIONS)
+
+
+def open_database(path: Path | str) -> sqlite3.Connection:
+    self_test()
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    con = connect(path)
+    migrate(con)
+    return con

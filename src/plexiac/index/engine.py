@@ -1,0 +1,37 @@
+"""The one interface every search engine must implement.
+
+The rest of the app only ever talks to a TextIndex. Today that is SQLite FTS5 (sqlite_engine.py); the documented
+fallback is Tantivy. An engine indexes ONE document per item: the item's whole normalised transcript, with
+textnorm.GAP tokens between cues that are far apart in time.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable
+from typing import Protocol
+
+import numpy as np
+
+
+class TextIndex(Protocol):
+    def replace(self, item_id: int, text: str) -> None:
+        """Index `text` as the document for `item_id`, replacing any earlier one. Runs inside the caller's transaction."""
+
+    def delete(self, item_id: int) -> None:
+        """Remove the item's document. Deleting an unknown item is not an error."""
+
+    def match_phrase(self, words: list[str], prefix: bool = False) -> tuple[np.ndarray, np.ndarray]:
+        """Items containing the words adjacent and in order (last word as a prefix when `prefix`).
+        Returns (item ids, int64) and (occurrences of the phrase in each item, int32), same length, any order."""
+
+    def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
+        """Items where all the words occur within `distance` tokens of each other, in any order.
+        Returns (item ids) and (a relevance score per item, float32, larger is better)."""
+
+    def has_term(self, term: str) -> bool:
+        """True when the exact term occurs anywhere in the index."""
+
+    def terms(self, min_docs: int = 1) -> Iterable[tuple[str, int]]:
+        """Every indexed term with the number of items it occurs in (the GAP token excluded)."""
+
+    def doc_count(self) -> int:
+        """Number of indexed items."""

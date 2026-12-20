@@ -1,0 +1,60 @@
+"""Pick the one subtitle track worth indexing for a media item, or say why there is none."""
+from __future__ import annotations
+
+import re
+
+from plexiac.models import SubtitleTrack, TrackChoice
+
+TEXT_CODECS = frozenset({"srt", "subrip", "ass", "ssa", "mov_text", "webvtt", "vtt", "text", "microdvd",
+                         "subviewer", "ttml", "smi"})
+BITMAP_CODECS = frozenset({"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvdsub", "dvb_subtitle",
+                           "dvbsub", "xsub"})
+CAPTION_CODECS = frozenset({"eia_608", "eia_708"})
+
+_ENGLISH = re.compile(r"en(g|[-_].*)?", re.IGNORECASE)
+_NOT_DIALOGUE = re.compile(r"\b(commentary|commentaries|signs|songs)\b", re.IGNORECASE)
+_SDH_TITLE = re.compile(r"\bsdh\b|hearing[ -]impaired", re.IGNORECASE)
+
+
+def _is_english(track: SubtitleTrack) -> bool:
+    return track.language is not None and _ENGLISH.fullmatch(track.language.strip()) is not None
+
+
+def _is_sdh(track: SubtitleTrack) -> bool:
+    return track.hearing_impaired or bool(track.title and _SDH_TITLE.search(track.title))
+
+
+def _is_dialogue(track: SubtitleTrack) -> bool:
+    return not track.forced and not (track.title and _NOT_DIALOGUE.search(track.title))
+
+
+def _usable(track: SubtitleTrack) -> bool:
+    """Plex can serve it, or we can extract it from the container."""
+    return track.key is not None or track.index is not None
+
+
+def choose_track(tracks: list[SubtitleTrack], has_closed_captions: bool, prefer_sdh: bool = False) -> TrackChoice:
+    """Choose a subtitle track. Text only: English (labelled first, unlabelled as a last resort), never
+    forced, commentary, signs or songs. Plain before SDH unless `prefer_sdh`; a track Plex serves beats an
+    embedded one of the same quality; ties keep Plex's order."""
+    dialogue = [t for t in tracks if _is_dialogue(t)]
+    text = [t for t in dialogue if t.codec.lower() in TEXT_CODECS and _usable(t)]
+    candidates = [t for t in text if _is_english(t) or t.language is None]
+    if candidates:
+        best = min(candidates, key=lambda t: (not _is_english(t), _is_sdh(t) != prefer_sdh, t.key is None))
+        label = "English" if _is_english(best) else "unlabelled"
+        kind = " SDH" if _is_sdh(best) else ""
+        if best.key is not None:
+            return TrackChoice("api", best, f"Using the {label}{kind} {best.codec} track that Plex serves.")
+        return TrackChoice("embedded", best, f"Using the {label}{kind} {best.codec} track inside the video file.")
+
+    english = [t for t in dialogue if _is_english(t) or t.language is None]
+    if any(t.codec.lower() in BITMAP_CODECS for t in english):
+        return TrackChoice("bitmap", None, "The only English subtitles are images, which cannot be searched yet.")
+    if has_closed_captions or any(t.codec.lower() in CAPTION_CODECS for t in dialogue):
+        return TrackChoice("captions", None, "The only subtitles are closed captions inside the video stream.")
+    if any(t.language is not None and not _is_english(t) for t in dialogue):
+        return TrackChoice("foreign", None, "Subtitles exist only in other languages.")
+    if tracks:
+        return TrackChoice("none", None, "The only subtitle tracks are forced, commentary, signs or songs.")
+    return TrackChoice("none", None, "The file has no subtitle tracks.")
