@@ -92,10 +92,16 @@ async def test_form_row_numbers_are_capped_in_digits(env):
     for path, field in (("/make/meme", f"text-{key}"), ("/make/strip", f"ptext-{key}")):
         r = await client.post(path, data={field: "x"})
         assert r.status_code < 500, path
-    for path, field in (("/setup/files", f"map_plex_{key}"), ("/settings/files", f"map_plex_{key}"),
-                        ("/settings/indexing", f"qh_from_{key}")):
+    for path, field in (("/setup/files", f"map_plex_{key}"),):
         r = await client.post(path, data={field: "x"})
         assert r.status_code < 500, path
+    for path, data in (("/settings/storage", {"size": key}), ("/settings/reading", {"when": key}),
+                       ("/settings/look", {"theme": key}), ("/settings/libraries", {f"lib_{key}": "1"})):
+        r = await client.post(path, data=data)
+        assert r.status_code in (200, 303), path
+    assert (await client.get("/status/title", params={"q": key})).status_code == 200
+    assert (await client.get("/setup/connect", params={"pin": key, "code": "ABCD"})).status_code == 200
+    assert (await client.post("/setup/connect/check", data={"pin": key, "code": "ABCD"})).status_code < 500
 
 
 async def test_settings_numbers_that_are_not_finite_are_a_message(env):

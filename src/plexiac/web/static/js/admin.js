@@ -7,14 +7,25 @@ import { announce, modalOpen } from "./ui.js";
 
 const live = [...document.querySelectorAll("[data-live]")];
 
+// A refresh that was sent before Pause, Resume or another action answered must not paint over that answer.
+let actions = 0;
+
+document.body.addEventListener("htmx:beforeSwap", (event) => {
+  const sent = event.detail.xhr?.actionsAtSend;                  // set on refreshes only
+  if (sent !== undefined && sent !== actions) event.detail.shouldSwap = false;
+});
+
 document.body.addEventListener("htmx:beforeRequest", (event) => {
   const el = event.detail.elt;
-  if (el instanceof HTMLElement && el.hasAttribute("data-live")) {
-    const closed = el.closest("details:not([open])") !== null;
+  const target = event.detail.target;
+  if (event.detail.requestConfig?.verb?.toLowerCase() === "get" && target instanceof HTMLElement && target.hasAttribute("data-live")) {
+    const closed = target.closest("details:not([open])") !== null;
     if (document.hidden || modalOpen() || closed) event.preventDefault();      // a background refresh waits
+    else if (event.detail.xhr) event.detail.xhr.actionsAtSend = actions;
     return;
   }
   if (el instanceof HTMLFormElement) {
+    actions += 1;
     for (const b of el.querySelectorAll("button[type=submit]")) b.setAttribute("aria-busy", "true");
   }
 });
@@ -22,6 +33,7 @@ document.body.addEventListener("htmx:beforeRequest", (event) => {
 document.body.addEventListener("htmx:afterRequest", (event) => {
   const el = event.detail.elt;
   if (el instanceof HTMLFormElement) {
+    actions += 1;
     for (const b of el.querySelectorAll("button[type=submit]")) b.removeAttribute("aria-busy");
   }
 });
@@ -50,10 +62,37 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 
-// A look is shown the moment it is chosen; the server keeps it for every device.
+// A look is shown the moment it is chosen; the server keeps it for every device. If the save fails, the page goes
+// back to the look that is stored.
 document.addEventListener("click", (event) => {
   const sw = event.target instanceof Element ? event.target.closest("[data-look] .sw") : null;
   if (sw?.value) document.documentElement.dataset.theme = sw.value;
+});
+
+function storedLook() {
+  const pressed = document.querySelector("[data-look] .sw[aria-pressed=true]");
+  if (pressed?.value) document.documentElement.dataset.theme = pressed.value;
+}
+
+document.body.addEventListener("htmx:afterSwap", (event) => {
+  if (event.detail.target?.id === "sec-look" || document.getElementById("sec-look")?.contains(event.detail.target)) storedLook();
+});
+for (const name of ["htmx:responseError", "htmx:sendError", "htmx:timeout"]) {
+  document.body.addEventListener(name, (event) => {
+    if (event.detail.elt instanceof Element && event.detail.elt.closest("[data-look]")) storedLook();
+  });
+}
+
+// The question in "Find a title" is kept in the address, so Back to this page finds it again.
+document.body.addEventListener("htmx:afterRequest", (event) => {
+  if (event.detail.elt?.id !== "find-q") return;
+  try {
+    const here = new URL(location.href);
+    const q = event.detail.elt.value.trim();
+    if (q) here.searchParams.set("q", q);
+    else here.searchParams.delete("q");
+    history.replaceState(history.state, "", here);
+  } catch { /* the address is only a convenience */ }
 });
 
 document.querySelector("form.find")?.addEventListener("submit", (event) => event.preventDefault());

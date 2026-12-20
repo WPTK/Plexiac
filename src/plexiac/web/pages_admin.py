@@ -109,9 +109,14 @@ def _connect_page(request: Request, status_code: int = 200, **ctx: Any) -> HTMLR
     return _setup(request, "setup_connect.html", 1, status_code, **base)
 
 
+def _digits(raw: str) -> bool:
+    """A short run of plain digits: safe to hand to int()."""
+    return raw.isascii() and raw.isdigit() and len(raw) <= 12
+
+
 def _pin_from_query(request: Request) -> dict[str, Any] | None:
     pin, code = request.query_params.get("pin", ""), request.query_params.get("code", "")
-    if pin.isdigit() and re.fullmatch(r"[A-Za-z0-9]{3,12}", code):
+    if _digits(pin) and re.fullmatch(r"[A-Za-z0-9]{3,12}", code):
         return {"id": int(pin), "code": code.upper()}
     return None
 
@@ -135,7 +140,7 @@ async def setup_connect_check(request: Request) -> Response:
     form = await _read_form(request)
     code = form.get("code", "")
     pin_id = form.get("pin", "")
-    pin = {"id": int(pin_id), "code": code.upper()} if pin_id.isdigit() and re.fullmatch(r"[A-Za-z0-9]{3,12}", code) else None
+    pin = {"id": int(pin_id), "code": code.upper()} if _digits(pin_id) and re.fullmatch(r"[A-Za-z0-9]{3,12}", code) else None
     if pin is None:
         return _redirect(request, "/setup/connect")
     try:
@@ -514,7 +519,8 @@ def _find_titles(con: Any, q: str) -> list[dict[str, Any]]:
     like = _like(q)
     rows = con.execute(
         "SELECT i.id, i.kind, i.title, i.show_title, i.season, i.episode, i.year, i.sub_state FROM item i "
-        "WHERE i.gone = 0 AND (i.title LIKE ?1 ESCAPE '\\' OR i.show_title LIKE ?1 ESCAPE '\\') "
+        "JOIN library l ON l.id = i.library_id "
+        "WHERE i.gone = 0 AND l.enabled = 1 AND (i.title LIKE ?1 ESCAPE '\\' OR i.show_title LIKE ?1 ESCAPE '\\') "
         "ORDER BY (COALESCE(i.show_title, i.title) LIKE ?2 ESCAPE '\\') DESC, COALESCE(i.show_title, i.title), "
         "i.season, i.episode, i.title LIMIT ?3", (like, like[1:], FIND_LIMIT)).fetchall()
     return [{**_title_line(dict(r)), "state": r["sub_state"], "label": STATE_LABELS[r["sub_state"]],
@@ -544,7 +550,7 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
     saved = None
     if hasattr(app.state, "con"):
         from plexiac.media import history
-        used = await run_in_threadpool(history.usage, api._read(request))
+        used = await run_in_threadpool(lambda: history.usage(api._read(request)))
         saved = {"used": _size(used["bytes"]), "cap": _size(used["cap"]), "entries": _number(used["entries"])}
     sync = dict(app.state.sync)
     stats = sync.get("stats") or {}
@@ -572,7 +578,7 @@ async def status_page(request: Request, q: str = "") -> HTMLResponse:
 
 @router.get("/status/live", response_class=HTMLResponse)
 async def status_live(request: Request) -> HTMLResponse:
-    return render(request, "_status_live.html", **await _status_ctx(request))
+    return render(request, "_status_live.html", oob=True, **await _status_ctx(request))
 
 
 @router.get("/status/details", response_class=HTMLResponse)
@@ -590,7 +596,7 @@ async def status_title(request: Request, q: str = "") -> HTMLResponse:
 
 async def _status_answer(request: Request, done: str, tone: str = "ok") -> Response:
     if _is_htmx(request):
-        return render(request, "_status_live.html", **await _status_ctx(request, flash=DONE_TEXT[done], flash_tone=tone))
+        return render(request, "_status_live.html", oob=True, **await _status_ctx(request, flash=DONE_TEXT[done], flash_tone=tone))
     return _redirect(request, f"/status?done={done}")
 
 
@@ -614,7 +620,7 @@ async def status_sync(request: Request) -> Response:
         if e.status == 409:
             return await _status_answer(request, "busy", "warn")
         if _is_htmx(request):
-            return render(request, "_status_live.html", **await _status_ctx(request, flash=e.message, flash_tone="danger"))
+            return render(request, "_status_live.html", oob=True, **await _status_ctx(request, flash=e.message, flash_tone="danger"))
         raise HTTPException(e.status, e.message) from None
     return await _status_answer(request, "synced")
 
@@ -784,7 +790,7 @@ async def settings_save(request: Request, section: str) -> Response:
         raw = form.get("size", "")
         if raw == "other":
             return await _done(request, section)
-        if not raw.isdigit() or int(raw) not in STORAGE_MB:
+        if not _digits(raw) or int(raw) not in STORAGE_MB:
             return await _done(request, section, BAD_CHOICE)
         return await _done(request, section, await _put(request, {"saved_cap_mb": int(raw)}))
     theme = form.get("theme", "")                              # look

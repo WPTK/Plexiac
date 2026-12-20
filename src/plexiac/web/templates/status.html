@@ -13,11 +13,7 @@
              hx-get="{{ url('/status/title') }}" hx-trigger="input changed delay:250ms, search" hx-target="#find-results" hx-swap="innerHTML" hx-sync="this:replace" hx-params="q"></label>
   </form>
   <div id="find-results">{% if found is not none %}{% include "_status_title.html" %}{% endif %}</div>
-  {% if reasons %}
-  <ul class="facts">
-    {% for r in reasons %}<li><a href="{{ r.href }}">{{ r.text }}</a></li>{% endfor %}
-  </ul>
-  {% endif %}
+  <div id="reasons">{% include "_status_reasons.html" %}</div>
   <details id="more">
     <summary>Details</summary>
     <div id="details-live" data-live hx-get="{{ url('/status/details') }}" hx-trigger="every 5s" hx-swap="innerHTML" hx-target="this">

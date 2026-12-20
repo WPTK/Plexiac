@@ -55,6 +55,26 @@ def connected_app_url(tmp_path_factory):
 
 
 @pytest.fixture(scope="session")
+def servers_app_url(connected_app_url):
+    """The connected server again, with a fake answer from plex.tv for the "Choose a server" step."""
+    from plexiac.web import pages_admin
+    real = pages_admin.api_plex.list_servers
+
+    async def two(request):
+        return {"servers": [
+            {"name": "Test Server", "owned": True, "connections": [
+                {"uri": "http://192.0.2.10:32400", "local": True, "relay": False},
+                {"uri": "https://plex.example:32400", "local": False, "relay": False}]},
+            {"name": "Other Server", "owned": False, "connections": [
+                {"uri": "http://192.0.2.11:32400", "local": True, "relay": False}]}]}
+    pages_admin.api_plex.list_servers = two
+    try:
+        yield connected_app_url
+    finally:
+        pages_admin.api_plex.list_servers = real
+
+
+@pytest.fixture(scope="session")
 def waiting_app_url(tmp_path_factory):
     """A server with two titles still waiting to be read, so Status offers Pause."""
     data = tmp_path_factory.mktemp("admin-waiting") / "data"
@@ -136,8 +156,12 @@ def test_settings_works_with_the_keyboard_alone(page_wide, app_url):
         if el == "BODY":
             break
         seen.add(el)
-        outline = page.evaluate("getComputedStyle(document.activeElement).outlineStyle")
-        assert outline != "none" or page.evaluate("document.activeElement.matches('input[role=switch]')"), el
+        shown = page.evaluate("""() => { const a = document.activeElement; const own = getComputedStyle(a);
+          const track = a.closest('label') ? getComputedStyle(a.closest('label'), ':focus-within') : own;
+          const ring = (c) => (c.outlineStyle !== 'none' && parseFloat(c.outlineWidth) > 0) || c.boxShadow !== 'none';
+          return ring(own) || (a.matches('input[role=switch]') && (ring(track) || ring(getComputedStyle(a, '::before'))
+                 || ring(getComputedStyle(a, '::after')) || ring(getComputedStyle(a, '::-webkit-slider-thumb')))); }""")
+        assert shown, el
     assert {"when-any", "when-night", "theme-amber", "theme-contrast"} <= seen
 
 
@@ -147,10 +171,14 @@ def test_settings_counts_and_words(page_phone, app_url):
     assert page.locator(".btn.main").count() == 0
     assert page.locator("h2").count() == 5
     assert len(THEMES) == page.locator(".sw").count() == 24
-    for box in page.locator("button, a.btn, input[role=switch]").all():
+    for box in page.locator("button, a.btn").all():
         if box.is_visible():
-            b = box.bounding_box()
-            assert b["height"] >= 44 or box.get_attribute("role") == "switch", box.inner_text()
+            assert box.bounding_box()["height"] >= 44, box.inner_text()
+    for row in page.locator("#sec-libraries label").all():            # the whole row is the switch's target
+        assert row.bounding_box()["height"] >= 44, row.inner_text()
+    for sw in page.locator("input[role=switch]").all():
+        b = sw.bounding_box()
+        assert b["width"] >= 24 and b["height"] >= 16, b
     assert page.locator("p:not(.row):not(.note)").count() == 0         # no helper sentence under a control
     text = page.locator("main").inner_text()
     assert not BANNED.search(text), BANNED.search(text).group(0)
@@ -182,7 +210,7 @@ def test_status_counts_words_and_buttons(page_phone, app_url):
     assert not BANNED.search(inside), BANNED.search(inside).group(0)
 
 
-def test_find_a_title_answers_as_you_type_and_cancels_the_older_question(page_phone, app_url):
+def test_find_a_title_answers_as_you_type_and_is_debounced(page_phone, app_url):
     page = page_phone
     page.goto(app_url + "/status")
     calls: list[str] = []
@@ -193,14 +221,58 @@ def test_find_a_title_answers_as_you_type_and_cancels_the_older_question(page_ph
     assert len(calls) <= 2, calls                               # debounced: not one request per letter
     assert "Searchable" in page.locator("#find-results").inner_text()
     assert page.locator("#find-results li").count() <= 8
-    assert re.search(r"\d+ titles?", live_text(page))
+    expect(page.locator("#live")).to_have_text(re.compile(r"^\d+ titles?$"))
     box.fill("zzzz")
     expect(page.locator("#find-results")).to_contain_text("No match.")
     expect(page.locator("#live")).to_have_text("No match.")
     box.fill("")
     expect(page.locator("#find-results li")).to_have_count(0)
     box.press("Enter")                                            # with script, Enter does not leave the page
-    assert page.url.endswith("/status")
+    page.wait_for_function("() => location.pathname.endsWith('/status') && !location.search")
+
+
+def test_an_older_answer_never_paints_over_a_newer_question(page_phone, app_url):
+    page = page_phone
+    held: list = []
+
+    def hold_the_first(route):
+        if "q=lig" in route.request.url and "q=ligh" not in route.request.url and not held:
+            held.append((route, route.fetch()))                  # the answer to the older question waits
+        else:
+            route.continue_()
+    page.route("**/status/title*", hold_the_first)
+    page.goto(app_url + "/status")
+    box = page.locator("#find-q")
+    box.fill("lig")
+    for _ in range(40):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held, "the first question never left the page"
+    box.fill("zzzz")
+    expect(page.locator("#find-results")).to_contain_text("No match.")
+    route, response = held[0]
+    with contextlib.suppress(Exception):                         # the request was cancelled
+        route.fulfill(response=response)
+    page.wait_for_timeout(500)
+    assert "No match." in page.locator("#find-results").inner_text()
+    assert page.locator("#find-results li").count() == 0
+    # htmx reports the cancelled request as a console error; that is the only thing allowed through here
+    assert all("htmx:" in p for p in page.guard.problems), page.guard.problems
+    page.guard.problems.clear()
+
+
+def test_the_question_is_kept_in_the_address_for_the_way_back(page_phone, waiting_app_url):
+    page = page_phone
+    page.goto(waiting_app_url + "/status")
+    page.locator("#find-q").fill("a")
+    expect(page.locator("#find-results li").first).to_be_visible()
+    page.wait_for_function("() => location.search.includes('q=a')")
+    page.locator("#reasons a").first.click()
+    page.wait_for_url(re.compile(r"/status/coverage"))
+    page.go_back()
+    expect(page.locator("#find-q")).to_have_value("a")
+    expect(page.locator("#find-results li").first).to_be_visible()
 
 
 def test_the_refresh_keeps_focus_and_an_open_details(page_wide, app_url):
@@ -235,23 +307,86 @@ def test_the_refresh_waits_while_a_dialog_is_open_and_while_details_is_closed(pa
         pass
 
 
+def test_the_refresh_waits_while_the_tab_is_hidden_and_runs_when_it_comes_back(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/status")
+    page.evaluate("""() => { Object.defineProperty(document, 'hidden', {configurable: true, get: () => true});
+      Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'hidden'});
+      document.dispatchEvent(new Event('visibilitychange')); }""")
+    live: list[str] = []
+    page.on("request", lambda r: live.append(r.url) if "/status/live" in r.url else None)
+    page.wait_for_timeout(5600)
+    assert live == []                                              # a hidden tab asks for nothing
+    page.evaluate("""() => { Object.defineProperty(document, 'hidden', {configurable: true, get: () => false});
+      Object.defineProperty(document, 'visibilityState', {configurable: true, get: () => 'visible'});
+      document.dispatchEvent(new Event('visibilitychange')); }""")
+    for _ in range(20):
+        if live:
+            break
+        page.wait_for_timeout(100)
+    assert live, "coming back to the tab did not refresh"            # at once, not after the next 5 seconds
+
+
+def test_a_late_refresh_cannot_undo_pause(page_phone, waiting_app_url):
+    page = page_phone
+    held: list = []
+
+    def hold_the_first(route):
+        if not held:
+            held.append((route, route.fetch()))                  # a refresh sent before the click, answered late
+        else:
+            route.continue_()
+    page.route("**/status/live", hold_the_first)
+    page.goto(waiting_app_url + "/status")
+    page.evaluate("() => { htmx.ajax('GET', document.querySelector('#status-live').getAttribute('hx-get'), "
+                  "{target: '#status-live', swap: 'innerHTML'}); }")                    # a refresh, sent now
+    for _ in range(40):
+        if held:
+            break
+        page.wait_for_timeout(100)
+    assert held, "no refresh was sent"
+    page.locator("#btn-pause").click()
+    expect(page.locator("#live")).to_have_text("Paused.")
+    route, response = held[0]
+    route.fulfill(response=response)                              # the old answer arrives after the new one
+    page.wait_for_timeout(500)
+    assert "Paused." in page.locator("#status-live .note").inner_text()      # the old answer did not replace it
+    resume = page.request.post(waiting_app_url + "/api/crawler/resume", headers={"origin": waiting_app_url})
+    assert resume.ok                                              # leave the shared server as found
+
+
+def test_a_look_that_cannot_be_saved_is_not_kept(page_wide, scratch_app_url):
+    page = page_wide
+    page.goto(scratch_app_url + "/settings")
+    start = page.evaluate("document.documentElement.dataset.theme")
+    other = "amber" if start != "amber" else "mint"
+    page.route("**/settings/look", lambda route: route.abort())
+    page.locator(f"#theme-{other}").click()
+    page.wait_for_function(f"() => document.documentElement.dataset.theme === {start!r}")
+    assert all("htmx:" in p or "ERR_FAILED" in p for p in page.guard.problems), page.guard.problems
+    page.guard.problems.clear()                                   # the refused request is the point of this test
+    expect(page.locator(f"#theme-{start}")).to_have_attribute("aria-pressed", "true")
+
+
 def test_pause_and_resume_swap_in_place_and_are_announced(page_phone, waiting_app_url):
     page = page_phone
     page.goto(waiting_app_url + "/status")
-    assert "Still reading subtitles." in page.locator(".lead").inner_text()
+    assert "titles are searchable." in page.locator(".lead").inner_text()
+    assert page.locator("#reasons a").count() >= 1
     page.locator("#btn-pause").click()
     expect(page.locator("#live")).to_have_text("Paused.")
     expect(page.locator("#btn-pause")).to_have_text("Resume")
+    assert page.locator("#reasons a").count() >= 1                  # the list stays and follows each refresh
     page.locator("#btn-pause").click()
     expect(page.locator("#live")).to_have_text("Reading again.")
 
 
 # ---- first run ---------------------------------------------------------------------------------------------------
 
-@pytest.mark.parametrize("path", ["/setup/connect", "/setup/libraries", "/setup/files", "/setup/start"])
-def test_each_setup_step_has_one_question_and_one_main_button(page_phone, connected_app_url, path):
+@pytest.mark.parametrize("path", ["/setup/connect", "/setup/server", "/setup/libraries", "/setup/files", "/setup/start"])
+def test_each_setup_step_has_one_question_and_one_main_button(page_phone, servers_app_url, path):
     page = page_phone
-    page.goto(connected_app_url + path)
+    page.goto(servers_app_url + path)
     assert page.locator("main h1").count() == 1
     assert page.locator(".btn.main").count() == 1
     assert re.fullmatch(r"\d of 5", page.locator(".bar .t").inner_text().strip())
@@ -264,9 +399,9 @@ def test_each_setup_step_has_one_question_and_one_main_button(page_phone, connec
     assert page.locator("main p:not(.note):not(.problem):not(.row):not(.acts):not(.lead):not(.pin-code)").count() == 0
 
 
-@pytest.mark.parametrize("path", ["/setup/libraries", "/setup/files", "/setup/start"])
+@pytest.mark.parametrize("path", ["/setup/server", "/setup/libraries", "/setup/files", "/setup/start"])
 @pytest.mark.parametrize("scheme", ["light", "dark"])
-def test_setup_steps_pass_axe(browser, connected_app_url, path, scheme):
+def test_setup_steps_pass_axe(browser, servers_app_url, path, scheme):
     for size, mobile in ((PHONE, True), (WIDE, False)):
         options = {"viewport": size, "color_scheme": scheme, "device_scale_factor": 1}
         if mobile:
@@ -274,7 +409,7 @@ def test_setup_steps_pass_axe(browser, connected_app_url, path, scheme):
         context = browser.new_context(**options)
         try:
             page = context.new_page()
-            page.goto(connected_app_url + path)
+            page.goto(servers_app_url + path)
             page.wait_for_load_state("networkidle")
             bad = [v for v in AXE.run(page, options=OPTIONS).response["violations"] if v["impact"] in ("critical", "serious")]
             assert not bad, [(v["id"], [n["target"] for n in v["nodes"][:2]]) for v in bad]

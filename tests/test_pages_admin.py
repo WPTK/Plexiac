@@ -303,6 +303,25 @@ async def test_status_opens_with_one_sentence_a_bar_and_the_reasons_as_links(sit
     assert 'hx-trigger="every 5s"' in html
 
 
+async def test_the_refresh_carries_the_reasons_so_they_follow_the_sentence(site):
+    con = site.app.state.con
+    lib = add_library(con)
+    add_job_item(con, lib, "The Long Weekend", lane=None, state="indexed", source="sidecar")
+    assert 'id="reasons"' in (await site.get("/status")).text
+    live = (await site.get("/status/live")).text
+    assert 'id="reasons" hx-swap-oob="innerHTML"' in live and "not read yet" not in live
+    add_job_item(con, lib, "Waiting", lane=None, state="pending")
+    for r in (await site.get("/status/live"), await site.post("/status/pause", headers={"hx-request": "true"})):
+        assert 'id="reasons" hx-swap-oob="innerHTML"' in r.text and "1 title not read yet" in r.text
+
+
+async def test_the_two_refreshes_can_run_at_the_same_time(site):
+    import asyncio
+    add_job_item(site.app.state.con, add_library(site.app.state.con), "Waiting", lane=None, state="pending")
+    answers = await asyncio.gather(*[site.get(path) for _ in range(30) for path in ("/status/live", "/status/details")])
+    assert [r.status_code for r in answers] == [200] * 60
+
+
 async def test_status_lead_when_everything_is_searchable_or_nothing_is_there(site):
     assert "No titles yet." in (await site.get("/status")).text
     con = site.app.state.con
@@ -381,6 +400,18 @@ async def test_find_a_title_lists_eight_at_most_and_treats_wildcards_as_text(sit
     assert "Episode" not in (await site.get("/status/title", params={"q": "_"})).text
 
 
+async def test_find_a_title_skips_a_library_that_is_turned_off(site):
+    """Search, the counts and the coverage list leave a turned-off library out; so does Find a title."""
+    con = site.app.state.con
+    on, off = add_library(con), add_library(con, "Concerts")
+    add_job_item(con, on, "Lights Out", lane=None, state="indexed")
+    add_job_item(con, off, "Lights Down", lane=None, state="indexed")
+    with transaction(con):
+        con.execute("UPDATE library SET enabled = 0 WHERE id = ?", (off,))
+    r = await site.get("/status/title", params={"q": "lights"})
+    assert "Lights Out" in r.text and "Lights Down" not in r.text
+
+
 async def test_find_a_title_reads_the_item_table_only(site):
     """No scan of the lines: the query touches no table but item."""
     from plexiac.web import pages_admin
@@ -398,7 +429,7 @@ async def test_find_a_title_reads_the_item_table_only(site):
     finally:
         con.set_authorizer(None)
     assert [f["name"] for f in found] == ["The Long Weekend"]
-    assert touched == {"item"}
+    assert touched == {"item", "library"}
 
 
 async def test_coverage_list_pages(site):
@@ -458,9 +489,36 @@ async def test_settings_holds_five_things_each_with_its_current_value(site):
     for t in THEMES:
         assert f'data-theme="{t.id}"' in html and f'<span class="nm">{t.name}</span>' in html
     assert "0 of 0 titles searchable" in html and 'href="/status"' in html
-    assert "btn main" not in html and "Save" not in html.replace("<noscript>", "").split("</noscript>")[-1]
+    assert "btn main" not in html and "Save" not in re.sub(r"<noscript>.*?</noscript>", "", html, flags=re.S)
     for old in ("Indexing", "Search", "Media", "Appearance", "Files", "restart"):
         assert old not in html
+
+
+async def test_every_control_on_settings_and_status_has_a_name(site):
+    """Each switch sits in a label that names it; the find box has a label; icon-free buttons carry their words."""
+    con = site.app.state.con
+    add_job_item(con, add_library(con, "Harbor Films"), "A", lane=None, state="pending")
+    settings_html = (await site.get("/settings")).text
+    for m in re.finditer(r'<label for="(slib-\d+)"><span>([^<]+)</span><input[^>]*id=""', settings_html):
+        assert m.group(2).strip()
+    assert re.search(r'<label for="slib-\d+"><span>Harbor Films</span>', settings_html)
+    assert settings_html.count('role="switch"') == settings_html.count('<label for="slib-')
+    status_html = (await site.get("/status")).text
+    assert re.search(r'<label class="field"><span class="vh">Find a title</span>\s*<input[^>]*id="find-q"', status_html)
+    assert '<progress max=' in status_html and 'aria-label="Searchable"' in status_html
+
+
+@pytest.mark.parametrize(("method", "path", "data"), [
+    ("post", "/settings/libraries", {"lib_1": "1"}), ("post", "/settings/reading", {"when": "night"}),
+    ("post", "/settings/storage", {"size": "10000"}), ("post", "/settings/look", {"theme": "mint"}),
+    ("post", "/status/pause", {}), ("post", "/status/title", {"q": "a"}),
+])
+async def test_a_post_from_another_site_is_refused_and_nothing_is_stored(site, method, path, data):
+    before = settings.all(site.app.state.con)
+    r = await getattr(site, method)(path, data=data, headers={"origin": "http://evil.example"})
+    assert r.status_code in (403, 405)
+    assert settings.all(site.app.state.con) == before
+    assert site.crawler.calls == []
 
 
 async def test_settings_count_links_to_status(site):
@@ -668,18 +726,3 @@ async def test_setup_pages_only_show_what_is_stored(site):
     assert con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall() == before
     for path in ("/setup/libraries/refresh", "/setup/files/test"):
         assert (await c.get(path)).status_code == 405
-
-
-async def test_a_bad_theme_is_refused_beside_the_select_and_nothing_is_stored(site):
-    before = settings.all(site.app.state.con)
-    r = await site.post("/settings/appearance", data={"default_theme": "nope"})
-    assert r.status_code == 200 and "Choose one of the options" in r.text
-    page_ok(r.text)
-    assert settings.all(site.app.state.con) == before
-
-
-async def test_the_appearance_select_offers_every_theme(site):
-    from plexiac.web.themes import THEMES
-    html = (await site.get("/settings")).text
-    for theme in THEMES:
-        assert f'<option value="{theme.id}"' in html, theme.id
