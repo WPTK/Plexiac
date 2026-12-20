@@ -7,9 +7,12 @@
 <ol hx-swap-oob="beforeend:#hit-list">{% for h in view.hits %}{{ hit(h) }}{% endfor %}</ol>
 {% else %}
 {% set st = view.state %}
-{% if st == "results" or (st == "none" and view.notices) %}
+{% if st == "results" or (st == "none" and (view.notices or view.suggestion)) %}
 <div class="results-head">
   {% if st == "results" %}<p id="summary" class="count" data-announce>{{ view.count_line }}</p>{% endif %}
+  {% if view.suggestion %}
+  <div class="notice notice-info" id="suggestion" data-announce>{{ icon("search") }}<div class="notice-body"><span>Did you mean <a href="{{ view.suggestion.url }}">{{ view.suggestion.text }}</a>? ({{ view.suggestion.count }})</span></div></div>
+  {% endif %}
   {% for n in view.notices %}
   <div class="notice notice-{{ n.kind }}">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">{{ n.title }}</span><span>{{ n.text }}{% if n.link %} <a href="{{ n.link }}">{{ n.link_text }}</a>{% endif %}</span></div></div>
   {% endfor %}

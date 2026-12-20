@@ -122,6 +122,8 @@ def _count_line(res: dict, filters: dict[str, list[str]]) -> str:
     where = [p for p in (_plural(eps, "episode") if eps else "", _plural(films, "film") if films else "") if p]
     place = " and ".join(where) or _plural(res["total_items"], "episode or film", "episodes and films")
     occ = res.get("total_occurrences")
+    if res.get("total_is_lower_bound"):
+        place = f"at least {place}"
     if occ is None:
         return f"{place} with these words close together"
     if res.get("_browse"):
@@ -217,6 +219,10 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
     elif res["mode"] == "near":
         view["notices"].append({"kind": "info", "title": "These words are close together, not a phrase",
                                 "text": "No line has them in this exact order, so these scenes use them near each other."})
+    suggestion = res.get("suggestion")
+    if suggestion and not exact:
+        view["suggestion"] = {"text": suggestion["text"], "url": _link(request, suggestion["text"], filters),
+                              "count": _plural(suggestion["total_items"], "episode or film", "episodes and films")}
     if res.get("truncated"):
         view["notices"].append({"kind": "warn", "title": "Your search was cut short",
                                 "text": "Only the first words of a very long search are used."})

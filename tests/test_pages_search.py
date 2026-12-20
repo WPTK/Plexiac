@@ -158,3 +158,39 @@ async def test_scene_and_cues(site):
     frag = await site.get(f"/scene/{item}/cues", params={"t": 5000})
     assert "<html" not in frag.text and "Never trust a robot." in frag.text
     assert (await site.get("/scene/9999")).status_code == 404
+
+
+def _with_extras(site, **extras):
+    """Make the real searcher answer as usual but carry the given suggestion or lower-bound fields."""
+    searcher = site.app.state.searcher
+    real = searcher.search
+
+    def search(*args, **kwargs):
+        return dataclasses.replace(real(*args, **kwargs), **extras)
+    searcher.search = search
+
+
+async def test_suggestion_line_links_to_the_search_and_keeps_filters(site):
+    _with_extras(site, suggestion={"text": "harbor <b>", "changes": [{"from": "harbr", "to": "harbor"}],
+                                   "total_items": 60})
+    html = (await site.get("/search", params=[("q", "ships"), ("f.library", "Example Films")], headers=HX)).text
+    assert "Did you mean <a href=" in html and "(60 episodes and films)" in html
+    assert "harbor &lt;b&gt;</a>" in html
+    link = re.search(r'Did you mean <a href="([^"]+)"', html).group(1)
+    assert "q=harbor+%3Cb%3E" in link and "f.library=Example+Films" in link and "exact" not in link
+    assert 'id="suggestion" data-announce' in html
+
+
+async def test_suggestion_leads_the_empty_state_and_works_without_script(site):
+    _with_extras(site, suggestion={"text": "harbor", "changes": [], "total_items": 1})
+    none = (await site.get("/search", params={"q": "zzzzqq"}, headers=HX)).text
+    assert "Nothing found" in none and none.index("Did you mean") < none.index("Nothing found")
+    assert "(1 episode or film)" in none
+    plain = (await site.get("/search", params={"q": "zzzzqq"})).text
+    assert 'Did you mean <a href="' in plain
+
+
+async def test_lower_bound_count_says_at_least(site):
+    _with_extras(site, total_is_lower_bound=True)
+    html = (await site.get("/search", params={"q": "look ships"}, headers=HX)).text
+    assert re.search(r'id="summary"[^>]*>at least ', html)

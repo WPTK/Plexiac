@@ -120,8 +120,7 @@ document.body.addEventListener("htmx:afterSettle", (event) => {
   region.removeAttribute("aria-busy");
   restore();
   afterResults();
-  const summary = $("#summary[data-announce]");
-  const text = summary?.textContent.trim() ?? "";
+  const text = [...region.querySelectorAll("[data-announce]")].map((n) => n.textContent.trim()).filter(Boolean).join(". ");
   if (text && text !== lastCount) announce(text);
   lastCount = text;
 });
