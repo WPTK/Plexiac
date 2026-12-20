@@ -8,7 +8,7 @@ from __future__ import annotations
 import logging
 import sqlite3
 from typing import Any
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
@@ -288,18 +288,21 @@ def _vary(response: Response) -> Response:
 
 
 def _same_search(a: str, b: str) -> bool:
-    """Two addresses show the same search: same path and query, with "/" and "/search" being one page."""
-    def key(address: str) -> tuple[str, str]:
+    """Two addresses show the same search: same path and the same parameters in any order or encoding, ignoring
+    `page` and `prefix`, with "/" and "/search" being one page."""
+    def key(address: str) -> tuple[str, list[tuple[str, str]]]:
         parts = urlsplit(address)
         path = parts.path.rstrip("/") or "/"
-        return ("/search" if path == "/" else path, parts.query)
+        pairs = [(k, v) for k, v in parse_qsl(parts.query) if k not in ("page", "prefix")]
+        return ("/search" if path == "/" else path, sorted(pairs))
     return key(a) == key(b)
 
 
 def _history_header(request: Request, address: str, more: bool) -> str:
     """Which htmx history header carries `address`. Every search the person settled on is one entry, so Back never
-    lands on a copy of the entry it left. The browser sends whether its current entry is settled (`Plexiac-Entry`,
-    anything but "open" counts as settled) and whether this request is Enter (`Plexiac-Submit`):
+    lands on a copy of the entry it left. The address the page is already on is never pushed again (the warming
+    poll, "Try again" and any other redraw replace it). The browser sends whether its current entry is settled
+    (`Plexiac-Entry`, anything but "open" counts as settled) and whether this request is Enter (`Plexiac-Submit`):
       - "More results" adds nothing: it rewrites the entry it is on;
       - typing adds one entry when the current one is settled and edits that entry afterwards;
       - Enter settles the entry it is on, or adds one when it is settled and shows another search;
@@ -307,12 +310,14 @@ def _history_header(request: Request, address: str, more: bool) -> str:
     push, replace = "HX-Push-Url", "HX-Replace-Url"
     if more:
         return replace
+    current = request.headers.get("hx-current-url", "")
+    if current and _same_search(current, address):
+        return replace
     settled = request.headers.get("plexiac-entry") != "open"
     if request.query_params.get("prefix") in ("1", "true"):
         return push if settled else replace
     if request.headers.get("plexiac-submit"):
-        current = request.headers.get("hx-current-url", "")
-        return push if settled and not _same_search(current, address) else replace
+        return push if settled else replace
     return push
 
 

@@ -5,6 +5,7 @@ job installs Chromium and the variable stays unset. Set PLEXIAC_SHOTS to a folde
 """
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import os
 import socket
@@ -38,7 +39,7 @@ def demo_data(tmp_path_factory) -> Path:
 
 
 @contextlib.contextmanager
-def serve(data: Path) -> Iterator[str]:
+def serve(data: Path, prepare=None) -> Iterator[str]:
     """The real app on one demo data directory, served by uvicorn on a free loopback port. Plex stays unconfigured;
     the setup check is forced to "done" by `demo.demo_app`, which only works on a directory `demo.build` made."""
     import uvicorn
@@ -47,7 +48,10 @@ def serve(data: Path) -> Iterator[str]:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
-    server = uvicorn.Server(uvicorn.Config(demo.demo_app(data), host="127.0.0.1", port=port, log_level="warning"))
+    app = demo.demo_app(data)
+    if prepare:
+        prepare(app)
+    server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
     thread = threading.Thread(target=server.run, name="demo-server", daemon=True)
     thread.start()
     deadline = time.monotonic() + 30
@@ -79,12 +83,46 @@ def scratch_app_url(tmp_path_factory) -> Iterator[str]:
 
 
 @pytest.fixture(scope="session")
-def browser() -> Iterator:
-    channel = os.environ.get("PLEXIAC_BROWSER_CHANNEL") or None
+def warming_app_url(tmp_path_factory) -> Iterator[str]:
+    """A server whose search index never becomes ready, so every search answers "Search is warming up"."""
+    data = tmp_path_factory.mktemp("warming-demo") / "data"
+    demo.build(data, episodes=1, limit=2, seconds=5)
+    def never_ready(app) -> None:
+        original = app.router.lifespan_context
+
+        @contextlib.asynccontextmanager
+        async def lifespan(a):
+            async with original(a):
+                await asyncio.to_thread(a.state.search_ready.wait, 30)   # let the real warm-up finish, then undo it
+                a.state.search_ready.clear()
+                yield
+        app.router.lifespan_context = lifespan
+
+    with serve(data, prepare=never_ready) as url:
+        yield url
+
+
+@pytest.fixture(scope="session")
+def playwright_driver() -> Iterator:
     with playwright_sync.sync_playwright() as p:
-        b = p.chromium.launch(channel=channel)
-        yield b
-        b.close()
+        yield p
+
+
+@pytest.fixture(scope="session")
+def browser(playwright_driver) -> Iterator:
+    channel = os.environ.get("PLEXIAC_BROWSER_CHANNEL") or None
+    b = playwright_driver.chromium.launch(channel=channel)
+    yield b
+    b.close()
+
+
+@pytest.fixture(scope="session")
+def bfcache_browser(playwright_driver) -> Iterator:
+    """A browser with the back/forward cache left on (Playwright switches it off by default)."""
+    channel = os.environ.get("PLEXIAC_BROWSER_CHANNEL") or None
+    b = playwright_driver.chromium.launch(channel=channel, ignore_default_args=["--disable-back-forward-cache"])
+    yield b
+    b.close()
 
 
 class Guard:

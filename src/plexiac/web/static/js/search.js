@@ -113,8 +113,11 @@ let refocus = false;       // a filter chip was pressed: its link is replaced, s
 // History: every search the person settled on is one entry. The page tells the server whether the entry it is on is
 // settled (a load, Enter, a filter or chip change, a link, Back or Forward) or was made by typing and is still being
 // edited; the server picks HX-Push-Url or HX-Replace-Url from that (see `_history_header` in pages_search.py).
-// Reload, Back and Forward load the page again (htmx history cache is off), so the state starts settled.
+// A load starts settled. Back and Forward may restore the page from the browser's back/forward cache instead of loading
+// it again, keeping this variable as it was; `pageshow` fires for every way a page becomes current (load, reload, cache
+// restore), and whatever entry the person comes back to is settled, so it settles the state each time.
 let settled = true;
+window.addEventListener("pageshow", () => { settled = true; });
 const kinds = new WeakMap();   // request config -> "typing" | "more" | "settled"
 
 document.body.addEventListener("htmx:configRequest", (event) => {
