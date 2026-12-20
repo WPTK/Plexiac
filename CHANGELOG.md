@@ -6,6 +6,43 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Fixed (search)
+
+- While typing, a corrected word's result opens on the line with that whole word, not on a longer word that starts
+  with it.
+- A "words close together" search with a filter no longer loses results, the counts beside filter values match what
+  you get after ticking them, and such results are no longer cut at 300 items. It is also faster (about 250 ms down
+  to 50 ms on an 8,000-item library).
+- A keystroke that finds nothing no longer runs a full prefix search of every subtitle to decide whether the last word
+  is a typo (about 300 ms down to under 1 ms).
+- Thumbnails wait until the result list has settled and share a limit of three loads across result swaps, so typing
+  no longer queues pictures for lists that have already been replaced. A refused thumbnail waits and tries again,
+  then leaves the placeholder, never a broken picture.
+- The warming poll and "Try again" on a numbered results page redraw the results instead of leaving only a "More"
+  button.
+- An empty search says "Nothing found" once; "Apply filters" appears only without scripts; a "Skip to results" link
+  lets keyboard users pass the filters.
+
+### Fixed (scene and builders)
+
+- On wide screens the scene page's Meme, Strip and Clip row and the Copy, Share and Save bar no longer overlap the
+  picture and scrub controls when the page scrolls.
+- On wide screens the builders keep the picture in view while you edit lower fields. On phones the focused field or
+  button in the strip builder is never hidden under the sticky preview or the bottom bar, and tall strips get a
+  smaller preview. In short windows (about 500 px high or less, such as 200% zoom) the preview is not sticky and
+  takes at most a third of the height.
+- After Cancel in the clip builder the notice says the clip below is the earlier one and scrolls into view; the
+  Ctrl+Enter hint shows only with a mouse or keyboard; the clip range shows tenths of a second everywhere.
+
+### Fixed (media, review round 2)
+
+- Black-bar detection counts each decoded frame once: a file whose samples all land on one keyframe stores no crop
+  instead of a wrong one. It now also finds the bars of 10-bit sources (the black limit is scaled to the bit depth).
+- A cached picture that eviction takes at the same moment as a request is rendered again instead of answering 502.
+- An upload must arrive within 120 s overall (408 otherwise), so a slow trickle can no longer hold the upload slots.
+- Cache sweeps start only when the last pin is released, and an accurate still shares a running background
+  black-bar detection instead of starting its own.
+
 ### Fixed (process lifecycle)
 
 - `docker stop` now ends with exit code 0. uvicorn re-raised the stop signal after a clean shutdown, so the process died
