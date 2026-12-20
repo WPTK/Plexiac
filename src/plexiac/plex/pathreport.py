@@ -35,13 +35,14 @@ def report(con: sqlite3.Connection, cfg: Config) -> list[dict[str, Any]]:
     for lib in con.execute("SELECT id, title, locations, path_ok FROM library ORDER BY title").fetchall():
         rows = con.execute("SELECT json_extract(media, '$.file') AS f FROM item WHERE library_id = ? AND gone = 0 "
                            "AND f IS NOT NULL ORDER BY id LIMIT ?", (lib["id"], SAMPLE_FILES)).fetchall()
+        locations = json.loads(lib["locations"])
         samples, directory = [r["f"] for r in rows], False
         if not samples:
-            samples, directory = json.loads(lib["locations"])[:SAMPLE_FILES], True
+            samples, directory = locations[:SAMPLE_FILES], True
         chosen: tuple[str, Path | None] | None = None
         readable = False
         for plex_path in samples:
-            local = local_path(cfg, mappings, plex_path)
+            local = local_path(cfg, mappings, plex_path, locations)
             if chosen is None:
                 chosen = (plex_path, local)       # reported when none is readable: the first one tried
             if _readable(local, directory):
