@@ -41,7 +41,15 @@ DEFAULTS: dict[str, Any] = {
     "saved_cap_mb": 2000,              # the saved gallery in total; saving is refused beyond it
     # web ui: the household theme, written by the server as data-theme on every page
     "default_theme": "amber",
+    # network: how this app is reached. The web layer holds these in memory and a change applies at once.
+    "allowed_hosts": [],               # extra names the app answers to; numbers and private names always work
+    "trusted_proxies": [],             # addresses or ranges whose forwarded headers are believed; empty = this machine only
+    "root_path": "",                   # a sub-path a proxy serves the app under, like /plexiac
+    # time: the household's zone, an IANA name like America/New_York. Empty until the first visit to Settings fills it
+    # in from the browser; empty means the server's own clock (UTC in the image). "At night" is read in this zone.
+    "time_zone": "",
 }
+NETWORK_KEYS = ("allowed_hosts", "trusted_proxies", "root_path")
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
 
@@ -138,6 +146,24 @@ def validate(name: str, value: Any) -> Any:
         if not ok:
             raise ValueError("path_mappings expects a list of [Plex folder, folder here] pairs, both filled in.")
         return [[a.strip(), b.strip()] for a, b in value]
+    if name in ("allowed_hosts", "trusted_proxies"):
+        if not isinstance(value, list) or not builtins.all(isinstance(x, str) for x in value):
+            raise ValueError("Enter names separated by commas.")
+        from plexiac import config
+        parse = config.parse_allowed_hosts if name == "allowed_hosts" else config.parse_trusted_proxies
+        return list(parse(",".join(value)))
+    if name == "time_zone":
+        value = value.strip()
+        if value:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+            try:
+                ZoneInfo(value)
+            except (ZoneInfoNotFoundError, ValueError, OSError):
+                raise ValueError("That time zone is not known. Use a name like America/New_York.") from None
+        return value
+    if name == "root_path":
+        from plexiac import config
+        return config.normalise_root_path(value)
     return value
 
 

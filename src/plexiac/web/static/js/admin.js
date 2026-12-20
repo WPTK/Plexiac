@@ -3,6 +3,8 @@
 //   - an answer that carries data-announce is spoken through the live region
 //   - choosing a look takes effect at once
 //   - "Find a title" never submits as a page load when script is running
+//   - the first visit to Settings tells the server this device's time zone, which "At night" is read in
+import { fetchJSON } from "./net.js";
 import { announce, modalOpen } from "./ui.js";
 
 const live = [...document.querySelectorAll("[data-live]")];
@@ -94,4 +96,22 @@ document.body.addEventListener("htmx:afterRequest", (event) => {
   } catch { /* the address is only a convenience */ }
 });
 
+// "Saved." on the Web address page arrives with the page. Script speaks it through the live region instead of the note.
+const savedNote = document.getElementById("web-saved");
+if (savedNote) {
+  savedNote.removeAttribute("role");
+  announce(savedNote.dataset.announce);
+}
+
 document.querySelector("form.find")?.addEventListener("submit", (event) => event.preventDefault());
+
+// The server has no time zone of its own. Once, when none is stored, Settings reports the reader's.
+(async () => {
+  if (!document.getElementById("sec-web")) return;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (!zone) return;
+  const url = document.body.dataset.root.replace(/\/?$/, "/") + "api/settings";
+  try {
+    if (!(await fetchJSON(url)).time_zone) await fetchJSON(url, { method: "PUT", body: { time_zone: zone } });
+  } catch { /* the next visit tries again */ }
+})();

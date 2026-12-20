@@ -10,7 +10,7 @@ from test_web_api import env  # noqa: F401  (fixture)
 
 @pytest.fixture
 def cfg(tmp_path) -> Config:
-    return Config(tmp_path, tmp_path, "127.0.0.1", 0, None, None)
+    return Config(tmp_path, tmp_path, "127.0.0.1", 0)
 
 
 @pytest.mark.parametrize(("name", "value"), [
@@ -85,3 +85,29 @@ async def test_put_accepts_both_values_together_when_they_fit(env):  # noqa: F81
     client, *_ = env
     r = await client.put("/api/settings", json={"slow_at_streams": 4, "pause_at_streams": 6})
     assert r.status_code == 200 and (r.json()["slow_at_streams"], r.json()["pause_at_streams"]) == (4, 6)
+
+
+@pytest.mark.parametrize(("name", "value", "stored"), [
+    ("allowed_hosts", ["Plex.Example", " .tail.example. "], ["plex.example", ".tail.example"]),
+    ("allowed_hosts", ["a.example, b.example"], ["a.example", "b.example"]),
+    ("allowed_hosts", ["*"], ["*"]), ("allowed_hosts", [], []),
+    ("trusted_proxies", ["10.0.0.0/8", "192.0.2.7"], ["10.0.0.0/8", "192.0.2.7"]), ("trusted_proxies", [], []),
+    ("root_path", "plexiac/", "/plexiac"), ("root_path", "/a/b-c_d.e", "/a/b-c_d.e"), ("root_path", "", ""),
+    ("time_zone", "America/New_York", "America/New_York"), ("time_zone", "", ""),
+])
+def test_the_web_address_and_time_zone_settings_are_cleaned_and_stored(con, name, value, stored):
+    settings.set(con, name, value)
+    assert settings.get(con, name) == stored
+
+
+@pytest.mark.parametrize(("name", "value"), [
+    ("allowed_hosts", ["a.example:80"]), ("allowed_hosts", ["a b"]), ("allowed_hosts", ["*", "a.example"]),
+    ("allowed_hosts", "a.example"), ("allowed_hosts", [5]),
+    ("trusted_proxies", ["nonsense"]), ("trusted_proxies", ["10.0.0.0/99"]), ("trusted_proxies", "10.0.0.1"),
+    ("root_path", "a b"), ("root_path", "/../x"), ("root_path", "/a//b/.."), ("root_path", 5),
+    ("time_zone", "Mars/Olympus"), ("time_zone", 5),
+])
+def test_a_bad_web_address_or_time_zone_is_refused_in_plain_words(con, name, value):
+    with pytest.raises((ValueError, TypeError)) as e:
+        settings.set(con, name, value)
+    assert "PLEXIAC" not in str(e.value)

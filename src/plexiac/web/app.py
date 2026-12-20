@@ -19,13 +19,13 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from plexiac import db, sysinfo
 from plexiac.config import Config
 from plexiac.crawler.worker import Crawler, Deps, default_client_factory, open_connection
-from plexiac.web import pages_admin, pages_make, pages_search
+from plexiac.web import pages_admin, pages_make, pages_network, pages_search
 from plexiac.web.api import ApiError, router
 from plexiac.web.api_media import router as media_router
 from plexiac.web.api_plex import router as plex_router
 from plexiac.web.media_wiring import start_media, stop_media
 from plexiac.web.render import csp_nonce, error_page, static_app, wants_html
-from plexiac.web.security import SecurityMiddleware, csp
+from plexiac.web.security import NetworkRules, SecurityMiddleware, csp
 from plexiac.web.threads import ThreadConnections
 
 log = logging.getLogger(__name__)
@@ -49,6 +49,7 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
                clock: Callable[[], float] = time.monotonic) -> FastAPI:
     """Every collaborator can be passed in; the defaults build the real ones on first use (tests pass fakes).
     The two transports (httpx) stand in for plex.tv and for the Plex server in tests."""
+    network = NetworkRules()
     con_factory = lambda: open_connection(cfg)  # noqa: E731
     client_factory = client_factory or default_client_factory(cfg, con_factory)
 
@@ -60,8 +61,9 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         app.state.cfg = cfg
         app.state.con = db.open_database(cfg.db_path)
         app.state.con_factory = con_factory
-        # 2. security and proxy configuration (the middleware reads the same values from `cfg`)
-        app.state.trusted_proxies, app.state.root_path = cfg.trusted_proxies, cfg.root_path
+        # 2. security and proxy configuration: stored settings, held in memory by the middleware's rules
+        app.state.network = network
+        network.load(app.state.con)
         # 3. Plex connection state
         app.state.client_factory = client_factory
         app.state.plextv_transport, app.state.plex_transport, app.state.clock = plextv_transport, plex_transport, clock
@@ -112,12 +114,12 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             app.state.con.close()
 
     app = FastAPI(title="Plexiac", lifespan=lifespan)
-    app.add_middleware(SecurityMiddleware, trusted_proxies=cfg.trusted_proxies, root_path=cfg.root_path,
-                       allowed_hosts=cfg.allowed_hosts)
+    app.add_middleware(SecurityMiddleware, rules=network)
     app.include_router(router)
     app.include_router(media_router)
     app.mount("/static", static_app(), name="static")
-    for page_router in (pages_search.router, pages_make.router, pages_admin.router):
+    # pages_network first: its /settings/web must win over pages_admin's /settings/{section}
+    for page_router in (pages_search.router, pages_make.router, pages_network.router, pages_admin.router):
         app.include_router(page_router)
     app.include_router(plex_router)
 

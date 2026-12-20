@@ -6,6 +6,7 @@
 <div class="plain">
   {% if flash %}<p class="note" role="status" data-announce="{{ flash }}">{{ flash }}</p>{% endif %}
   {% for s in sections %}{% include "_settings_one.html" %}{% endfor %}
+  <section id="sec-web" aria-label="Web address"><p class="row"><a href="{{ url('/settings/web') }}">Web address</a></p></section>
 </div>
 {% endblock %}
 {% block js %}<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/admin.js') }}"></script>{% endblock %}

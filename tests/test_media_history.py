@@ -13,8 +13,7 @@ from plexiac.media import history
 
 @pytest.fixture
 def cfg(tmp_path: Path) -> Config:
-    return Config(data_dir=tmp_path / "data", media_root=tmp_path / "media", host="127.0.0.1", port=1,
-                  plex_url=None, plex_token=None)
+    return Config(data_dir=tmp_path / "data", media_root=tmp_path / "media", host="127.0.0.1", port=1)
 
 
 def jpeg(size=(640, 360)) -> bytes:

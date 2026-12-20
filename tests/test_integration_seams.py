@@ -24,7 +24,7 @@ from test_web_shell import PAGES, IdleCrawler
 
 @pytest.fixture
 def cfg(tmp_path) -> Config:
-    return Config(tmp_path, tmp_path, "127.0.0.1", 0, None, None)
+    return Config(tmp_path, tmp_path, "127.0.0.1", 0)
 
 
 @pytest.fixture

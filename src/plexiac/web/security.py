@@ -4,14 +4,19 @@ One ASGI middleware. The decisions are plain functions so they can be table-test
 """
 from __future__ import annotations
 
+import html
 import ipaddress
 import json
 import re
 import secrets
+import sqlite3
 from collections.abc import Iterable
+from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from plexiac import config, settings
 
 UNSAFE_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _HOST_OK = re.compile(r"^[A-Za-z0-9.\-]+(:\d{1,5})?$|^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$")
@@ -64,10 +69,50 @@ def _default_port_free(netloc: str, scheme: str) -> str:
 
 
 MAX_HOST_LENGTH = 255
-# Names an outside party's public DNS cannot point at this app: single labels and the reserved private suffixes.
-PRIVATE_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal")
-HOST_REFUSAL = ("This address is not on the allowed list, so Plexiac refused it. "
-                "Add the name to PLEXIAC_ALLOWED_HOSTS and restart.")
+# Names an outside party's public DNS cannot point at this app: single labels, the reserved private suffixes, and
+# .ts.net (a name there is issued for one tailnet machine and resolves only to that machine's tailnet address).
+PRIVATE_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal", ".ts.net")
+HOST_REFUSAL = ("Plexiac does not answer to this address. Open it by its number or its local name, "
+                "then add the name under Settings, Web address.")
+DEFAULT_PROXIES = ("127.0.0.1", "::1")
+
+
+@dataclass(frozen=True)
+class NetworkSnapshot:
+    allowed_hosts: tuple[str, ...] = ()
+    networks: tuple[ipaddress.IPv4Network | ipaddress.IPv6Network, ...] = ()
+    root_path: str = ""
+
+    @classmethod
+    def build(cls, allowed_hosts: Iterable[str], trusted_proxies: Iterable[str], root_path: str) -> NetworkSnapshot:
+        proxies = tuple(trusted_proxies) or DEFAULT_PROXIES
+        return cls(tuple(allowed_hosts), tuple(parse_networks(proxies)), root_path)
+
+
+class NetworkRules:
+    """The three settings that decide who may reach the app, held in memory so no request reads the database.
+    `load` takes them from the settings table; call it after a change and the next request sees the new values.
+    A stored value that does not parse is ignored (its default is used), so a bad row can never lock anyone out;
+    numeric addresses and the private names are answered whatever is stored (see host_allowed)."""
+
+    def __init__(self) -> None:
+        self.snapshot = NetworkSnapshot.build((), (), "")
+
+    def load(self, con: sqlite3.Connection) -> None:
+        stored = settings.all(con)
+        try:
+            hosts = config.parse_allowed_hosts(",".join(x for x in stored["allowed_hosts"] if isinstance(x, str)))
+        except (ValueError, TypeError):
+            hosts = ()
+        try:
+            proxies = config.parse_trusted_proxies(",".join(x for x in stored["trusted_proxies"] if isinstance(x, str)))
+        except (ValueError, TypeError):
+            proxies = ()
+        try:
+            root = config.normalise_root_path(stored["root_path"]) if isinstance(stored["root_path"], str) else ""
+        except ValueError:
+            root = ""
+        self.snapshot = NetworkSnapshot.build(hosts, proxies, root)
 
 
 def host_name(value: str | None) -> str | None:
@@ -125,12 +170,9 @@ def cross_site_reason(method: str, origin: str | None, fetch_site: str | None, h
 
 
 class SecurityMiddleware:
-    def __init__(self, app: ASGIApp, *, trusted_proxies: Iterable[str] = ("127.0.0.1", "::1"), root_path: str = "",
-                 allowed_hosts: Iterable[str] = ()):
+    def __init__(self, app: ASGIApp, *, rules: NetworkRules | None = None):
         self.app = app
-        self.allowed_hosts = tuple(allowed_hosts)
-        self.networks = parse_networks(trusted_proxies)
-        self.root_path = root_path
+        self.rules = rules or NetworkRules()
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] not in ("http", "websocket"):
@@ -138,11 +180,12 @@ class SecurityMiddleware:
             return
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         client = scope.get("client")
-        if is_trusted(client[0] if client else None, self.networks):
-            self._apply_proxy(scope, headers)
+        rules = self.rules.snapshot      # one read: a change in Settings never splits a request
+        if is_trusted(client[0] if client else None, list(rules.networks)):
+            self._apply_proxy(scope, headers, rules.root_path)
         nonce = secrets.token_urlsafe(18)
         scope.setdefault("state", {})["csp_nonce"] = nonce
-        if not host_allowed(self._host(scope), self.allowed_hosts):
+        if not host_allowed(self._host(scope), rules.allowed_hosts):
             if scope["type"] == "http":
                 await self._refuse_host(scope, send, nonce)
             else:
@@ -167,15 +210,16 @@ class SecurityMiddleware:
 
         await self.app(scope, receive, send_with_headers)
 
-    def _apply_proxy(self, scope: Scope, headers: dict[str, str]) -> None:
+    @staticmethod
+    def _apply_proxy(scope: Scope, headers: dict[str, str], root_path: str) -> None:
         proto = clean_forwarded_proto(headers.get("x-forwarded-proto"))
         if proto:
             scope["scheme"] = proto if scope["type"] == "http" else {"http": "ws", "https": "wss"}[proto]
         host = clean_forwarded_host(headers.get("x-forwarded-host"))
         if host:
             scope["headers"] = [(k, v) for k, v in scope["headers"] if k.lower() != b"host"] + [(b"host", host.encode())]
-        if self.root_path:
-            scope["root_path"] = self.root_path
+        if root_path:
+            scope["root_path"] = root_path
 
     @staticmethod
     def _host(scope: Scope) -> str | None:
@@ -195,20 +239,26 @@ class SecurityMiddleware:
 
     @staticmethod
     async def _refuse_host(scope: Scope, send: Send, nonce: str) -> None:
-        """421 with a page (or JSON under /api/) that names the host seen and the setting that allows it."""
+        """421 with a page (or JSON under /api/) that names the host seen and where to allow it."""
         seen = SecurityMiddleware._host(scope) or ""
         seen = "".join(c for c in seen[:80] if c.isprintable()) or "(none)"
-        setting = f"PLEXIAC_ALLOWED_HOSTS={host_name(seen) or seen}"
         path = scope.get("path", "")
         if "/api/" in path[:len(scope.get("root_path", "")) + 5]:
-            body = json.dumps({"error": f"{HOST_REFUSAL} Host seen: {seen}. Setting: {setting}", "field": "host"}).encode()
+            body = json.dumps({"error": f"{HOST_REFUSAL} Host seen: {seen}.", "field": "host"}).encode()
             ctype = b"application/json"
         else:
-            from plexiac.web.render import env
-            body = env.get_template("host_refused.html").render(seen=seen, setting=setting, message=HOST_REFUSAL).encode()
+            body = REFUSED_PAGE.format(message=html.escape(HOST_REFUSAL), seen=html.escape(seen)).encode()
             ctype = b"text/html; charset=utf-8"
         await send({"type": "http.response.start", "status": 421, "headers": [
             (b"content-type", ctype), (b"content-length", str(len(body)).encode()),
             (b"content-security-policy", csp(nonce).encode()), (b"x-content-type-options", b"nosniff"),
             (b"referrer-policy", b"no-referrer"), (b"cross-origin-resource-policy", b"same-origin")]})
         await send({"type": "http.response.body", "body": body})
+
+
+# Built here, not from a template: this page answers before the app (or its database) is trusted with the request.
+REFUSED_PAGE = """<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark"><link rel="icon" href="data:,"><title>Address not allowed - Plexiac</title></head>
+<body><main><h1>Address not allowed</h1><p>{message}</p><p>Plexiac saw <code>{seen}</code></p></main></body></html>
+"""

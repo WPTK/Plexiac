@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import UTC, datetime
 
 import pytest
 
@@ -92,3 +92,12 @@ def test_decide_never_raises_on_a_stored_bad_range_and_says_so():
     assert "'garbage'" in d.reason and "'22:00+01:00-06:00'" in d.reason
     d = decide([], datetime(2026, 1, 5, 12, 0), ThrottleSettings(quiet_hours=("22:00+01:00-06:00",)))
     assert d.action == "run" and "22:00+01:00-06:00" in d.reason
+
+
+def test_quiet_hours_are_read_on_the_household_clock_not_the_servers():
+    """The image has no zone (UTC). 02:00 UTC on 5 January is 21:00 on 4 January in New York."""
+    from plexiac.crawler.worker import _household_time
+    utc = datetime(2026, 1, 5, 2, 0, tzinfo=UTC)
+    assert _household_time(utc, "America/New_York").hour == 21
+    assert _household_time(utc, "") is utc and _household_time(utc, None) is utc
+    assert _household_time(utc, "Not/AZone") is utc          # an unknown zone falls back to the server clock

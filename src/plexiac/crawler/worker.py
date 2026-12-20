@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from plexiac import settings
 from plexiac.config import Config
@@ -203,7 +204,7 @@ class Crawler:
 
     def _decision(self, s: dict[str, Any]) -> Decision:
         """The throttle's verdict. When Plex's sessions cannot be read nobody can say who is watching: slow, not run."""
-        decision = decide(self._sessions, self._now(), ThrottleSettings.from_settings(s))
+        decision = decide(self._sessions, _household_time(self._now(), s.get("time_zone")), ThrottleSettings.from_settings(s))
         if not self._sessions_ok and decision.action == "run":
             return Decision("slow", "Cannot see Plex playback, so file reading is slowed.", api=decision.api)
         return decision
@@ -465,6 +466,17 @@ class Crawler:
         else:
             delay = self._backoff[min(attempts, len(self._backoff)) - 1] if self._backoff else 0.0
             self._retry_at[item_id] = time.monotonic() + delay
+
+
+def _household_time(now: datetime, zone: str | None) -> datetime:
+    """`now` on the household's clock. The image has no zone of its own (UTC), so quiet hours are read in the zone the
+    owner's browser reported; with none stored, or one this machine does not know, the server clock is used."""
+    if not zone:
+        return now
+    try:
+        return now.astimezone(ZoneInfo(zone))
+    except (ZoneInfoNotFoundError, ValueError, OSError):
+        return now
 
 
 def _stricter(now: Decision, before: Decision) -> bool:

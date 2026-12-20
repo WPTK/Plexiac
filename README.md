@@ -43,10 +43,9 @@ Many colour themes, each in light and dark, chosen per device.
 
 The short version. [The install guide](docs/install.md) has every step explained, for Linux and for Windows.
 
-1. Make two folders: one for Plexiac's data, one place to keep the setup files.
-2. Download [`compose.yaml`](compose.yaml) and [`.env.example`](.env.example) into the second folder. Rename
-   `.env.example` to `.env`.
-3. Open `.env` and set `PLEXIAC_MEDIA` (the folder with your films and series) and `PLEXIAC_DATA` (the data folder).
+1. Make two folders: one for Plexiac's data, one place to keep the setup file.
+2. Download [`compose.yaml`](compose.yaml) into the second folder.
+3. Open it and change the two folder lines: the folder with your films and series, and the data folder.
 4. Start it: `docker compose up -d`
 5. Open <http://127.0.0.1:7539> in a browser on that machine and follow the setup pages: sign in to Plex, choose the
    server and libraries, and test that Plexiac can open your files.
@@ -74,16 +73,17 @@ internet. By default it answers only on the machine it runs on. The install guid
 network, and how to put an HTTPS front on it for phones (needed for the Copy and Share buttons).
 
 It answers on `127.0.0.1`, on the address of the machine it runs on, and on single-word, `.local`, `.lan`,
-`.home.arpa` and `.internal` names. It refuses any other `Host` name with a page that says so (this stops a web page on
-the internet from steering your browser at it by pointing its own name at your network address). For an HTTPS front,
-such as a tailnet proxy, a reverse proxy or a tunnel, set these in `.env`:
+`.home.arpa`, `.internal` and `.ts.net` (Tailscale) names. It refuses any other `Host` name with a page that says so
+(this stops a web page on the internet from steering your browser at it by pointing its own name at your network
+address). For an HTTPS front, such as a reverse proxy or a tunnel, open **Settings, Web address** in the app. The
+three fields apply as soon as you save; nothing is set in the compose file or the environment:
 
-- `PLEXIAC_ALLOWED_HOSTS`: the names people type, comma-separated. An exact name (`plexiac.example`) or a suffix
+- **Extra names**: the names people type, comma-separated. An exact name (`plexiac.example`) or a suffix
   that starts with a dot (`.tail.example`). A lone `*` turns the check off; that is unsafe and only for a front that
   already filters the `Host` header.
-- `PLEXIAC_TRUSTED_PROXIES`: the address or range of the proxy (default: loopback only). Only then are
+- **Proxy address**: the address or range of the proxy (default: this machine only). Only then are
   `X-Forwarded-Host` and `X-Forwarded-Proto` believed, and the forwarded name must be allowed too.
-- `PLEXIAC_ROOT_PATH`: a sub-path the proxy serves it under, such as `/plexiac`.
+- **Path**: a sub-path the proxy serves it under, such as `/plexiac`.
 
 ## Documentation
 

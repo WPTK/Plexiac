@@ -185,6 +185,8 @@ async def put_settings(request: Request) -> dict:
     with transaction(con):
         for name, value in clean.items():
             settings.set(con, name, value)
+    if clean.keys() & set(settings.NETWORK_KEYS):
+        request.app.state.network.load(con)     # the host check and proxy rules follow the change at once
     return settings.all(con)
 
 

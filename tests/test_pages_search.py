@@ -11,6 +11,7 @@ from plexiac import db, settings
 from plexiac.config import Config
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.crawler.worker import Crawler, Deps, open_connection
+from plexiac.plex import connection
 from plexiac.plex.client import PlexClient
 from plexiac.plex.sync import sync_library
 from plexiac.web.app import create_app
@@ -20,11 +21,12 @@ from test_integration_m1 import FakeServer, until_idle
 
 @pytest.fixture
 async def site(tmp_path):
-    cfg = Config(tmp_path, tmp_path, "127.0.0.1", 0, "http://plex.test", "token")
+    cfg = Config(tmp_path, tmp_path, "127.0.0.1", 0)
     server = FakeServer()
     make_client = lambda: PlexClient("http://plex.test", "token", "client", transport=httpx.MockTransport(server))  # noqa: E731
     con = db.open_database(cfg.db_path)
     settings.set(con, "index_refresh_s", 0)
+    connection.save(con, "http://plex.test", "token", {})
     await sync_libraries(con, make_client(), sync_library)
     con.close()
     crawler = Crawler(cfg, lambda: open_connection(cfg), make_client, deps=Deps.default(), tick_s=0.02)
@@ -149,7 +151,7 @@ async def test_files_step_notice_and_not_connected(site):
     site.app.state.con.commit()
     html = (await site.get("/search")).text
     assert "cannot read your files" in html and 'href="/setup"' in html
-    site.app.state.cfg = dataclasses.replace(site.app.state.cfg, plex_url=None, plex_token=None)
+    site.app.state.cfg = dataclasses.replace(site.app.state.cfg)
     r = await site.get("/", follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "/setup"
 
