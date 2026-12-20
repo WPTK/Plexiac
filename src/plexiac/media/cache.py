@@ -16,30 +16,43 @@ from pathlib import Path
 
 
 class Pins:
-    """Pins taken for one request; `release()` lets them go (call it once the response has been sent)."""
+    """Pins taken for one request; `release()` lets them go (call it once the response has been sent).
+
+    The order that cannot lose a race: `reserve` every key the request will use BEFORE it looks the render up or
+    produces it (memory only, so nothing is awaited and a cancellation leaves nothing half done), then run the
+    work, then `confirm`. A reserved key is skipped by eviction from the moment its entry is stored. On any failure
+    or cancellation the caller `undo`es the reservation.
+    """
 
     def __init__(self, cache: DiskCache):
         self._cache = cache
         self._keys: list[str] = []
 
+    def reserve(self, key: str) -> None:
+        self._cache.reserve(key)
+        self._keys.append(key)
+
+    def undo(self, key: str) -> None:
+        self._keys.remove(key)
+        self._cache.unpin(key)
+
+    async def confirm(self, key: str) -> bool:
+        """Whether the reserved entry and its file exist (the check runs in a thread)."""
+        return await asyncio.to_thread(self._cache.confirm, key)
+
     async def add(self, key: str) -> bool:
-        """Pin `key`. The pin is counted and recorded here before the first await, so a cancellation at any point
-        leaves either nothing pinned or a key that `release()` lets go; the slow check runs in a thread."""
-        if not self._cache.reserve(key):
+        """Pin an entry that already exists: reserve, then confirm; nothing stays pinned when it is gone."""
+        if not self._cache.pin_reserved(key):
             return False
         self._keys.append(key)
         try:
-            ok = await asyncio.to_thread(self._cache.confirm, key)
+            ok = await self.confirm(key)
         except BaseException:
-            self._drop(key)
+            self.undo(key)
             raise
         if not ok:
-            self._drop(key)
+            self.undo(key)
         return ok
-
-    def _drop(self, key: str) -> None:
-        self._keys.remove(key)
-        self._cache.unpin(key)
 
     def release(self) -> None:
         keys, self._keys = self._keys, []
@@ -134,9 +147,16 @@ class DiskCache:
             self.evict(keep=key)
         return dest
 
-    def reserve(self, key: str) -> bool:
-        """Count a pin on `key` at once, in memory only (safe on the event loop). False while its file is being
-        deleted. Pair with `confirm` (which does the file and row check) or `unpin`."""
+    def reserve(self, key: str) -> None:
+        """Count a pin on `key` at once, in memory only (safe on the event loop), whether or not the entry exists yet.
+        Eviction skips the key from now on, including from the moment a `put` stores it. A key whose file is being
+        deleted right now is fine: its row is already gone, so the caller renders it again and `put` waits for the
+        deletion to finish. Pair with `unpin`."""
+        with self._cond:
+            self._pins[key] = self._pins.get(key, 0) + 1
+
+    def pin_reserved(self, key: str) -> bool:
+        """`reserve` for an entry that should exist already: False (nothing counted) while its file is being deleted."""
         with self._cond:
             if key in self._removing:
                 return False
@@ -144,7 +164,7 @@ class DiskCache:
             return True
 
     def confirm(self, key: str) -> bool:
-        """Whether the entry and its file exist. Blocking (SQLite): run in a thread. Call it after `reserve`."""
+        """Whether the entry and its file exist. Blocking (SQLite): run in a thread. Call it after the pin is counted."""
         con = self._connect()
         try:
             row = con.execute("SELECT path FROM cache_entry WHERE key = ?", (key,)).fetchone()
@@ -154,7 +174,7 @@ class DiskCache:
 
     def pin(self, key: str) -> bool:
         """Protect `key` from eviction. False (and nothing pinned) when the entry or its file is gone."""
-        if not self.reserve(key):
+        if not self.pin_reserved(key):
             return False
         try:
             ok = self.confirm(key)

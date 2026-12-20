@@ -151,15 +151,18 @@ class DiskCache:
 ```
 
 **Pins.** A pinned entry is skipped by `evict` and `clear`, so a file being sent or copied cannot vanish (or, on
-Windows, raise on delete). `frames.still(..., hold=h)` and `clip.render_clip(..., hold=h)` pin what they return, after
-the flight, and retry the render (at most three times) if an eviction won the race. Routes hold the pins until the
+Windows, raise on delete). `frames.still(..., hold=h)` and `clip.render_clip(..., hold=h)` pin what they return. The
+pin is counted BEFORE the render is looked up or produced (`Pins.reserve`, memory only), then the single flight runs,
+then `Pins.confirm` checks the file; on any failure or cancellation the reservation is undone (`Pins.undo`). An entry
+with a reserved pin is skipped by eviction from the moment `put` stores it, so no gap exists in which the new entry is
+unpinned and a background pass can delete it; there is no retry loop. Routes hold the pins until the
 response is finished: `PinnedFileResponse` releases them after the file has been sent, byte responses release in a
 `finally`, and save-from-cache holds them across the copy. `evict` and `clear` catch `OSError` per file and carry on;
 a file that cannot be deleted keeps its row for the next try. Pins are in memory only.
 
-The pin table has its own small lock, never held across file or SQLite work. `Pins.add` counts the pin and records
-the key before its first await (`reserve`), then checks the file in a thread (`confirm`) and undoes the pin if that
-fails or the task is cancelled, so a cancelled request cannot leak a pin. `evict` and `clear` claim one victim at a
+The pin table has its own small lock, never held across file or SQLite work. `Pins.reserve` counts the pin and
+records the key synchronously; `Pins.add` (for an entry that exists already) reserves, checks the file in a thread
+(`confirm`) and undoes the pin if that fails or the task is cancelled, so a cancelled request cannot leak a pin. `evict` and `clear` claim one victim at a
 time under that lock (skipping pinned, being-written and already-claimed keys), delete its row only if the row still
 has the tick and path that were chosen, then delete the file outside the lock; a `pin` of a key being deleted fails
 cleanly and a `put` of it waits for the deletion. The last `unpin` starts one background eviction pass when the cache
@@ -239,8 +242,11 @@ async def render_clip(ctx, item_id: int, start_ms: int, end_ms: int, *, fmt: Lit
   The palette pass uses a plain input seek: `palettegen` emits its one frame at the end of the stream with an early
   timestamp, so an output-side `-ss` (the second half of a hybrid seek) would discard it.
   **Every clip pass bounds its input:** `-t` sits before `-i` and equals the decoder run-in (`min(T, 10 s)` for a hybrid
-  seek, else 0) plus the clip length, so no filter that waits for end of stream (`palettegen`) can pull in the rest of
-  the file. The output `-t` stays only to fix the exact frame count; the input limit is the bound (`clip._inputs`).
+  seek, else 0) plus the clip length plus a 0.5 s margin, so no filter that waits for end of stream (`palettegen`) can
+  pull in the rest of the file (`clip._inputs`). The input limit is a safety bound, not the exact one. The exact length
+  is `-frames:v` (whole frames at the output rate; a `-t` is off by one frame on FFmpeg 7.1 for a start between two
+  frames, because the fps filter's first frame lands on a grid point that depends on where the seek ended) and, for the
+  palette pass, `trim=duration=` in the graph before `palettegen`, so the palette comes from the clip and nothing else.
 - **Size loop:** after encoding, compare with the preset budget. If over, re-encode with a smaller width (attempt 2),
   then a smaller width, a lower frame rate and, for GIF, 128 colours (attempt 3). At most three attempts in all; the
   result reports `attempts`; if the last is still over it is returned with `over_budget=True`.

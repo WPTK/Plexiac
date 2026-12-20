@@ -16,8 +16,6 @@ from plexiac.models import MediaFacts
 APPROX_SUFFIX = ".approx.jpg"       # the cached file's name records that the colours are approximate
 PLACEBO_TIMEOUT_FACTOR = 3          # the software Vulkan path is slow; give it longer before falling back
 
-PIN_TRIES = 3                       # a pin can lose the race with an eviction; render again at most this often
-
 
 @dataclass(frozen=True)
 class FrameResult:
@@ -101,11 +99,17 @@ async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, 
     height = height or plan.still_height
     placebo = f.hdr == "DV5" and ctx.dv5_placebo
     key = ctx.cache.key("frame-v1", f.fingerprint, t_ms, height, plan.crop, accurate, plan.tonemap, placebo)
-    for _ in range(PIN_TRIES):
+    if hold is not None:
+        hold.reserve(key)               # before the lookup and the render: the entry is never unpinned and evictable
+    try:
         done = await ctx.flights.run(key, lambda: _produce(ctx, plan, key, t_ms, height, accurate, placebo), cancel)
-        if hold is None or await hold.add(key):
-            return await asyncio.to_thread(_result, done)
-    raise FFmpegError(0, "the cached frame kept disappearing", [])      # evicted again and again: a cap far too small
+        if hold is not None and not await hold.confirm(key):
+            raise FFmpegError(0, "the cached frame was removed while pinned", [])
+        return await asyncio.to_thread(_result, done)
+    except BaseException:
+        if hold is not None:
+            hold.undo(key)
+        raise
 
 
 async def still(ctx: MediaContext, item_id: int, t_ms: int, *, height: int | None = None, accurate: bool = True,

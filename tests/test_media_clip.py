@@ -51,11 +51,12 @@ def builders(f: MediaFacts, caption_png: str | None):
 
 def test_mp4_command() -> None:
     cmd = clip.mp4_cmd(facts(), 5_000, 4_000, "out.mp4", maxrate_kbps=400, **COMMON, caption_png="cap.png")
-    assert cmd[:8] == ["-ss", "5.000", "-t", "4.000", "-threads", "4", "-i", "/media/a.mkv"]
+    assert cmd[:8] == ["-ss", "5.000", "-t", "4.500", "-threads", "4", "-i", "/media/a.mkv"]
     assert cmd[cmd.index("-c:v"):cmd.index("-c:v") + 2] == ["-c:v", "libx264"]
     for pair in (["-preset", "medium"], ["-crf", "23"], ["-maxrate", "400k"], ["-bufsize", "800k"],
-                 ["-pix_fmt", "yuv420p"], ["-movflags", "+faststart"], ["-t", "4.000"], ["-map", "[o]"]):
+                 ["-pix_fmt", "yuv420p"], ["-movflags", "+faststart"], ["-map", "[o]"]):
         assert pair[0] in cmd and cmd[cmd.index(pair[0]) + 1] == pair[1], pair
+    assert cmd[cmd.index("-frames:v") + 1] == "60"                        # 4 s at 15 fps: the exact length
     assert "-an" in cmd and cmd[-2:] == ["-y", "out.mp4"]
     assert cmd.index("cap.png") > cmd.index("/media/a.mkv")
     graph = cmd[cmd.index("-filter_complex") + 1]

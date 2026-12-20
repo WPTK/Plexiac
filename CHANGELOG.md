@@ -19,6 +19,12 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- A new cached still, strip, poster or clip could be deleted by the background eviction pass between being stored and
+  being pinned, so a small cache cap made a request fail. Every caller now counts its pin before the render is looked
+  up or produced and confirms it afterwards; the retry loops are gone.
+- A clip was one frame short on FFmpeg 7.1 for a start between two source frames (and for hybrid seeks): its length is
+  now a frame count (`-frames:v`) instead of a time limit. The input limit has a half-second margin, and the GIF
+  palette pass trims to the clip inside the filter graph, so the palette still comes only from the clip.
 - A request cancelled while it pinned a cached file no longer leaves the pin behind (the entry could never be evicted).
   Pins are counted before the first await and undone on cancellation.
 - Releasing a pin no longer waits for an eviction: the pin table has its own lock, and eviction deletes files outside
