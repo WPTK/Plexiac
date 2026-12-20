@@ -10,8 +10,10 @@ CPU. Nothing is pre-extracted. Shared pieces already exist: `models.py` (`MediaF
   directory or a temporary directory under the data directory, never next to the media.
 - **Commands are argument lists**, never shell strings. User text never enters a filter graph: captions are
   drawn by Pillow and handed to FFmpeg as an image.
-- **Every FFmpeg run goes through `media/runner.py`**, which enforces the worker limit, the timeout and
-  cancellation. Nothing else starts FFmpeg.
+- **Every FFmpeg run goes through `media/runner.py`**, which enforces memory admission, the timeout and
+  cancellation. Nothing else starts FFmpeg. The only other process start in the media and subtitle code (embedded
+  subtitle extraction) builds its command line with the runner's `ffmpeg_argv`, and `tests/test_ffmpeg_contract.py`
+  fails when any other file starts a process.
 - **Linux and Windows alike.** Paths are `pathlib`; process priority is set only where the platform has it.
 - **A render never fails because of colour.** When a special path (Dolby Vision profile 5) fails, fall back
   to the plain path and say so in the result.
@@ -26,16 +28,43 @@ class FFmpegError(Exception):        # .returncode, .stderr_tail (last 2 kB), .c
 class Busy(Exception): ...           # queue full
 
 class Runner:
-    def __init__(self, workers: int, queue_limit: int = 24, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe"): ...
-    async def run(self, args: list[str], *, timeout_s: float, cancel: asyncio.Event | None = None,
+    def __init__(self, workers: int, queue_limit: int = 24, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe",
+                 budget_mb: int = admission.DEFAULT_BUDGET_MB): ...
+    async def run(self, args: list[str], *, weight_mb: int, timeout_s: float, cancel: asyncio.Event | None = None,
                   key: str | None = None, capture_stdout: bool = False, low_priority: bool = True,
                   on_start: Callable[[int], None] | None = None) -> bytes
     async def probe_json(self, args: list[str], *, timeout_s: float = 15) -> dict
-    def stats(self) -> dict          # running, waiting, completed, failed, cancelled
+    def stats(self) -> dict          # running, waiting, memory_mb, completed, failed, cancelled
 ```
 
-- A **semaphore** of `workers` (setting `ffmpeg_workers`) bounds concurrent processes. More than `queue_limit`
-  waiting raises `Busy` (the API turns it into HTTP 429).
+- **Admission by memory** (`media/admission.py`). One budget in megabytes (`budget_mb`, default 1100: the sum of
+  the estimates, which run about 1.3 times the measured memory, so the sum of FFmpeg resident memory stays under
+  1 GiB) decides what runs together. Every `run` states `weight_mb`, the estimated peak of that process, computed
+  by `admission.estimate_mb(facts, kind=, threads=)`, the one place that knows (decoded width and height, 10-bit for
+  every HDR class, decoder threads, tone-map chain, deinterlace, still or clip). `workers` (setting
+  `ffmpeg_workers`) remains as an upper bound on parallelism, for the CPU; it is not the memory control.
+  The rules: (1) first come, first served; (2) a later job may start ahead of the head of the line only when it
+  fits now and the head has been passed fewer than 3 times, after which nothing passes, so only completions happen
+  and the head runs at the latest when it fits (no starvation); (3) a job larger than the whole budget is clamped to
+  it and runs alone, never rejected. The share is returned on every exit: finish, failure, timeout, cancellation
+  while waiting and while running. More than `queue_limit` waiting raises `Busy` (the API turns it into HTTP 429).
+- **Fewer decoder threads on large frames.** Frame threading holds one more decoded frame per thread. At 2160p the
+  runner's callers use 2 threads (`admission.decoder_threads`) instead of the `ffmpeg_threads` setting (4): about a
+  third less resident memory, about a third more time per job, the same pixels. Measured on the shipped image
+  (peak resident MB / seconds, 4 s synthetic HEVC, one process alone): 2160p HDR still 307/2.05, 339/1.20,
+  476/0.94 at 1, 2, 4 threads; 2160p HDR 2 s GIF (both passes) 291/5.7, 329/3.3, 449/2.6; 2160p SDR still
+  185/1.6, 210/0.93, 280/0.73. Memory times time is lowest at 2 threads. 1080p and below keep the setting.
+- **Inputs are whitelisted.** `ffmpeg_argv` and `ffprobe_argv` (the only functions that build a command line) pass
+  the arguments through `guard`, which puts `-protocol_whitelist file,pipe` and a `-format_whitelist` before every
+  `-i`. Both are per-input options in FFmpeg 7.1 (they apply to the next input only), so one copy at the front would
+  cover only the first input; the palette and the caption of a GIF render are the second and third inputs. The
+  protocol list refuses `http`, `tcp`, `data`, `subfile`, `concat:` and every other scheme for the input and for
+  anything the demuxer opens from it (HLS and DASH segments, playlist entries). The format list names the demuxers a
+  media library needs (Matroska/WebM, the MP4 family, MPEG-TS and program streams, AVI, ASF, Ogg, FLV, raw H.264 and
+  HEVC); the palette and caption inputs get `image2,png_pipe`; the start-up self-test gets `lavfi`. HLS, DASH, the
+  concat demuxer, SDP and image sequences are not on any list, so a playlist or script renamed `.mkv` is refused
+  whatever its content says. The MP4 demuxer's external data references (`enable_drefs`) are off by default in
+  FFmpeg and stay off (the option cannot be passed to the other demuxers). `-nostdin` stays in the prefix.
 - **Single flight (per process):** two calls with the same `key` share one process and one result. Renders no longer
   use this: they are single-flighted as a whole (see `media/flight.py`), and only the crop-detection samples and
   probes pass a `key`.
