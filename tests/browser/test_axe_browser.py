@@ -5,20 +5,21 @@ axe runs through `page.evaluate`, which the page's Content-Security-Policy does 
 from __future__ import annotations
 
 import pytest
+from axe_playwright_python.sync_playwright import Axe  # the 'browser' extra provides it; a missing package is an error
 
-axe_playwright = pytest.importorskip("axe_playwright_python.sync_playwright", reason="install the 'browser' extra")
+from plexiac.web.themes import THEMES
 
-from .conftest import PHONE, WIDE, cases, visit  # noqa: E402
+from .conftest import PAGES, PHONE, WIDE, cases, visit
 
 pytestmark = pytest.mark.browser
 
 TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
 OPTIONS = {"runOnly": {"type": "tag", "values": TAGS}, "resultTypes": ["violations"]}
 BLOCKING = {"critical", "serious"}
-# Lightest, darkest, highest contrast and a mid-tone theme (see static/css/tokens.css).
-THEME_SAMPLE = ["paper", "midnight", "contrast", "teal"]
+CONTRAST_OPTIONS = {"runOnly": {"type": "rule", "values": ["color-contrast"]}, "resultTypes": ["violations"]}
+THEME_PAGES = ("search-results", "scene")
 
-AXE = axe_playwright.Axe()
+AXE = Axe()
 
 
 def describe(violation: dict) -> str:
@@ -53,9 +54,39 @@ def test_axe_wide(browser, pages_app_url, case, scheme):
         check(page, f"{case.name} wide {scheme}")
 
 
-@pytest.mark.parametrize("scheme", ["light", "dark"])
-@pytest.mark.parametrize("theme", THEME_SAMPLE)
-def test_axe_search_results_in_other_themes(browser, pages_app_url, theme, scheme):
-    case = next(c.values[0] for c in cases(phone=False) if c.values[0].name == "search-results")
+# Every theme, both schemes, on the two pages that carry the most text on coloured surfaces. A theme that fails
+# contrast is listed here with the measured ratio, as a strict xfail, and reported; its colours are not changed here.
+KNOWN_CONTRAST_FAILURES: dict[tuple[str, str, str], str] = {}
+
+
+def _params():
+    out = []
+    for t in THEMES:
+        for scheme in ("light", "dark"):
+            for name in THEME_PAGES:
+                marks = []
+                reason = KNOWN_CONTRAST_FAILURES.get((name, t.id, scheme))
+                if reason:
+                    marks.append(pytest.mark.xfail(strict=True, reason=reason))
+                out.append(pytest.param(name, t.id, scheme, id=f"{name}-{t.id}-{scheme}", marks=marks))
+    return out
+
+
+@pytest.mark.parametrize("name,theme,scheme", _params())
+def test_contrast_in_every_theme(browser, pages_app_url, name, theme, scheme):
+    case = next(c for c in PAGES if c.name == name)
     with visit(browser, pages_app_url, case, **WIDE, scheme=scheme, theme=theme) as page:
-        check(page, f"search-results wide {scheme} theme {theme}")
+        violations = AXE.run(page, options=CONTRAST_OPTIONS).response["violations"]
+        assert not violations, f"colour contrast fails on {name} in theme {theme}, {scheme}:\n  " + "\n  ".join(
+            describe_contrast(v) for v in violations)
+
+
+def describe_contrast(violation: dict) -> str:
+    lines = []
+    for node in violation["nodes"][:3]:
+        data = (node.get("any") or [{}])[0].get("data") or {}
+        target = node["target"]
+        sel = ", ".join(str(x) for x in target) if isinstance(target, list) else str(target)
+        lines.append(f"{sel}: ratio {data.get('contrastRatio')} (needs {data.get('expectedContrastRatio')}), "
+                     f"{data.get('fgColor')} on {data.get('bgColor')}")
+    return "\n  ".join(lines)

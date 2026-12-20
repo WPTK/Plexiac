@@ -37,9 +37,6 @@ def engine_name() -> str:
 def pytest_configure(config):
     config.addinivalue_line(
         "markers", "chromium_only(reason): depends on something Chromium-specific; skipped under another engine")
-    if engine_name() not in ENGINES:
-        raise pytest.UsageError(
-            f"PLEXIAC_BROWSER_ENGINE={os.environ.get('PLEXIAC_BROWSER_ENGINE')!r} is not an engine; use one of {', '.join(ENGINES)}")
 
 
 def pytest_collection_modifyitems(items):
@@ -55,6 +52,9 @@ def pytest_collection_modifyitems(items):
 def launch(playwright, **options):
     """The one place that chooses the engine. The channel (an installed Edge or Chrome) applies to chromium only."""
     name = engine_name()
+    if name not in ENGINES:   # checked here, so an ordinary unit-test run never trips over a stray variable
+        raise pytest.UsageError(
+            f"PLEXIAC_BROWSER_ENGINE={os.environ.get('PLEXIAC_BROWSER_ENGINE')!r} is not an engine; use one of {', '.join(ENGINES)}")
     if name == "webkit":
         return playwright.webkit.launch(**options)
     return playwright.chromium.launch(channel=os.environ.get("PLEXIAC_BROWSER_CHANNEL") or None, **options)
@@ -159,9 +159,26 @@ class Guard:
     """Collects console errors and page errors; `check()` fails the test on any (a CSP violation is a console error)."""
 
     def __init__(self, page) -> None:
-        self.problems: list[str] = []
-        page.on("console", lambda m: self.problems.append(f"console {m.type}: {m.text}") if m.type == "error" else None)
+        self.problems: list[str] = []   # tests may read and clear this list
+        self._sources: list[tuple[str, str]] = []   # (problem text, url of the resource the console message is about)
+        page.on("console", self._on_console)
         page.on("pageerror", lambda e: self.problems.append(f"page error: {e}"))
+
+    def _on_console(self, message) -> None:
+        if message.type == "error":
+            text = f"console {message.type}: {message.text}"
+            self.problems.append(text)
+            self._sources.append((text, (message.location or {}).get("url", "")))
+
+    def expect_document_404(self, response) -> None:
+        """The page's own document answered 404 on purpose, and every engine logs a console error for that (one per
+        load of the document; a test that reloads has two). Check the status of the response, then drop the messages
+        that are about that document's URL, found by URL and not by wording. At least one must exist."""
+        assert response.status == 404, f"the page answered {response.status}, not 404"
+        about = [text for text, url in self._sources if url == response.url and text in self.problems]
+        assert about, f"no console error about {response.url} was logged for the 404 document: {self.problems}"
+        for text in about:
+            self.problems.remove(text)
 
     def check(self) -> None:
         assert not self.problems, "browser reported problems:\n" + "\n".join(self.problems)
@@ -284,8 +301,8 @@ def visit(browser, base: str, case: PageCase, *, width: int, height: int, scheme
         if case.act:
             case.act(page)
         yield page
-        if case.name == "error-page":   # a page that answers 404 on purpose logs one console error for it
-            guard.problems[:] = [p for p in guard.problems if "status of 404" not in p]
+        if case.name == "error-page":
+            guard.expect_document_404(page.response)
         guard.check()
     finally:
         context.close()
