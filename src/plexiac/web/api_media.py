@@ -275,7 +275,8 @@ async def strip_preview(request: Request, item: int = Query(ge=1, le=MAX_INT), t
 async def _meme(ctx: MediaContext, body: MemeIn, cancel: asyncio.Event) -> tuple[bytes, bool]:
     hold = ctx.cache.holder()
     try:
-        result = await frames.still(ctx, body.item, body.t, height=body.height, cancel=cancel, hold=hold)
+        result = await frames.still(ctx, body.item, body.t, height=body.height, wait_for_crop=True,
+                                   cancel=cancel, hold=hold)
         async with ctx.gates.decode.enter():
             data = await asyncio.to_thread(compose_still, result.path, _boxes(body.boxes), _style(body.style))
         return data, result.approximate_colour
@@ -287,7 +288,7 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
     hold = ctx.cache.holder()
     try:
         async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(frames.still(ctx, p.item, p.t, cancel=cancel, hold=hold)) for p in body.panels]
+            tasks = [group.create_task(frames.still(ctx, p.item, p.t, wait_for_crop=True, cancel=cancel, hold=hold)) for p in body.panels]
         results = [task.result() for task in tasks]
         panels = [(r.path, _boxes(p.boxes)) for r, p in zip(results, body.panels, strict=True)]
         async with ctx.gates.decode.enter():
