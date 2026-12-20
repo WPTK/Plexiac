@@ -6,8 +6,6 @@ import time
 import pytest
 
 from plexiac.index import sqlite_engine
-
-NEAR_LIMIT = getattr(sqlite_engine, "NEAR_VERIFY_LIMIT", 300)
 from plexiac.index.search import Searcher
 from plexiac.index.sqlite_engine import SqliteTextIndex
 from test_index_support import add_item, add_library, index, say
@@ -39,8 +37,8 @@ def _reads(con, fn):
 def test_near_verification_reads_are_capped(con, corpus):
     result, reads, ms = _reads(con, lambda: corpus.match_near(["the", "you"], 12))
     print(f"near: {reads} transcript reads, {ms:.0f} ms, {len(result[0])} items kept")
-    assert reads <= NEAR_LIMIT
-    assert len(result[0]) <= NEAR_LIMIT
+    assert reads <= sqlite_engine.NEAR_VERIFY_LIMIT
+    assert len(result[0]) <= sqlite_engine.NEAR_VERIFY_LIMIT
     assert result[2] is True
 
 
@@ -56,4 +54,4 @@ def test_search_reports_the_lower_bound(con, corpus):
     result = Searcher(con, corpus).search("the you", {})
     assert result.mode == "near"
     assert result.total_is_lower_bound is True
-    assert result.total_items <= NEAR_LIMIT
+    assert result.total_items <= sqlite_engine.NEAR_VERIFY_LIMIT

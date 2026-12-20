@@ -6,10 +6,6 @@ from types import SimpleNamespace
 
 import pytest
 
-import ntpath
-import posixpath
-
-from plexiac.plex import sync
 from plexiac.plex.sync import check_paths, local_path, path_failure_reason
 
 
