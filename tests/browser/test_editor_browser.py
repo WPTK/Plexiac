@@ -95,9 +95,9 @@ def test_one_name_and_one_word_per_action_in_the_options_sheet(page_phone, app_u
     words = sheet.inner_text()
     assert not BANNED.search(words), words
     assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "Earlier", "On time", "Later"]
-    assert page.locator("#options .opt button").count() == 8
+    assert page.locator("#options .opt:not([hidden]) button").count() == 8
     assert sheet.locator("details, [aria-expanded]").count() == 0, "nothing opens inside the sheet"
-    assert "File" not in words, "the File row belongs to the GIF step"
+    assert "File" not in words, "the File row is for GIF mode only"
 
 
 def test_sheet_buttons_and_script_rows_are_44_px_at_phone_width(page_phone, app_url):
@@ -633,17 +633,17 @@ def test_going_away_and_back_keeps_the_moment_the_address_and_the_caption(page_w
 
 # --- keyboard and the way back ------------------------------------------------------------------------------------------------
 
-def test_focus_order_is_back_random_scrubber_caption_send_options_script(page_wide, app_url):
+def test_focus_order_is_back_modes_random_scrubber_caption_send_options_script(page_wide, app_url):
     page = page_wide
     open_editor(page, app_url)
     page.locator("body").click(position={"x": 2, "y": 2})
     order = []
-    for _ in range(12):
+    for _ in range(15):
         page.keyboard.press("Tab")
         order.append(page.evaluate("""() => { const e = document.activeElement;
           return e.getAttribute('aria-label') || e.dataset.act || e.dataset.openSheet || e.id || e.textContent.trim().slice(0, 12); }"""))
     sends = [a for a in ("share", "copy", "save") if page.locator(f"[data-act={a}]:visible").count()]
-    expected = ["Back", "Random", "Back one frame", "Forward one frame", "Frame", "Caption", *sends, "options"]
+    expected = ["Back", "Meme", "Strip", "GIF", "Random", "Back one frame", "Forward one frame", "Frame", "Caption", *sends, "options"]
     assert order[:len(expected)] == [e for e in expected]
 
 

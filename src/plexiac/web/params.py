@@ -32,15 +32,20 @@ def whole_or_none(value: object) -> int | None:
 # made before `caption`, `position` and `size` existed stay valid: every key is optional.
 
 MAX_PARAMS_CHARS = 4096
-PARAM_KEYS = frozenset({"t", "start", "end", "panels", "caption", "position", "size"})
+PARAM_KEYS = frozenset({"t", "start", "end", "panels", "caption", "position", "size", "format", "sound"})
+FORMATS = ("gif", "webp", "mp4")
 POSITIONS = ("top", "bottom")
 SIZES = ("small", "medium", "large")
 MAX_PANELS = 4
 MAX_CAPTION = 300
 
 
-def _ms(value: object) -> bool:
+def is_ms(value: object) -> bool:
+    """A whole number of milliseconds a saved entry may hold."""
     return type(value) is int and 0 <= value <= MAX_INT
+
+
+_ms = is_ms
 
 
 def saved_params_problem(params: object) -> str | None:
@@ -59,12 +64,21 @@ def saved_params_problem(params: object) -> str | None:
         return "'position' must be top or bottom."
     if "size" in params and params["size"] not in SIZES:
         return "'size' must be small, medium or large."
+    if "format" in params and params["format"] not in FORMATS:
+        return "'format' must be gif, webp or mp4."
+    if "sound" in params and type(params["sound"]) is not bool:
+        return "'sound' must be true or false."
     if "panels" in params:
         panels = params["panels"]
         if not isinstance(panels, list) or len(panels) > MAX_PANELS:
             return f"'panels' must be a list of at most {MAX_PANELS} panels."
         if not all(isinstance(p, dict) and _ms(p.get("t")) for p in panels):
             return "every panel needs a whole-number 't'."
+        for panel in panels:
+            if set(panel) - {"t", "caption"}:
+                return "a panel keeps only 't' and 'caption'."
+            if "caption" in panel and not (isinstance(panel["caption"], str) and len(panel["caption"]) <= MAX_CAPTION):
+                return f"a panel's 'caption' must be text of at most {MAX_CAPTION} characters."
     return None
 
 

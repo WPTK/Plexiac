@@ -6,6 +6,10 @@ export const GAP_MS = 10000;               // a silence longer than this is a ro
 export const HEIGHTS = { small: 480, medium: 720, large: 1080 };
 export const HOLD_FRAME_MS = 500;          // holding a chevron: frame by frame this long, then second by second
 export const MAX_CAPTION = 300;
+export const GIF_WINDOW_MS = 8000;         // the span of the strip of small frames in GIF mode
+export const MAX_FRAMES = 4;               // frames in a strip
+export const STRIP_WIDTHS = { small: 480, medium: 720, large: 1080 };    // the finished strip's width for each Size
+export const CLIP_PRESETS = { small: "small", medium: "universal", large: "discord" };   // the clip preset for each Size
 
 export function clamp(n, low, high) {
   return Math.min(high, Math.max(low, n));
@@ -148,4 +152,98 @@ export function safeFileName(stem, extension) {
 /** "Title 3m05s" for a picture taken at `atMs`; add the extension with safeFileName. */
 export function fileStem(title, atMs) {
   return `${String(title).replace(/\s+/g, " ").trim() || "plexiac"} ${clockForName(atMs)}`;
+}
+
+/** A length as the editor writes it: 1.6 s. */
+export function lengthWords(ms) {
+  return `${(Math.max(0, ms) / 1000).toFixed(1)} s`;
+}
+
+/**
+ * The span after one end moved to `value`. `which` is "start" or "end"; the ends never cross (they stay `min` apart)
+ * and the span never passes `cap`: an end that would pass it pushes the other end along. `duration` (0 when unknown)
+ * is the end of the file.
+ */
+export function adjustSpan(span, which, value, { cap = Infinity, min = 1, duration = 0 } = {}) {
+  const last = duration > 0 ? duration : Infinity;
+  let { start, end } = span;
+  if (which === "start") {
+    start = clamp(Math.round(value), 0, Math.max(0, end - min));
+    if (end - start > cap) end = Math.min(last, start + cap);
+  } else {
+    end = clamp(Math.round(value), Math.min(last, start + min), last);
+    if (end - start > cap) start = Math.max(0, end - cap);
+  }
+  return { start, end };
+}
+
+/** The span again after the cap changed (the file type changed): the start stays, the end gives way. */
+export function capSpan(span, cap, duration = 0) {
+  if (span.end - span.start <= cap) return span;
+  return adjustSpan(span, "start", span.start, { cap, duration });
+}
+
+/** The indices of the lines inside a span: those it covers by half of their length (or half a second). */
+export function linesInSpan(lines, start, end) {
+  const inside = [];
+  lines.forEach((l, i) => {
+    const overlap = Math.min(end, l.end_ms) - Math.max(start, l.start_ms);
+    if (overlap > 0 && overlap >= Math.min((l.end_ms - l.start_ms) / 2, 500)) inside.push(i);
+  });
+  return inside;
+}
+
+/** The words of several lines as one caption, each line on its own row. */
+export function captionFromLines(lines) {
+  return lines.map((l) => captionFromLine(l.text)).filter(Boolean).join("\n");
+}
+
+/**
+ * What a tap on `line` does to a span: the line just before or after it stretches the span over that line; the first
+ * or last line inside a span of two or more takes it out; any other line moves the span onto that line.
+ * Returns { start, end } (before the cap is applied). `lines` is ordered.
+ */
+export function spanAfterTap(lines, span, line) {
+  const inside = linesInSpan(lines, span.start, span.end);
+  const at = lines.findIndex((l) => l.seq === line.seq);
+  if (inside.length && at >= 0) {
+    const first = inside[0], last = inside[inside.length - 1];
+    if (at === first - 1) return { start: line.start_ms, end: span.end };
+    if (at === last + 1) return { start: span.start, end: line.end_ms };
+    if (inside.length >= 2 && at === first) return { start: lines[first + 1].start_ms, end: span.end };
+    if (inside.length >= 2 && at === last) return { start: span.start, end: lines[last - 1].end_ms };
+  }
+  return { start: line.start_ms, end: line.end_ms };
+}
+
+/** The request body of the finished strip: one caption box per frame (none when its caption is empty). */
+export function stripBody(item, frames, position, size) {
+  return {
+    panels: frames.slice(0, MAX_FRAMES).map((f) => {
+      const text = String(f.caption ?? "").slice(0, MAX_CAPTION);
+      return { item, t: Math.max(0, Math.round(f.t)),
+        boxes: text.trim() === "" ? [] : [{ text, position: position === "top" ? "top" : "bottom", size: 1, align: "center" }] };
+    }),
+    style: { font: "noto", uppercase: false },
+    width: STRIP_WIDTHS[size] ?? STRIP_WIDTHS.medium,
+  };
+}
+
+/** What the File choice means: GIF is a gif; Video with sound is an mp4 with sound. */
+export function fileFormat(file) {
+  return file === "video" ? { format: "mp4", sound: true } : { format: "gif", sound: false };
+}
+
+/** The request body of a made GIF (or video with sound): one caption box, as for a meme. */
+export function clipBody(item, start, end, file, size, caption, position) {
+  const text = String(caption ?? "").slice(0, MAX_CAPTION);
+  return {
+    item,
+    start: Math.max(0, Math.round(start)),
+    end: Math.max(0, Math.round(end)),
+    ...fileFormat(file),
+    preset: CLIP_PRESETS[size] ?? CLIP_PRESETS.medium,
+    boxes: text.trim() === "" ? [] : [{ text, position: position === "top" ? "top" : "bottom", size: 1, align: "center" }],
+    style: { font: "noto", uppercase: false },
+  };
 }
