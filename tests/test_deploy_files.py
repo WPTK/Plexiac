@@ -1,0 +1,116 @@
+"""The files people copy to install Plexiac, and the release tooling: the safe settings must not drift.
+
+PyYAML is not a dependency, so the compose file is read as text with its comments removed.
+"""
+from __future__ import annotations
+
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _compose() -> str:
+    lines = [re.sub(r"\s+#.*$", "", ln) for ln in (ROOT / "compose.yaml").read_text(encoding="utf-8").splitlines()]
+    return "\n".join(ln for ln in lines if ln.strip() and not ln.lstrip().startswith("#"))
+
+
+def test_media_is_mounted_read_only_and_data_is_not() -> None:
+    mounts = re.findall(r"^\s+- (\$\{PLEXIAC_(?:MEDIA|DATA)[^\n]*)$", _compose(), flags=re.M)
+    media = [m for m in mounts if "PLEXIAC_MEDIA" in m]
+    data = [m for m in mounts if "PLEXIAC_DATA" in m]
+    assert len(media) == 1 and media[0].endswith(":/media:ro")
+    assert len(data) == 1 and data[0].endswith(":/data")
+
+
+def test_the_container_is_locked_down() -> None:
+    text = _compose()
+    assert re.search(r"^\s+read_only: true$", text, flags=re.M)
+    assert re.search(r"^\s+cap_drop:\n\s+- ALL$", text, flags=re.M)
+    assert "no-new-privileges:true" in text
+    assert re.search(r"^\s+tmpfs:\n\s+- /tmp$", text, flags=re.M)
+    assert re.search(r"^\s+mem_limit: \d+[mg]$", text, flags=re.M)
+    assert re.search(r"^\s+pids_limit: \d+$", text, flags=re.M)
+    assert re.search(r"^\s+stop_grace_period: \d+s$", text, flags=re.M)
+
+
+def test_the_default_port_is_bound_to_loopback_only() -> None:
+    ports = re.findall(r"^\s+- \"([^\"]*:7539)\"$", _compose(), flags=re.M)
+    assert ports and all(p.startswith("127.0.0.1:") for p in ports)
+
+
+def test_the_image_comes_from_the_project_registry_and_restarts() -> None:
+    text = _compose()
+    assert "image: ghcr.io/wptk/plexiac:${PLEXIAC_VERSION:-latest}" in text
+    assert "restart: unless-stopped" in text
+
+
+def test_every_variable_compose_reads_is_in_the_environment_example() -> None:
+    used = set(re.findall(r"\$\{(PLEXIAC_[A-Z_]+|TZ)[:}?-]", (ROOT / "compose.yaml").read_text(encoding="utf-8")))
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    declared = set(re.findall(r"^([A-Z_]+)=", example, flags=re.M))
+    assert used and used <= declared
+
+
+def test_the_environment_example_holds_no_real_secret() -> None:
+    example = (ROOT / ".env.example").read_text(encoding="utf-8")
+    assert not re.search(r"(?i)token|password|secret", "\n".join(ln for ln in example.splitlines() if "=" in ln))
+
+
+def _changelog(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run([sys.executable, str(ROOT / "scripts" / "changelog.py"), *args], capture_output=True, text=True)
+
+
+SAMPLE = "# Changelog\n\nintro\n\n## Unreleased\n\n### Added\n\n- One thing.\n\n## 2026.01.01.0123456789ab (2026-01-01)\n\n- Old.\n"
+
+
+def test_notes_are_the_unreleased_section_only(tmp_path: Path) -> None:
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(SAMPLE, encoding="utf-8")
+    done = _changelog("notes", str(path))
+    assert done.returncode == 0
+    assert done.stdout == "### Added\n\n- One thing.\n"
+
+
+def test_an_empty_unreleased_section_refuses_to_release(tmp_path: Path) -> None:
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text("# Changelog\n\n## Unreleased\n\n## 2026.01.01.0123456789ab (2026-01-01)\n\n- Old.\n", encoding="utf-8")
+    assert _changelog("notes", str(path)).returncode == 1
+
+
+def test_cut_names_the_section_and_opens_a_new_one(tmp_path: Path) -> None:
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(SAMPLE, encoding="utf-8")
+    assert _changelog("cut", str(path), "2026.12.20.abcdef012345", "2026-12-20").returncode == 0
+    text = path.read_text(encoding="utf-8")
+    assert "## Unreleased\n\n## 2026.12.20.abcdef012345 (2026-12-20)\n\n### Added\n\n- One thing." in text
+    assert text.count("## Unreleased") == 1
+    assert _changelog("notes", str(path)).returncode == 1   # nothing left to release until new work lands
+
+
+@pytest.mark.parametrize("version", ["v1.0", "2026.12.20", "2026.12.20.ABCDEF012345", "2026.12.20.abc"])
+def test_cut_refuses_a_hand_written_version(tmp_path: Path, version: str) -> None:
+    path = tmp_path / "CHANGELOG.md"
+    path.write_text(SAMPLE, encoding="utf-8")
+    assert _changelog("cut", str(path), version, "2026-12-20").returncode == 1
+
+
+def test_the_real_changelog_has_release_notes() -> None:
+    assert _changelog("notes", str(ROOT / "CHANGELOG.md")).returncode == 0
+
+
+def test_release_workflow_checks_the_tag_and_publishes_with_its_own_token() -> None:
+    text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+    assert "scripts/hashver.sh" in text and "scripts/changelog.py notes" in text and "check_attribution.py" in text
+    assert re.search(r"permissions:\n\s+contents: write\n\s+packages: write", text)
+    assert "github.token" in text and "secrets." not in text
+    for label in ("source", "revision", "version", "licenses", "description"):
+        assert f"org.opencontainers.image.{label}" in text
+    # every third-party action is a version tag (the lockfile pins it); no floating refs
+    for ref in re.findall(r"uses: \S+@(\S+)", text):
+        assert re.fullmatch(r"v\d+\.\d+\.\d+", ref)
+    assert "pull_request_target" not in text

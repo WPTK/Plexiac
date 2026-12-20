@@ -70,6 +70,15 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- Deployment (M4): `compose.yaml` and `.env.example` to copy. The container runs with a read-only root file system,
+  no capabilities, no new privileges, memory, CPU and process limits, media mounted read-only, one data folder, and
+  the port published on the loopback address by default. A graceful stop takes under a second.
+- Release automation: pushing a HashVer tag builds the image, checks it, publishes
+  `ghcr.io/wptk/plexiac:<version>` and `:latest`, labels it with the standard OCI labels and creates the GitHub release
+  with the notes from this file. The tag must equal what `scripts/hashver.sh` gives for its commit.
+  `scripts/changelog.py` cuts the notes and closes the "Unreleased" section.
+- Documentation: a README with an install quick start, a full install guide (`docs/install.md`) and a maintenance
+  cheat sheet (`docs/maintenance.md`); the release steps are in `CONTRIBUTING.md`.
 - A cap on the saved gallery (`saved_cap_mb`, default 2000 MB; 507 when full), with usage in `GET /api/cache` and
   `GET /api/media/limits` as `saved: {bytes, entries, cap}`.
 - Project skeleton: licence, contribution guide, issue and pull request templates.

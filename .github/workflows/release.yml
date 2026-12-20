@@ -1,0 +1,104 @@
+name: release
+
+# Runs when a HashVer tag (YYYY.MM.DD.<12 hex digits>) is pushed, or by hand for a tag that already exists.
+# The steps a maintainer runs before and after are in CONTRIBUTING.md ("Releasing").
+on:
+  push:
+    tags:
+      - "[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9a-f]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag to (re)publish, for example 2026.12.20.0123456789ab"
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  IMAGE: ghcr.io/wptk/plexiac
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    name: publish image and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
+
+      - name: The tag is exactly what scripts/hashver.sh gives for this commit
+        run: |
+          expected="$(sh scripts/hashver.sh)"
+          if [ "$TAG" != "$expected" ]; then
+            echo "::error::Tag $TAG does not match the HashVer of its commit ($expected). Delete the tag and make it with scripts/hashver.sh."
+            exit 1
+          fi
+          echo "Version $TAG"
+
+      - name: The commit is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD origin/main \
+            || { echo "::error::The commit for $TAG is not on main. Release only what has been merged."; exit 1; }
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+            echo "PUSH_LATEST=true" >> "$GITHUB_ENV"
+          else
+            echo "::notice::main has moved on, so this release is not tagged as latest."
+            echo "PUSH_LATEST=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Release notes come from the Unreleased section of CHANGELOG.md and carry no AI attribution
+        run: |
+          python3 scripts/changelog.py notes CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          PR_BODY="$(cat "$RUNNER_TEMP/notes.md")" python3 scripts/check_attribution.py
+
+      - name: Build the image
+        run: |
+          docker build \
+            --build-arg PLEXIAC_VERSION="$TAG" \
+            --label org.opencontainers.image.title=Plexiac \
+            --label "org.opencontainers.image.description=Search the dialogue of a Plex library and turn scenes into captioned stills, strips and clips." \
+            --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.url="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.revision="${{ github.sha }}" \
+            --label org.opencontainers.image.version="$TAG" \
+            --label org.opencontainers.image.licenses=MIT \
+            -t "$IMAGE:$TAG" .
+
+      - name: Check what is inside the image
+        run: |
+          docker run --rm --entrypoint python "$IMAGE:$TAG" -c "from plexiac import db, version; db.self_test(); print('plexiac', version())"
+          docker run --rm --entrypoint ffmpeg "$IMAGE:$TAG" -hide_banner -filters | grep -E " (zscale|tonemap|bwdif|palettegen|paletteuse|libplacebo) "
+          test "$(docker run --rm --entrypoint python "$IMAGE:$TAG" -c "from plexiac import version; print(version())")" = "$TAG"
+
+      - name: Push the image to GitHub's container registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push "$IMAGE:$TAG"
+          if [ "$PUSH_LATEST" = "true" ]; then
+            docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
+
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest_flag="--latest=false"
+          [ "$PUSH_LATEST" = "true" ] && latest_flag="--latest"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
+          fi
