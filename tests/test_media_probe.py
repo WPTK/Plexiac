@@ -167,7 +167,7 @@ class TestFacts:
     @pytest.mark.parametrize(("transfer", "expected"), [("smpte2084", "HDR10"), ("arib-std-b67", "HLG")])
     async def test_hdr_ten_bit(self, con, runner, tmp_path, transfer, expected) -> None:
         source = make_source(tmp_path / "a.mkv", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
-                             "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", "bt2020nc",
+                             "-vf", f"setparams=color_primaries=bt2020:color_trc={transfer}:colorspace=bt2020nc",
                              "-x265-params", "log-level=error", seconds=2)
         f = await probe.facts(ctx_of(con, runner), add_item(con, source))
         assert (f.codec, f.hdr) == ("hevc", expected)

@@ -44,8 +44,7 @@ def sources(tmp_path_factory) -> dict[str, Path]:
         "letterbox": make_source(root / "bars.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264,
                                  size="320x240", seconds=10),
         "longgop": make_source(root / "long.mp4", *H264, "-g", "1500", size="960x540", seconds=60),
-        "hdr_tagged": make_source(root / "tagged.mp4", *H264, "-color_primaries", "bt2020", "-color_trc", "smpte2084",
-                                  "-colorspace", "bt2020nc", seconds=3),
+        "hdr_tagged": make_source(root / "tagged.mp4", *H264, "-vf", "setparams=color_primaries=bt2020:color_trc=smpte2084:colorspace=bt2020nc", seconds=3),
     }
 
 
