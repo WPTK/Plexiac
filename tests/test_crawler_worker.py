@@ -504,3 +504,72 @@ async def test_a_library_switched_off_is_never_read_even_with_jobs_waiting(path,
     con.execute("UPDATE library SET enabled = 1 WHERE id = ?", (off,))  # switched on again: its jobs are still there
     async with running(crawler):
         await until(lambda: len(fake.indexed) == 3)
+
+
+async def test_a_stricter_pace_set_mid_batch_restarts_the_reads_in_flight(path, con):
+    lib = add_library(con)
+    for t in "AB":
+        add_item(con, lib, t, lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    settings.set(con, "reading_pace", "fast")
+    fake, client = FakeDeps(), FakeClient(streams(3))     # fast: slowed at 3 streams, two files at 32x
+    rates: list[float | None] = []
+
+    async def extract(p, i, *, readrate, timeout_s):
+        rates.append(readrate)
+        if readrate == 32.0:
+            await asyncio.sleep(60)
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: client, deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await until(lambda: rates.count(32.0) == 2)
+        settings.set(con, "reading_pace", "gentle")       # the setting changes while the batch runs
+        await until(lambda: len(fake.indexed) == 2)
+    assert rates[2:] == [2.0] * (len(rates) - 2) and 2.0 in rates
+
+
+class RaisingStats(FakeClient):
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.fail = True
+        self.calls = 0
+
+    async def host_cpu(self):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("statistics unavailable")
+        return self.cpu
+
+
+async def test_a_raising_statistics_call_falls_back_to_the_pressure_file(path, con, monkeypatch):
+    add_item(con, add_library(con), "A", lane="embedded")
+    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: 90.0)
+    fake = FakeDeps()
+    async with running(make(path, fake, RaisingStats())):
+        await until(lambda: len(fake.extract_calls) == 1)
+    assert fake.extract_calls[0][2] == 4.0          # normal pace at 90 percent load reads slowly
+
+
+async def test_a_failing_statistics_call_is_logged_once_per_failure_run(path, con, caplog):
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.01"))
+    client = RaisingStats()
+    crawler = make(path, FakeDeps(), client)
+    caplog.set_level("WARNING", logger="plexiac.crawler.worker")
+
+    def warnings():
+        return [r for r in caplog.records if "resource statistics" in r.getMessage()]
+
+    async with running(crawler):
+        await until(lambda: client.calls >= 4)
+        assert len(warnings()) == 1
+        client.fail = False
+        mark = client.calls
+        await until(lambda: client.calls >= mark + 3)
+        assert len(warnings()) == 1
+        client.fail = True
+        mark = client.calls
+        await until(lambda: client.calls >= mark + 4)
+    assert len(warnings()) == 2

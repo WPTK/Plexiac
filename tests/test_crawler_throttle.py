@@ -123,6 +123,36 @@ async def test_host_cpu_asks_the_resources_route_and_takes_the_mean_of_three():
     assert seen == [("/statistics/resources", {"timespan": "6"})]
 
 
+async def _host_cpu_with(body: dict) -> tuple[float | None, list]:
+    seen = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append((request.method, request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json=body)
+
+    client = PlexClient("http://plex.example:32400", "token", "client", transport=httpx.MockTransport(server))
+    try:
+        return await client.host_cpu(), seen
+    finally:
+        await client.aclose()
+
+
+async def test_host_cpu_reads_the_latest_samples_of_a_hand_written_answer():
+    body = {"MediaContainer": {"size": 4, "StatisticsResources": [
+        {"at": 1000, "timespan": 6, "hostCpuUtilization": 90.0},
+        {"at": 1006, "timespan": 6, "hostCpuUtilization": 30.0},
+        {"at": 1012, "timespan": 6, "hostCpuUtilization": 60.0},
+        {"at": 1018, "timespan": 6, "hostCpuUtilization": 12.0}]}}
+    value, seen = await _host_cpu_with(body)
+    assert value == pytest.approx((30.0 + 60.0 + 12.0) / 3)
+    assert seen == [("GET", "/statistics/resources", {"timespan": "6"})]
+
+
+async def test_host_cpu_is_none_when_the_answer_has_no_samples():
+    value, seen = await _host_cpu_with({"MediaContainer": {"size": 0, "StatisticsResources": []}})
+    assert value is None and len(seen) == 1
+
+
 def test_pace_setting_defaults_to_normal_and_refuses_other_words():
     assert settings.DEFAULTS["reading_pace"] == "normal"
     assert settings.validate("reading_pace", "fast") == "fast"

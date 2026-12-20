@@ -269,12 +269,18 @@ def add_library(con, title="Harbor Films", kind="movie") -> int:
     ("slowed", "Reading slowly while Plex is out of sight.", "Reading slowly while Plex is out of sight"),
 ])
 async def test_status_details_describe_each_indexer_state(site, state, reason, title):
+    con = site.app.state.con
+    add_job_item(con, add_library(con), "Waiting", lane=None, state="pending")
     site.crawler.status_value = {**site.crawler.status_value, "state": state, "reason": reason}
     page = await site.get("/status")
     details = await site.get("/status/details")
     for r in (page, details):
         assert r.status_code == 200 and title in r.text
-        assert (reason.rstrip(".") in r.text) is (title != "Paused by you")
+        if state != "slowed":
+            assert (reason in r.text) is (title != "Paused by you")
+    if state == "slowed":      # the full sentence leads the page; the Reading row of the details shows it as a title, with no stop
+        assert f'<p class="lead">{reason} 0 of 1 titles are searchable.</p>' in page.text
+        assert title in details.text and reason not in details.text
     for text in ("Quiet hours", "Slowed down:", "someone is watching", "streams", "indexing is paused"):
         assert text not in page.text + details.text
     page_ok(page.text)

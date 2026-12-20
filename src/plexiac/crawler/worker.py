@@ -225,6 +225,7 @@ class Crawler:
                 await asyncio.wait(pending, timeout=max(0.01, float(s["sessions_poll_s"])))
                 if all(t.done() for t in tasks):
                     break
+                s = settings.all(con)        # a pace changed while the batch runs counts from the next poll
                 await self._poll_sessions(s, force=True)
                 now = self._decision(s)
                 if (now.action, now.why) != shown:
