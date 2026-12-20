@@ -44,7 +44,7 @@ def test_candidates_that_cannot_straddle_a_gap_are_kept_without_reading_them(con
 
 def test_search_over_many_candidates_is_complete(con, corpus):
     result = Searcher(con, corpus).search("the you", {})
-    assert (result.mode, result.total_items, result.total_is_lower_bound) == ("near", N_ITEMS, False)
+    assert (result.mode, result.total_items) == ("near", N_ITEMS)
 
 
 def _small_items(con, engine, lib):
@@ -74,7 +74,7 @@ def test_a_filtered_near_search_returns_what_the_filtered_items_alone_would(con,
     filtered = Searcher(con, engine).search("banana dog", {"library": ["Small"]})
     assert filtered.mode == "near"
     assert sorted(h.item_id for h in filtered.hits) == expected
-    assert (filtered.total_items, filtered.total_is_lower_bound) == (len(expected), False)
+    assert filtered.total_items == len(expected)
 
     alone = db.open_database(tmp_path / "alone.db")       # the same small items in a library of their own
     try:

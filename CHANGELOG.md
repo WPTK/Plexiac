@@ -22,6 +22,11 @@ plus a "Maintenance" section for upkeep that users do not see.
   button.
 - An empty search says "Nothing found" once; "Apply filters" appears only without scripts; a "Skip to results" link
   lets keyboard users pass the filters.
+- History: every search you settle on is one entry. The first typed change after a settled page adds an entry, more
+  typing edits that entry, and Enter settles it without adding another, so Back takes one press per search.
+- Search-page thumbnails keep their exact frame but no longer wait for black-bar detection, which runs in the
+  background with at most three samples queued. A page of never-opened items no longer fills the render queue or
+  answers "busy" (four cold thumbnails took 7 to 9 s with one refused; now 2 to 4 s and none refused).
 
 ### Fixed (scene and builders)
 
@@ -42,6 +47,17 @@ plus a "Maintenance" section for upkeep that users do not see.
 - An upload must arrive within 120 s overall (408 otherwise), so a slow trickle can no longer hold the upload slots.
 - Cache sweeps start only when the last pin is released, and an accurate still shares a running background
   black-bar detection instead of starting its own.
+- Dolby Vision profile 5 stills no longer start with a tone-map attempt that always fails, which halved their time.
+- RealMedia, MXF, DV, NUT, WTV, GXF, IVF and the raw video formats are accepted by the input format list again; a
+  test decodes a generated file of each container through it.
+- A file whose frame size cannot be read is planned as the largest class (2160p, 10-bit, two decoder threads).
+
+### Maintenance
+
+- A container gate (`scripts/container_gate.py`, run in CI) boots the built image with a 2 GB memory limit, a
+  read-only root and a non-root user, and enforces budgets for memory, first-thumbnail and render times, cancel and
+  stop behaviour. It proves its own preconditions: two FFmpeg jobs really overlapped, a live FFmpeg existed at cancel
+  and at stop, the sampler was alive to the end, and the daemon's out-of-memory flag is read after the stop.
 
 ### Fixed (process lifecycle)
 
@@ -210,8 +226,6 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
-- The near-words fallback reads at most 300 candidate transcripts per query (best score first) and says when its
-  total is a lower bound (`total_is_lower_bound`).
 - A sync that overlaps the crawler no longer leaves an item's old text searchable when its track goes away.
 - Quiet hours with a time zone are refused; a stored bad range is ignored and named in the crawler's status reason
   instead of stopping the crawler.
