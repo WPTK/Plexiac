@@ -1,6 +1,7 @@
 """The public search entry point: exact, then typo-corrected, then near matches, ranked, filtered and located."""
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import threading
@@ -20,6 +21,8 @@ from .speller import Speller, candidates, did_you_mean
 from .store import vocab_generation
 
 K1 = 1.2
+log = logging.getLogger(__name__)
+
 CACHE_SIZE = 64
 MAX_QUERY_CHARS = 200     # a longer query is cut; the result says so (`truncated`)
 MAX_QUERY_WORDS = 32
@@ -69,6 +72,11 @@ class Searcher:
         self._cache: OrderedDict[tuple, _Match] = OrderedDict()
         self._speller: Speller | None = None
         self._speller_generation = -1
+        self._reloading = False                 # a background facet reload is queued or running (under _lock)
+        self._reload_idle = threading.Event()
+        self._reload_idle.set()
+        self._reload_wake = threading.Event()
+        self._reload_thread: threading.Thread | None = None
 
     @property
     def con(self) -> sqlite3.Connection:
@@ -91,18 +99,56 @@ class Searcher:
 
     def _refresh(self) -> ItemFacets:
         """Reload facets and drop cached matches when sync or indexing changed anything. The generation is read at
-        most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search."""
+        most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search.
+
+        The first load is synchronous. After that a change starts one background reload and the search is answered
+        from the table already loaded (an item the old table does not know is dropped from the match). Without a
+        connection factory the reload stays synchronous."""
         with self._lock:
             now = self._clock()
             if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
                 return self._facets
             self._checked_at = now
             generation = settings.generation(self.con)
-            if self._facets is None or generation != self._generation:
+            if self._facets is None or (generation != self._generation and self._connections is None):
                 self._facets = ItemFacets.load(self.con)
                 self._cache.clear()
                 self._generation = generation
+            elif generation != self._generation and not self._reloading:
+                self._reloading = True
+                self._reload_idle.clear()
+                if self._reload_thread is None:
+                    self._reload_thread = threading.Thread(target=self._reload_loop, name="facet-reload", daemon=True)
+                    self._reload_thread.start()
+                self._reload_wake.set()
             return self._facets
+
+    def _reload_loop(self) -> None:
+        """One long-lived thread, so its read connection (from `connections`, closed with the others at shutdown)
+        is made once. The generation is read before the load, on the same connection: a change during the load
+        leaves the stored generation behind and the next check reloads again."""
+        while True:
+            self._reload_wake.wait()
+            self._reload_wake.clear()
+            try:
+                con = self._connections()
+                generation = settings.generation(con)
+                facets = ItemFacets.load(con)
+            except Exception:
+                log.exception("Reloading the search facets failed; the old table stays in use")
+            else:
+                with self._lock:
+                    self._facets = facets
+                    self._cache.clear()
+                    self._generation = generation
+            finally:
+                with self._lock:
+                    self._reloading = False
+                    self._reload_idle.set()
+
+    def wait_reload(self, timeout: float) -> bool:
+        """Wait until no background reload is queued or running; False on timeout."""
+        return self._reload_idle.wait(timeout)
 
     def _get_speller(self) -> Speller:
         with self._lock:
