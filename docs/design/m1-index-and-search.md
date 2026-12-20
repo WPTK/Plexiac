@@ -65,6 +65,9 @@ def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the
   0.4, so treat very large counts as approximate. Cover both cases in tests. Adding `bm25()` roughly doubles
   the query time on the most common phrases (about 50 to 105 ms at that scale), which is the reason for the
   match cache in `search.py`.
+  FTS5 keeps its row count and average length in one statistics record that a delete from a contentless table does
+  not update, so after heavy churn (many items replaced or removed) that record is stale. The count recovery reads
+  the same record, so it stays exact; only FTS5's own ranking would drift, and Plexiac does not use it.
 - `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`.
 - `has_term`, `terms`: through an `fts5vocab` table (`row` type). Exclude `textnorm.GAP`.
 
@@ -101,20 +104,23 @@ def candidates(words: list[str], engine: TextIndex, speller: Speller, cap: int =
 - Only unknown words get suggestions: optimal string alignment distance 1 for words under 8 letters, 2 for
   longer ones, ordered by distance and then by how many items contain the suggestion.
 - Suggestions come from terms found in at least `min_docs` items, so a typo in one subtitle file is not offered.
+- Words under 3 letters are never corrected (nearly any short string is one edit from many words). In prefix
+  mode the last word is a stem and is not corrected; the words before it are.
+- The speller reloads when the `vocab_generation` meta key changes (bumped by `refresh_vocab`).
 - Memory: test with a synthetic vocabulary of 1.5 million terms (three times the benchmark's) and record the
   resident memory and the lookup time in the pull request.
 
 ### `index/locator.py` : from items to exact cues
 
 ```python
-def locate(con, item_id: int, words: list[str], *, prefix: bool = False, max_span: int = 3,
+def locate(con, item_id: int, words: list[str], *, prefix: bool = False, max_span: int | None = 3,
            limit: int = 50) -> tuple[int, list[Occurrence]]          # (total occurrences, first `limit`)
 def locate_near(con, item_id: int, words: list[str], distance: int, limit: int = 50) -> tuple[int, list[Occurrence]]
 ```
 
 Reads the item's `transcript` row, finds every occurrence of the word run in `norm` (word boundaries are
 spaces), maps each to its cue with a binary search on `starts`, and rejects a match that runs across more than
-`max_span` cues. A GAP token can never be inside a match because query words cannot contain it. Each
+`max_span` cues (`None`: no limit). A GAP token can never be inside a match because query words cannot contain it. Each
 `Occurrence` carries the start cue, the end cue, the start and end times (with the item's `sub_offset_ms`
 applied) and the display text of the cues involved.
 
@@ -124,7 +130,7 @@ It has its own benchmark (`bench/`): time per item and per 20-item page.
 
 ```python
 class Searcher:
-    def __init__(self, con, engine: TextIndex): ...
+    def __init__(self, con, engine: TextIndex, *, clock=time.monotonic): ...
     def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False,
                page: int = 1, page_size: int = 20, more_per_item: int = 10) -> SearchResult
 ```
@@ -140,12 +146,23 @@ class Searcher:
    penalised against a 22-minute episode. Ties: more occurrences, then title. Near mode: the engine's score.
 6. **Facets**: `ItemFacets.counts(matched, filters)`; apply the filter mask to the matched set.
 7. **Locate**: for the items on the requested page only, `locator.locate(...)`; `best` is the first
-   occurrence, `more` the next `more_per_item`, and `Hit.occurrences` the locator's total.
+   occurrence, `more` the next `more_per_item`, and `Hit.occurrences` the locator's total. If an item the engine
+   matched has no placement within `max_cue_span` cues (setting, default 3), it is retried with no span limit
+   (scene-gap tokens still stop matches across scenes), so every hit has a timestamp. An item that has vanished
+   since the last refresh (no transcript, or its cues were replaced) is left out of the page.
 8. `timings_ms` has `match`, `rank`, `facets`, `locate`, `total`.
 
-**Match cache.** Changing a filter or the page repeats the same text match. Keep the last 64 match results
-(item ids and counts) keyed by mode, words and prefix flag, and drop the cache when the index generation
-changes. Facet clicks and paging then skip the engine entirely.
+**Match cache.** Changing a filter or the page repeats the same text match. The last 64 resolved outcomes (the
+mode that produced them, the words that matched, item ids and counts or scores) are kept, keyed by the query
+words, the prefix flag and `near_distance`. The key holds the query, not the mode, because the outcome of the
+exact, corrected, near sequence is itself what is cached; a repeat costs no engine call. Facet clicks and paging
+skip the engine entirely.
+
+**Refresh.** The searcher reads the index generation at most every `index_refresh_s` seconds (setting, default
+5); only when it changed does it reload the facets and drop the cache. During a crawl a search therefore does
+not reload everything.
+
+The API adds an `item` summary (id, kind, title, show title, season, episode, year) to each search hit.
 
 ## `subtitles/` : selection, fetching, extraction, parsing
 
@@ -165,9 +182,10 @@ async def extract_embedded(path: Path, stream_index: int, *, readrate: float | N
   (only other languages), `none`. The `reason` is one plain sentence.
 - `parse`: detect the encoding (BOM, then charset-normalizer), parse SRT, ASS/SSA, WebVTT, MicroDVD and timed
   text with pysubs2, drop comments and drawings, strip markup, tidy with `display_text`, sort by start, drop
-  empty and immediately repeated lines, clamp negative and overlapping times. `strip_sdh` removes bracketed
+  empty and immediately repeated lines, clamp negative and overlapping times. Data that is no known format raises
+  `ValueError`. `strip_sdh` removes bracketed
   sound descriptions, speaker labels (`MAN:`) and music-note lines.
-- `extract_embedded`: `ffmpeg -nostdin -v error [-readrate R] -i FILE -map 0:<index> -c:s srt|ass -f ... pipe:1`,
+- `extract_embedded` always converts the stream to SRT, whatever its codec (`ffmpeg -nostdin -v error [-readrate R] -i FILE -map 0:<index> -c:s srt -f srt pipe:1`),
   media opened read-only, output captured from stdout (nothing written next to the media), killed on timeout
   or cancellation. `readrate` is how the crawler slows reading while someone is watching.
 
@@ -183,7 +201,8 @@ class PlexClient:                                   # async, httpx, JSON (Accept
     async def items(self, library_key: str, kind: str, page_size: int = 500) -> AsyncIterator[PlexItem]
     async def item(self, rating_key: str) -> PlexItem | None
     async def subtitle_bytes(self, stream_key: str) -> bytes
-    async def sessions(self) -> list[dict]          # active playback: state, transcode or direct, video decision
+    async def sessions(self) -> list[dict]          # active playback: {rating_key, state, transcode: bool, video_decision}
+    async def aclose(self) -> None                  # whoever creates a client closes it
 # auth.py : plex.tv PIN sign-in with Plexiac's own client identifier (stored in meta)
 async def start_pin(client_id: str) -> PinRequest   # id, code, the URL the user opens
 async def poll_pin(client_id: str, pin_id: int) -> str | None            # token once the user approved
@@ -199,6 +218,17 @@ def check_paths(con, cfg) -> dict[int, bool]                                    
 - `sync_library` upserts `item` rows, marks items missing from Plex as `gone` and removes them from the index,
   and decides `sub_state` with `choose_track`. An item whose `sub_fingerprint` (file path, size, chosen
   stream) is unchanged is not touched: a second sync of an unchanged library writes nothing.
+- `sync_library(con, client, library_id, *, engine=None, remove=None, choose=None)`: the keyword-only arguments
+  default to the real `SqliteTextIndex`, `store.remove_item` and `choose_track` and exist so tests can inject
+  fakes. `remove_item` never opens a transaction; sync calls it inside its own, together with the `gone` flag and
+  the deletion of the item's jobs, so a gone item can never keep the crawler busy.
+- `item.sub_detail` is JSON written by sync, `{state, reason, track}`, where `track` is `asdict(SubtitleTrack)` or
+  null; the chosen media file is `item.media["file"]`. After a job the crawler rewrites `state` and `reason` and
+  keeps `track`.
+- Ownership of `item.sub_state` and `sub_source`: sync sets `pending` plus the source for an item with a track,
+  and the final no-track state (`none`, `bitmap`, `captions`, `foreign`) for an item without one, so those items
+  never need a job. The crawler sets the outcome of a job (`indexed` and the source, `none` when the parse found
+  no lines, `failed`). `index_item` touches neither column.
 - Items needing subtitles get a `job` row: lane `api` or `embedded`; priority from last viewed and added dates.
 - Path mapping handles Plex servers on any OS (backslashes, drive letters) and is a setting (`path_mappings`).
 - Never send the server's own token to plex.tv, and never reuse another app's client identifier.
@@ -210,19 +240,30 @@ def check_paths(con, cfg) -> dict[int, bool]                                    
 def decide(sessions: list[dict], now: datetime, s: ThrottleSettings) -> Decision   # run | slow | pause, with a reason
 # worker.py
 class Crawler:
-    def __init__(self, cfg, con_factory, client_factory): ...
+    def __init__(self, cfg, con_factory, client_factory, *, deps: Deps | None = None, now=datetime.now,
+                 backoff=(30.0, 120.0), tick_s=2.0): ...
     async def run(self) -> None        # until cancelled; resumes interrupted jobs at start
     def status(self) -> dict           # state, reason, current item, counts per lane, rate
     def pause(self) / resume(self)     # manual switch from the status page
 ```
 
+- `decide` reads the `rating_key`, `state`, `transcode` and `video_decision` keys of `PlexClient.sessions()`; paused
+  sessions are ignored. A transcode or `pause_at_streams` playing streams pauses both lanes (`Decision.api` is
+  false); quiet hours pause only the embedded lane.
+- `Deps` bundles the functions the crawler takes from the other modules (`parse`, `extract_embedded`, `index_item`,
+  `refresh_vocab`, `engine_factory`, `map_path`); `Deps.default()` imports the real ones. Tests pass fakes.
 - Lane `api` (small downloads) drains first, then lane `embedded` (reads whole files).
 - Throttle settings and defaults: `slow_at_streams` 1, `pause_at_streams` 3, `pause_on_transcode` true,
   `slow_readrate` 16 (times real time), `idle_workers` 2, `quiet_hours` (a list of `HH:MM-HH:MM` ranges in
   which the embedded lane does not run; empty by default), `sessions_poll_s` 20.
 - A failed job is retried twice with backoff, then marked `failed` with the reason and skipped.
-- Each finished item is indexed in its own transaction; the vocabulary is refreshed after a batch and when
-  the queue empties.
+- Each finished item is indexed in its own transaction, in `asyncio.to_thread`, on a connection of its own from
+  the connection factory (SQLite WAL: one writer, readers are not blocked), so indexing never blocks the event
+  loop. The vocabulary is refreshed the same way after 200 items and when the queue empties. The Plex client is
+  closed when the crawler stops.
+- Library rows are created by `crawler/sync_all.sync_libraries` (upsert from `client.libraries()`, new libraries
+  enabled, kinds `movie` or `show`), which then runs `sync_library` for each enabled library. The web app and
+  `plexiac sync` both use it.
 - Coverage numbers (`coverage.py`): per library, counts by `sub_state` and source; each bucket can list items.
 
 ## `web/` and `cli.py`
@@ -236,7 +277,10 @@ class Crawler:
 
 ## `bench/` : measurements that go in pull requests
 
-`bench/search_bench.py` loads a corpus (a generator for a synthetic one is included; a private real one can be
-pointed at with a path), builds the index through `index_item`, and runs the query classes from the bake-off
-through `Searcher.search`, reporting median, 95th percentile and worst per class and the time spent in each
-stage including the cue locator.
+`bench/search_bench.py` builds an index through `store.index_item` and `refresh_vocab` from either a deterministic
+invented corpus (`--synthetic N`) or an existing corpus database (`--corpus PATH`, schema in the script header),
+then runs the query classes (common word, mid-frequency word, common phrase, sampled phrase, phrase across cues,
+typo, prefix, and filtered variants) through `Searcher.search` in a fresh process. It reports p50, p95 and max
+per class and per stage (match, rank, facets, locate, total; the cue locator has its own column), the cold
+first query, the index build time, the database size, the peak memory, the vocabulary size, the speller load
+time and the worst suggestion time, as a Markdown table and with `--json FILE`.

@@ -26,6 +26,19 @@ commit hash. The same string names the git tag, the container image and the vers
 bug report always points at exact code. Newer date, newer build; there are no major or minor numbers to
 interpret.
 
+## Benchmark
+
+`bench/search_bench.py` builds an index through the real indexing code and times the real search, per stage
+(match, rank, facets, cue locator, total). With the dependencies installed:
+
+```sh
+PYTHONPATH=src python bench/search_bench.py --synthetic 2000 --json bench-result.json
+```
+
+`--synthetic N` generates a deterministic corpus of invented items; the default database is a temporary directory
+(`--data-dir` to keep it). It prints a Markdown table of p50, p95 and max per query class, plus build time,
+database size, peak memory and the cold first query.
+
 ## Licence
 
 [MIT](LICENSE)

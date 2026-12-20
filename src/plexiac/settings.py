@@ -14,6 +14,7 @@ DEFAULTS: dict[str, Any] = {
     "near_distance": 12,               # "all words close together" fallback: how many tokens apart
     "rank_length_normalisation": 0.15, # BM25 b; low so long films are not penalised against short episodes
     "max_cue_span": 3,                 # a phrase may run across at most this many neighbouring cues
+    "index_refresh_s": 5,              # the searcher looks for new index generations at most this often (seconds)
     # plex
     "path_mappings": [],               # [[plex prefix, local prefix], ...]
     # crawler

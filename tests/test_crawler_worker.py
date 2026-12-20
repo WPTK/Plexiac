@@ -1,0 +1,245 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+
+import pytest
+
+from plexiac import db, settings
+from plexiac.crawler.worker import Crawler
+from test_crawler_support import FakeClient, FakeDeps, add_item, add_library
+
+
+def make(cfg_path, fake: FakeDeps, client: FakeClient | None = None, **kw) -> Crawler:
+    client = client or FakeClient()
+    return Crawler(None, lambda: db.connect(cfg_path), lambda: client, deps=fake.deps(), tick_s=0.01,
+                   backoff=(0.0, 0.0), **kw)
+
+
+async def until(predicate, timeout: float = 3.0) -> None:
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+@contextlib.asynccontextmanager
+async def running(crawler: Crawler):
+    task = asyncio.create_task(crawler.run())
+    try:
+        yield
+    finally:
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
+
+def states(path, table="job", col="state"):
+    key = "id" if table == "item" else "item_id"
+    c = db.connect(path)
+    try:
+        return {r[0]: r[1] for r in c.execute(f"SELECT {key}, {col} FROM {table}")}
+    finally:
+        c.close()
+
+
+@pytest.fixture
+def path(tmp_path, con):
+    return tmp_path / "plexiac.db"
+
+
+async def test_api_lane_first_then_embedded(path, con):
+    lib = add_library(con)
+    emb = add_item(con, lib, "Emb", lane="embedded", priority=99)
+    api = add_item(con, lib, "Api", lane="api")
+    fake, client = FakeDeps(), FakeClient()
+    async with running(make(path, fake, client)):
+        await until(lambda: len(fake.indexed) == 2)
+    assert fake.indexed == [api, emb]
+    assert client.fetched == ["/k/1"]
+    assert states(path, "item", "sub_state") == {api: "indexed", emb: "indexed"}
+    assert states(path, "item", "sub_source") == {api: "sidecar", emb: "embedded"}
+    assert set(states(path).values()) == {"done"}
+
+
+async def test_vocab_refreshed_when_queue_empties_and_status_goes_idle(path, con):
+    add_item(con, add_library(con), "A")
+    fake = FakeDeps()
+    crawler = make(path, fake)
+    async with running(crawler):
+        await until(lambda: crawler.status()["state"] == "idle")
+        st = crawler.status()
+    assert fake.vocab_calls == 1
+    assert st["lanes"]["api"]["done"] == 1
+    assert st["items_per_minute"] > 0
+    assert crawler.status()["state"] == "stopped"
+
+
+async def test_running_jobs_resume_as_pending(path, con):
+    lib = add_library(con)
+    item = add_item(con, lib, "A", state="pending")
+    con.execute("UPDATE job SET state = 'running' WHERE item_id = ?", (item,))
+    fake = FakeDeps()
+    async with running(make(path, fake)):
+        await until(lambda: fake.indexed == [item])
+
+
+async def test_retries_twice_with_backoff_then_fails_with_reason(path, con):
+    item = add_item(con, add_library(con), "A")
+    fake = FakeDeps(fail=True)
+    async with running(make(path, fake)):
+        await until(lambda: states(path)[item] == "failed")
+    c = db.connect(path)
+    attempts, error = c.execute("SELECT attempts, last_error FROM job").fetchone()
+    detail = c.execute("SELECT sub_state, sub_detail FROM item").fetchone()
+    c.close()
+    assert attempts == 3
+    assert "bad file" in error
+    assert detail[0] == "failed" and "bad file" in detail[1]
+
+
+async def test_backoff_delays_the_retry(path, con):
+    item = add_item(con, add_library(con), "A")
+    fake = FakeDeps(fail=True)
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(), deps=fake.deps(), tick_s=0.01,
+                      backoff=(60.0, 60.0))
+    async with running(crawler):
+        await until(lambda: states(path, col="attempts")[item] == 1)
+        await asyncio.sleep(0.2)
+    assert states(path, col="attempts")[item] == 1
+    assert states(path)[item] == "pending"
+
+
+async def test_empty_subtitles_mark_item_none(path, con):
+    item = add_item(con, add_library(con), "A")
+    fake = FakeDeps(cues=[])
+    async with running(make(path, fake)):
+        await until(lambda: states(path)[item] == "done")
+    assert states(path, "item", "sub_state")[item] == "none"
+
+
+async def test_manual_pause_and_resume(path, con):
+    add_item(con, add_library(con), "A")
+    fake = FakeDeps()
+    crawler = make(path, fake)
+    crawler.pause()
+    async with running(crawler):
+        await until(lambda: crawler.status()["state"] == "paused")
+        await asyncio.sleep(0.1)
+        assert fake.indexed == []
+        assert "Paused" in crawler.status()["reason"]
+        crawler.resume()
+        await until(lambda: len(fake.indexed) == 1)
+
+
+async def test_three_streams_pause_everything(path, con):
+    add_item(con, add_library(con), "A")
+    fake = FakeDeps()
+    client = FakeClient([{"rating_key": "1", "state": "playing", "transcode": False, "video_decision": "directplay"}] * 3)
+    crawler = make(path, fake, client)
+    async with running(crawler):
+        await until(lambda: crawler.status()["state"] == "paused")
+        await asyncio.sleep(0.1)
+        assert "3 streams" in crawler.status()["reason"]
+    assert fake.indexed == []
+
+
+async def test_one_stream_slows_embedded_to_one_worker_with_readrate(path, con):
+    lib = add_library(con)
+    for t in "ABC":
+        add_item(con, lib, t, lane="embedded")
+    fake = FakeDeps()
+    client = FakeClient([{"rating_key": "1", "state": "playing", "transcode": False, "video_decision": "directplay"}])
+    async with running(make(path, fake, client)):
+        await until(lambda: len(fake.extract_calls) == 3)
+    assert {c[2] for c in fake.extract_calls} == {16.0}
+
+
+async def test_idle_runs_embedded_at_full_speed(path, con):
+    add_item(con, add_library(con), "A", lane="embedded")
+    fake = FakeDeps()
+    async with running(make(path, fake)):
+        await until(lambda: len(fake.extract_calls) == 1)
+    assert fake.extract_calls[0][2] is None
+
+
+async def test_embedded_runs_idle_workers_at_once(path, con):
+    lib = add_library(con)
+    for t in "ABC":
+        add_item(con, lib, t, lane="embedded")
+    fake = FakeDeps()
+    seen: list[int] = []
+    inflight = 0
+
+    async def slow_extract(p, i, *, readrate, timeout_s):
+        nonlocal inflight
+        inflight += 1
+        seen.append(inflight)
+        await asyncio.sleep(0.05)
+        inflight -= 1
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = slow_extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(), deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await until(lambda: len(fake.indexed) == 3)
+    assert max(seen) == 2
+
+
+async def test_quiet_hours_stop_embedded_but_not_api(path, con):
+    from datetime import datetime
+    lib = add_library(con)
+    emb = add_item(con, lib, "Emb", lane="embedded")
+    api = add_item(con, lib, "Api", lane="api")
+    settings.set(con, "quiet_hours", ["22:00-06:00"])
+    fake = FakeDeps()
+    crawler = make(path, fake, now=lambda: datetime(2026, 1, 5, 23, 0))
+    async with running(crawler):
+        await until(lambda: fake.indexed == [api])
+        await asyncio.sleep(0.1)
+    assert fake.indexed == [api]
+    assert states(path)[emb] == "pending"
+
+
+async def test_cancellation_leaves_the_job_pending(path, con):
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    started = asyncio.Event()
+    fake = FakeDeps()
+
+    async def hang(p, i, *, readrate, timeout_s):
+        started.set()
+        await asyncio.sleep(60)
+
+    deps = fake.deps()
+    deps.extract_embedded = hang
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(), deps=deps, tick_s=0.01)
+    task = asyncio.create_task(crawler.run())
+    await asyncio.wait_for(started.wait(), 3)
+    assert crawler.status()["current"]["title"] == "A"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert states(path)[item] == "pending"
+    assert fake.indexed == []
+
+
+async def test_crawler_disabled_in_settings(path, con):
+    add_item(con, add_library(con), "A")
+    settings.set(con, "crawler_enabled", False)
+    fake = FakeDeps()
+    crawler = make(path, fake)
+    async with running(crawler):
+        await until(lambda: crawler.status()["state"] == "paused")
+        await asyncio.sleep(0.05)
+    assert fake.indexed == []
+
+
+async def test_missing_plex_setup_is_reported(path, con):
+    add_item(con, add_library(con), "A")
+
+    def no_client():
+        raise RuntimeError("Plex is not set up yet.")
+
+    crawler = Crawler(None, lambda: db.connect(path), no_client, deps=FakeDeps().deps(), tick_s=0.01)
+    async with running(crawler):
+        await until(lambda: crawler.status()["reason"] == "Plex is not set up yet.")
