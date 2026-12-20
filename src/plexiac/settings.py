@@ -88,6 +88,10 @@ def validate(name: str, value: Any) -> Any:
     if type(value) is not type(default) and not (isinstance(value, int | float) and isinstance(default, int | float)
                                                  and not isinstance(default, bool) and not isinstance(value, bool)):
         raise TypeError(f"{name} expects {type(default).__name__}")
+    if isinstance(default, int) and not isinstance(default, bool):
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError(f"{name} must be a whole number.")
+        value = int(value)
     if name in BOUNDS:
         low, high = BOUNDS[name]
         if not low <= value <= high:
@@ -121,6 +125,16 @@ def validate(name: str, value: Any) -> Any:
             raise ValueError("path_mappings expects a list of [Plex folder, folder here] pairs, both filled in.")
         return [[a.strip(), b.strip()] for a, b in value]
     return value
+
+
+def cross_check(values: dict[str, Any], changed: builtins.set[str] | frozenset[str] = frozenset()) -> tuple[str, str] | None:
+    """Rules that involve more than one setting, on the full set of values as they would be stored. Returns
+    (the field to blame, a plain message) or None. The field is a changed one when there is one to choose."""
+    if values["slow_at_streams"] > values["pause_at_streams"]:
+        field = "slow_at_streams" if "slow_at_streams" in changed or "pause_at_streams" not in changed else "pause_at_streams"
+        return field, ("slow_at_streams must not be more than pause_at_streams: "
+                       "file reading cannot be slowed after indexing has already paused.")
+    return None
 
 
 def set(con: sqlite3.Connection, name: str, value: Any) -> None:
