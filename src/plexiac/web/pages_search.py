@@ -5,7 +5,9 @@ a plain document first (links and GET forms); htmx swaps the results fragment on
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
+import random
 import sqlite3
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
@@ -24,7 +26,7 @@ log = logging.getLogger(__name__)
 router = APIRouter()
 
 PAGE_SIZE = 36
-MAX_THROUGH = 180        # results a numbered address (`?page=N`) draws in one go
+MAX_THROUGH_PAGES = 30   # pages a numbered address (`?page=N`) draws in one go; a higher number draws that page alone
 KIND_WORDS = {"movie": "Films", "episode": "Shows"}
 OPEN_QUOTES = "\"\u201c"
 CLOSE_QUOTES = "\"\u201d"
@@ -176,16 +178,27 @@ def _filter_url(request: Request, q: str, filters: dict[str, list[str]]) -> str:
     return _link(request, q, filters, path="/search/filter")
 
 
+def _search(request: Request, q: str, prefix: bool, page: int, size: int, exact: bool) -> dict:
+    """The search API's answer for `size` results from `page`; unlike the public API it takes more than 100, so a
+    numbered address can redraw every page loaded so far."""
+    result = request.app.state.searcher.search(q, api.parse_filters(request), prefix=prefix, page=page, page_size=size,
+                                               exact=exact)
+    payload = dataclasses.asdict(result)
+    items = api._item_summaries(api._read(request), [h["item_id"] for h in payload["hits"]])
+    for hit in payload["hits"]:
+        hit["item"] = items.get(hit["item_id"])
+    return payload
+
+
 def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, exact_param: bool, item_id: int | None,
           through: bool = False) -> dict:
     """Everything the results templates draw. Runs in the threadpool. `through`: a whole page was asked for with
-    `?page=N`, so it shows pages 1 to N (at most MAX_THROUGH results) instead of page N alone."""
+    `?page=N`, so it shows pages 1 to N (N up to MAX_THROUGH_PAGES; above that, page N alone) instead of page N alone."""
     prefix = request.query_params.get("prefix") in ("1", "true")
     exact = exact_param or _quoted(q)
     size, first = PAGE_SIZE, page
-    if through and page > 1:
-        size, first = min(MAX_THROUGH, PAGE_SIZE * page), 1
-        page = size // PAGE_SIZE
+    if through and 1 < page <= MAX_THROUGH_PAGES:
+        size, first = PAGE_SIZE * page, 1
     view = _blank_view(request, q, filters, "results")
     view.update(page=page, item=item_id, hidden_filters=[(f"f.{k}", v) for k, vs in filters.items() for v in vs])
     view["self_url"] = _link(request, q, filters, page=page if page > 1 else None, exact=1 if exact_param else None,
@@ -207,7 +220,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
     if item_id is not None and q:
         return _lines_view(request, view, q, item_id, page, size, first, prefix, exact, exact_param)
     try:
-        res = api.search(request, q, prefix, first, size, exact=exact)
+        res = _search(request, q, prefix, first, size, exact)
     except api.ApiError as e:
         view.update(state="error", message=e.message)
         return view
@@ -226,7 +239,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
             if (loose_exact, loose_prefix) == (exact, prefix):
                 continue
             try:
-                loose = api.search(request, q, loose_prefix, first, size, exact=loose_exact)
+                loose = _search(request, q, loose_prefix, first, size, loose_exact)
             except Exception:
                 log.exception("looser search failed")
                 break
@@ -436,10 +449,13 @@ def _random_line(request: Request) -> tuple[int, int] | None:
     """(item, middle of a line in ms) of a random line of a random searchable title, or None. Titles are picked from
     the item table; only that title's own lines are read, never the whole lines table."""
     con: sqlite3.Connection = request.app.state.readers.get()
-    row = con.execute(
-        "SELECT i.id, i.n_cues, i.sub_offset_ms FROM item i JOIN library l ON l.id = i.library_id "
-        "WHERE i.gone = 0 AND l.enabled = 1 AND i.indexed_at IS NOT NULL AND i.n_cues > 0 "
-        "ORDER BY RANDOM() LIMIT 1").fetchone()
+    top = con.execute("SELECT MAX(id) FROM item").fetchone()[0] or 0
+    # A random point in the id range, then the next searchable title at or after it (wrapping to the first): an index
+    # walk that stops at one row, not a sort of every title. Titles after a gap in the ids are a little likelier.
+    sql = ("SELECT i.id, i.n_cues, i.sub_offset_ms FROM item i JOIN library l ON l.id = i.library_id "
+           "WHERE i.gone = 0 AND l.enabled = 1 AND i.indexed_at IS NOT NULL AND i.n_cues > 0 AND i.id >= ? "
+           "ORDER BY i.id LIMIT 1")
+    row = (con.execute(sql, (random.randint(1, max(top, 1)),)).fetchone() or con.execute(sql, (0,)).fetchone())
     if row is None:
         return None
     cue = con.execute("SELECT start_ms, end_ms FROM cue WHERE item_id = ? ORDER BY seq LIMIT 1 OFFSET ABS(RANDOM()) % ?",

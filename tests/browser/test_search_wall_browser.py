@@ -325,7 +325,7 @@ def test_the_number_on_the_main_button_follows_the_choices_before_the_sheet_clos
     shows = shown(page)
     assert films + shows == everything and films > 0 and shows > 0
     titles = sheet.locator(".picks li:visible")
-    assert titles.count() == 3 and all("(" not in t for t in titles.all_inner_texts()[:1])   # only shows are listed
+    assert titles.count() == 3 and all("(" not in t for t in titles.all_inner_texts())   # only shows are listed
     first = titles.first
     lines = int(first.locator(".n").inner_text())
     first.locator("label").click()
@@ -334,7 +334,7 @@ def test_the_number_on_the_main_button_follows_the_choices_before_the_sheet_clos
     sheet.locator("[data-find] input").fill("second")
     assert sheet.locator(".picks li:visible").count() == 1
     sheet.locator("label", has_text="Films").click()
-    assert sheet.locator(".picks li:visible").count() == 0 or sheet.locator(".picks li:visible").count() == 2
+    assert sheet.locator(".picks li:visible").count() == 0     # no film has "second" in its name
     sheet.get_by_role("link", name="Clear").click()
     assert shown(page) == everything and sheet.locator(".picks input:checked").count() == 0
     expect(sheet.locator("input[name='f.kind'][value='']")).to_be_checked()
@@ -359,7 +359,7 @@ def test_applying_a_filter_shows_a_chip_and_the_number_matches_the_lines_on_the_
     lines = sum(int(t.split()[0]) for t in page.locator("#wall a.lk").all_inner_texts())
     assert lines == promised, "the sheet promised a number of lines the wall does not hold"
     chips = page.locator(".chips .chip")
-    assert sorted(c.split(" ×")[0] for c in chips.all_inner_texts()) == sorted([name, "Shows"]) or chips.count() == 2
+    assert sorted(c.split(chr(10))[0].strip() for c in chips.all_inner_texts()) == sorted([name, "Shows"])
     chips.filter(has_text=name).click()
     page.wait_for_function("() => !new URL(location.href).searchParams.has('f.title')")
     wait_wall(page)

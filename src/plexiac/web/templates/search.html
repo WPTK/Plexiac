@@ -10,6 +10,7 @@
            hx-get="{{ url('/search') }}" hx-trigger="input changed delay:180ms, submit-search" hx-include="#search-form" hx-sync="this:replace"
            hx-target="#results" hx-swap="innerHTML" hx-push-url="true" hx-indicator="#results-region">
     {% for name, value in view.hidden_filters %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}
+    {% if view.item %}<input type="hidden" name="item" value="{{ view.item }}">{% endif %}
     <button class="glass" type="submit" aria-label="Search">{{ icon("search") }}</button>
   </form>
   <a class="btn" id="filter-open" href="{{ view.filter_url }}" aria-haspopup="dialog">Filter</a>

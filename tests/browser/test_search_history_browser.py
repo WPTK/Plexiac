@@ -375,6 +375,33 @@ def test_a_newer_search_cancels_the_older_request(page_wide, app_url):
     page.guard.problems.clear()
 
 
+def test_a_show_more_answer_that_arrives_after_a_newer_search_is_not_drawn(page_wide, app_url, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 2)
+    page = page_wide
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=the")
+    wait_wall(page)
+    held: list = []
+    page.route("**/search?*page=2*", lambda route: held.append(route))
+    page.get_by_role("link", name="Show more").click()
+    deadline = 100
+    while not held and deadline:
+        page.wait_for_timeout(50)
+        deadline -= 1
+    assert held, "Show more never went out"
+    page.locator("#q").fill("")
+    page.keyboard.type("harbor", delay=0)
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
+    wait_wall(page)
+    page.unroute("**/search?*page=2*")
+    for route in held:
+        with contextlib.suppress(Exception):        # a request the page already cancelled has no answer to give
+            route.continue_()
+    page.wait_for_timeout(500)
+    assert page.locator("#wall .hit").count() <= 2, "the older search's cells were drawn into the newer wall"
+    page.guard.problems.clear()
+
+
 def test_a_failing_search_request_says_so_and_offers_try_again(page_wide, app_url):
     page = page_wide
     page.goto(app_url + "/search?q=harbor")

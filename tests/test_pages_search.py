@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import dataclasses
 import re
+import sys
+from pathlib import Path
 
 import httpx
 import pytest
@@ -18,6 +20,9 @@ from plexiac.web import pages_search
 from plexiac.web.app import create_app
 from plexiac.web.pages_search import offset_words, segments, timecode
 from test_integration_m1 import FakeServer, until_idle
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from gate import real_media as gate_real_media
 
 
 @pytest.fixture
@@ -133,6 +138,8 @@ async def test_start_names_the_reading_progress_while_titles_wait(site):
     html = (await site.get("/")).text
     assert re.search(r'<a class="note" href="/status">Still reading subtitles: [\d,]+ of [\d,]+ titles</a>', html)
     assert len(words(html)) <= 30
+    numbers = gate_real_media.NOTICE_NUMBERS.search(html)       # the real-media gate reads this very line
+    assert numbers and int(numbers.group(2).replace(",", "")) >= int(numbers.group(1).replace(",", ""))
 
 
 async def test_not_connected_goes_to_setup(site):
@@ -536,3 +543,24 @@ async def test_a_hit_after_an_offset_uses_the_shifted_time(site):
     assert (await site.get("/api/search", params={"q": "robot"})).json()["hits"][0]["best"]["start_ms"] == api0 + 500
     random_t = [int(re.search(r"t=(\d+)", (await site.get("/random", follow_redirects=False)).headers["location"]).group(1)) for _ in range(1)]
     assert random_t
+
+
+async def test_a_numbered_page_past_the_search_api_limit_still_draws_every_page(site, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 60)      # page 2 asks for 120 results at once; the public API stops at 100
+    html = (await site.get("/search", params={"q": ROBOT, "page": "2"})).text
+    assert 'role="alert"' not in html and html.count('class="hit"') == 2
+
+
+async def test_a_page_number_past_the_cap_draws_that_page_alone_and_counts_from_it(site, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 1)
+    monkeypatch.setattr(pages_search, "MAX_THROUGH_PAGES", 1)
+    html = (await site.get("/search", params={"q": ROBOT, "page": "2"})).text
+    assert html.count('class="hit"') == 1 and "Show more" not in html     # page 2 of 2 alone, not pages 1 and 2
+
+
+async def test_the_search_box_keeps_the_title_a_lines_page_is_narrowed_to(site):
+    base = (await site.get("/search", params={"q": ROBOT})).text
+    item = re.search(r"item=(\d+)", base).group(1)
+    narrowed = (await site.get("/search", params={"q": ROBOT, "item": item})).text
+    assert f'<input type="hidden" name="item" value="{item}">' in narrowed
+    assert 'name="item"' not in base

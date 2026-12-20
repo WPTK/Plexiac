@@ -169,6 +169,27 @@ async def test_search_results_page_and_fragment_show_hostile_text_only_escaped(s
     assert ids["episode"] and ids["movie"]
 
 
+async def test_the_filter_sheet_lists_hostile_titles_only_escaped(site):
+    client, _, _ = site
+    for path in ("/search/filter?q=harbor", "/search/filter?q=harbor&fragment=1"):
+        for headers in ({}, {"HX-Request": "true"}):
+            r = await _get(client, path, headers=headers)
+            assert r.status_code == 200
+            check_page(r, [SHOW_TITLE], f"{path} {headers}")
+            assert 'class="picks"' in r.text and "<li " in r.text
+
+
+async def test_random_and_the_old_scene_address_redirect_without_echoing_text(site):
+    client, _, ids = site
+    r = await client.get("/random", follow_redirects=False)
+    assert r.status_code == 302 and re.fullmatch(r"/edit/\d+\?t=\d+", r.headers["location"]), r.headers["location"]
+    for item in ids.values():
+        r = await client.get(f"/scene/{item}?t=10500", follow_redirects=False)
+        assert r.status_code == 308 and r.headers["location"] == f"/edit/{item}?t=10500"
+    r = await client.get(f"/scene/{SCRIPT}", follow_redirects=False)
+    assert r.status_code in (400, 404, 422) and SCRIPT not in r.text
+
+
 async def test_builder_pages_prefill_the_line_escaped_and_keep_the_json_block_closed(site):
     client, _, ids = site
     for kind, item in ids.items():
