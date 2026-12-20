@@ -1,52 +1,33 @@
 {% extends "setup.html" %}
-{% from "_ui.html" import icon %}
-{% block heading %}Connect to Plex{% endblock %}
+{% block heading %}Sign in to Plex{% endblock %}
 {% block step_body %}
-{% if notice %}<div class="notice notice-info" role="status">{{ icon("alert") }}<div class="notice-body"><span>{{ notice }}</span></div></div>{% endif %}
-<div class="two-col">
-  <section class="section" aria-labelledby="h-signin">
-    <h2 id="h-signin">Sign in with Plex</h2>
-    {% if pin %}
-    <div class="stack" data-pin-poll data-pin-id="{{ pin.id }}" data-next="{{ url('/setup/server') }}">
-      <p>Open plex.tv/link and enter this code:</p>
-      <p class="pin-code" aria-label="Your code is {{ pin.code|list|join(' ') }}">{{ pin.code }}</p>
-      <p><a class="btn btn-primary" href="https://plex.tv/link" target="_blank" rel="noopener noreferrer">Open plex.tv/link {{ icon("forward") }}<span class="visually-hidden"> (opens in a new tab)</span></a></p>
-      <p class="muted" data-pin-status role="status">Once you have entered the code, this page notices within a couple of seconds.</p>
-      <form method="post" action="{{ url('/setup/connect/check') }}" class="cluster">
-        <input type="hidden" name="pin" value="{{ pin.id }}"><input type="hidden" name="code" value="{{ pin.code }}">
-        <button class="btn" type="submit">I have entered the code</button>
-      </form>
-    </div>
-    {% else %}
-    <p class="muted">You get a short code to type in on plex.tv. Plexiac never sees your Plex password.</p>
-    <form method="post" action="{{ url('/setup/connect/pin') }}">
-      <button class="btn btn-primary" type="submit">Sign in with Plex</button>
+{% if notice %}<p class="note" role="status">{{ notice }}</p>{% endif %}
+{% if errors.pin %}<p class="problem" role="alert"><span class="vh">Error: </span>{{ errors.pin }}</p>{% endif %}
+{% if pin %}
+<div data-pin-poll data-pin-id="{{ pin.id }}" data-next="{{ url('/setup/server') }}">
+  <p class="pin-code" aria-label="The code is {{ pin.code|list|join(' ') }}">{{ pin.code }}</p>
+  <p class="note" data-pin-status role="status"></p>
+  <div class="acts">
+    <a class="btn main" href="https://plex.tv/link" target="_blank" rel="noopener noreferrer">Open plex.tv/link<span class="vh"> (opens in a new tab)</span></a>
+    <form method="post" action="{{ url('/setup/connect/check') }}">
+      <input type="hidden" name="pin" value="{{ pin.id }}"><input type="hidden" name="code" value="{{ pin.code }}">
+      <button class="btn" type="submit">Check code</button>
     </form>
-    {% endif %}
-    {% if errors.pin %}<p class="field-error" data-show><span class="visually-hidden">Error: </span>{{ errors.pin }}</p>{% endif %}
-  </section>
-  <section class="section" aria-labelledby="h-manual">
-    <details class="disclosure"{% if manual_open %} open{% endif %}>
-      <summary id="h-manual">Enter the address and token yourself {{ icon("chevron", "icon-sm") }}</summary>
-      <form class="form" method="post" action="{{ url('/setup/connect/manual') }}">
-        <div class="field">
-          <label class="field-label" for="m-url">Server address</label>
-          <input class="input" id="m-url" name="url" type="url" inputmode="url" required autocomplete="off" spellcheck="false" value="{{ address }}" placeholder="http://192.168.1.10:32400"{% if errors.url %} aria-invalid="true"{% endif %} aria-describedby="m-url-help{% if errors.url %} m-url-err{% endif %}">
-          <p class="field-help" id="m-url-help">For example http://192.168.1.10:32400. Use the address you use for Plex on this network.</p>
-          {% if errors.url %}<p class="field-error" id="m-url-err" data-show><span class="visually-hidden">Error: </span>{{ errors.url }}</p>{% endif %}
-        </div>
-        <div class="field">
-          <label class="field-label" for="m-token">Plex token</label>
-          <div class="secret-row">
-            <input class="input" id="m-token" name="token" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off"{% if errors.token %} aria-invalid="true"{% endif %} aria-describedby="m-token-help{% if errors.token %} m-token-err{% endif %}">
-            <button class="btn" type="button" data-toggle-secret="m-token" aria-pressed="false" hidden>Show</button>
-          </div>
-          <p class="field-help" id="m-token-help">A long code that lets an app talk to your server. In Plex, open any item, choose Get Info, then View XML; the code is at the end of the address in the browser bar, after X-Plex-Token=. It is saved on this machine only and is never shown again, so type it again if something goes wrong.</p>
-          {% if errors.token %}<p class="field-error" id="m-token-err" data-show><span class="visually-hidden">Error: </span>{{ errors.token }}</p>{% endif %}
-        </div>
-        <div class="cluster"><button class="btn btn-primary" type="submit">Connect</button></div>
-      </form>
-    </details>
-  </section>
+  </div>
 </div>
+{% else %}
+<form class="acts" method="post" action="{{ url('/setup/connect/pin') }}"><button class="btn main" type="submit">Sign in</button></form>
+{% endif %}
+<details{% if manual_open %} open{% endif %}>
+  <summary>Use an address and token</summary>
+  <form class="form" method="post" action="{{ url('/setup/connect/manual') }}">
+    <label class="field"><span>Server address</span>
+      <input id="m-url" name="url" type="url" inputmode="url" required autocomplete="off" spellcheck="false" value="{{ address }}"{% if errors.url %} aria-invalid="true" aria-describedby="m-url-err"{% endif %}></label>
+    {% if errors.url %}<p class="problem" id="m-url-err"><span class="vh">Error: </span>{{ errors.url }}</p>{% endif %}
+    <label class="field"><span>Plex token</span>
+      <input id="m-token" name="token" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off"{% if errors.token %} aria-invalid="true" aria-describedby="m-token-err"{% endif %}></label>
+    {% if errors.token %}<p class="problem" id="m-token-err"><span class="vh">Error: </span>{{ errors.token }}</p>{% endif %}
+    <div class="acts"><button class="btn" type="submit">Connect</button></div>
+  </form>
+</details>
 {% endblock %}

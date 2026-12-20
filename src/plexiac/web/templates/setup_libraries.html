@@ -1,42 +1,32 @@
 {% extends "setup.html" %}
-{% from "_ui.html" import icon %}
 {% block head_extra %}{% if sync.running %}<noscript><meta http-equiv="refresh" content="4"></noscript>{% endif %}{% endblock %}
-{% block heading %}Choose your libraries{% endblock %}
+{% block heading %}{% if sync.running %}Reading libraries{% else %}Choose libraries{% endif %}{% endblock %}
 {% block step_body %}
 {% if sync.running %}
-<div class="state" data-sync-poll>
-  <h2>Reading your libraries</h2>
-  <p>Plexiac is getting the list of titles from Plex. This can take a few minutes for a big library. You can leave this page open.</p>
+<div data-sync-poll>
   <progress aria-label="Reading libraries"></progress>
-  <p class="tc" data-sync-count>{{ items_found }} titles found so far</p>
+  <p class="note num" data-sync-count role="status">{{ items_found }} titles found</p>
 </div>
 {% else %}
-{% if refresh_error %}<div class="notice notice-danger" role="alert">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">Could not get your libraries</span><span>{{ refresh_error }}</span></div></div>{% endif %}
-{% if sync_failed %}<div class="notice notice-danger" role="alert">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">The first read did not finish</span><span>Plexiac could not finish reading your libraries. Press Continue to try again.</span></div></div>{% endif %}
-{% if sync_done and not sync_failed %}<div class="notice notice-ok" role="status">{{ icon("check") }}<div class="notice-body"><span class="notice-title">Your libraries are read</span><span>{{ items_found }} titles found.</span></div></div>{% endif %}
+{% if refresh_error %}<p class="problem" role="alert">{{ refresh_error }}</p>{% endif %}
+{% if sync_failed %}<p class="problem" role="alert">The first read did not finish. Continue to try again.</p>{% endif %}
+{% if sync_done and not sync_failed %}<p class="note num" role="status">{{ items_found }} titles found</p>{% endif %}
 {% if not libraries %}
-<div class="empty">{{ icon("status", "icon-lg") }}<h2>No libraries yet</h2><p>Plexiac has not got a list of libraries from Plex yet. Press Refresh from Plex to ask. If the list stays empty, add a movie or TV library in Plex first.</p>
-  <form class="cluster" method="post" action="{{ url('/setup/libraries/refresh') }}"><button class="btn btn-primary" type="submit">Refresh from Plex</button><a class="btn" href="{{ url('/setup/server') }}">Back</a></form></div>
+<div class="acts"><form method="post" action="{{ url('/setup/libraries/refresh') }}"><button class="btn main" type="submit">Refresh libraries</button></form></div>
 {% else %}
-<form class="form" method="post" action="{{ url('/setup/libraries') }}">
+<form method="post" action="{{ url('/setup/libraries') }}">
+  {% if error %}<p class="problem" id="lib-err" role="alert"><span class="vh">Error: </span>{{ error }}</p>{% endif %}
   <fieldset{% if error %} aria-describedby="lib-err"{% endif %}>
-    <legend>Libraries{% if server_name %} on {{ server_name }}{% endif %}</legend>
-    <p class="field-help">Every movie and TV library is on. Turn off any that should not be searchable.</p>
-    {% for lib in libraries %}
-    <label class="switch" for="lib-{{ lib.id }}"><span>{{ lib.title }}<span class="muted"> {{ "TV shows" if lib.kind == "show" else "Movies" }}{% if lib.items %}, {{ lib["items"] }} titles{% endif %}</span></span>
-      <input type="checkbox" role="switch" id="lib-{{ lib.id }}" name="lib_{{ lib.id }}" value="1"{% if lib.on %} checked{% endif %}></label>
-    {% endfor %}
-    {% if error %}<p class="field-error" id="lib-err" data-show><span class="visually-hidden">Error: </span>{{ error }}</p>{% endif %}
+    <legend class="vh">Libraries{% if server_name %} on {{ server_name }}{% endif %}</legend>
+    <ul class="picks sw-list">
+      {% for lib in libraries %}
+      <li><label for="lib-{{ lib.id }}"><span>{{ lib.title }}</span><input type="checkbox" role="switch" id="lib-{{ lib.id }}" name="lib_{{ lib.id }}" value="1"{% if lib.on %} checked{% endif %}></label></li>
+      {% endfor %}
+    </ul>
   </fieldset>
-  <div class="cluster">
-    <a class="btn" href="{{ url('/setup/server') }}">Back</a>
-    <button class="btn btn-primary" type="submit">Continue</button>
-  </div>
+  <div class="acts"><button class="btn main" type="submit">Continue</button></div>
 </form>
-<form class="cluster" method="post" action="{{ url('/setup/libraries/refresh') }}">
-  <button class="btn" type="submit">Refresh from Plex</button>
-  <span class="muted">Use this after adding a library in Plex.</span>
-</form>
+<form class="acts" method="post" action="{{ url('/setup/libraries/refresh') }}"><button class="btn" type="submit">Refresh libraries</button></form>
 {% endif %}
 {% endif %}
 {% endblock %}

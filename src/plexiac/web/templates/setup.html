@@ -1,18 +1,11 @@
 {% extends "base.html" %}
 {% from "_ui.html" import icon %}
 {% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/admin.css') }}">{% block head_extra %}{% endblock %}{% endblock %}
+{% block bar %}<header class="bar edit"><a class="icon" href="{{ back }}" aria-label="Back">{{ icon("back") }}</a><p class="t">{{ step }} of {{ steps|length }}</p><span class="pad"></span></header>{% endblock %}
 {% block main %}
-<div class="page setup">
-  <div class="page-head">
-    <p class="eyebrow">Step {{ step }} of {{ steps|length }}</p>
-    <h1>{% block heading %}Set up Plexiac{% endblock %}</h1>
-    <ol class="steps" aria-label="Setup steps">
-      {% for name in steps %}
-      <li{% if loop.index == step %} aria-current="step"{% endif %}{% if loop.index < step %} class="is-done"{% endif %}><span class="steps-n">{{ loop.index }}</span><span class="steps-name">{{ name }}</span></li>
-      {% endfor %}
-    </ol>
-  </div>
+<div class="plain setup">
+  <h1 class="lead">{% block heading %}Set up Plexiac{% endblock %}</h1>
   {% block step_body %}{% endblock %}
 </div>
 {% endblock %}
-{% block js %}<script type="module" src="{{ static('js/setup.js') }}"></script>{% endblock %}
+{% block js %}<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/setup.js') }}"></script>{% endblock %}

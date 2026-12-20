@@ -101,9 +101,9 @@ async def test_form_row_numbers_are_capped_in_digits(env):
 async def test_settings_numbers_that_are_not_finite_are_a_message(env):
     client, *_ = env
     for raw in ("inf", "nan", "-inf", "1e999"):
-        r = await client.post("/settings/indexing", data={"slow_at_streams": raw, "idle_workers": raw})
+        r = await client.post("/settings/storage", data={"size": raw})
         assert r.status_code < 500, raw
-        assert "Enter a number" in r.text, raw
+        assert "That choice is not available." in r.text, raw
 
 
 # ---- S2: params of a saved entry ----------------------------------------------------------------------------------

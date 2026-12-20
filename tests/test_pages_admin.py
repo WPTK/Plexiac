@@ -116,7 +116,7 @@ async def test_every_step_page_has_one_heading_and_a_step_indicator(site):
     r = await site.get("/setup/connect")
     html = clean(r)
     page_ok(html)
-    assert "Step 1 of 5" in html
+    assert "1 of 5" in html
 
 
 async def test_whole_wizard_with_posts_only(site):
@@ -126,6 +126,7 @@ async def test_whole_wizard_with_posts_only(site):
     assert r.status_code == 303
     page = await c.get(r.headers["location"])
     assert "ABCD" in page.text and "https://plex.tv/link" in page.text and 'target="_blank"' in page.text
+    assert page.text.count("btn main") == 1
     clean(page)
     form = {"pin": "5", "code": "ABCD"}
     first = await c.post("/setup/connect/check", data=form)
@@ -139,7 +140,8 @@ async def test_whole_wizard_with_posts_only(site):
     page_ok(html)
     assert html.index("My Server") < html.index("Shared Box")
     assert html.index("On this network") < html.index("Remote") < html.index("slower")
-    assert "Step 2 of 5" in html
+    assert html.count("btn main") == 1
+    assert "2 of 5" in html
     # a made-up choice is refused beside the choice
     bad = await c.post("/setup/server", data={"uri": "http://203.0.113.9:32400"})
     assert bad.status_code == 200 and "Pick a server from the list." in bad.text
@@ -162,14 +164,14 @@ async def test_whole_wizard_with_posts_only(site):
     r = await c.get("/setup/files")
     html = clean(r)
     page_ok(html)
-    assert "Not checked yet" in html and "weekend.mkv" not in html      # a page load tests nothing
+    assert "Test files" in html and "weekend.mkv" not in html      # a page load tests nothing
     tested = await c.post("/setup/files/test")
     assert tested.status_code == 303 and tested.headers["location"] == "/setup/files"
     r = await c.get("/setup/files")
     html = clean(r)
     page_ok(html)
     assert "weekend.mkv" in html and PLEX_FILES + "/weekend" not in html      # the file name only
-    assert "Cannot open the file" in html and "Plex says the files are in" in html
+    assert "Cannot open" in html and "Folder in Plex" in html
     half = await c.post("/setup/files", data={"map_plex_0": PLEX_FILES, "map_local_0": ""})
     assert half.status_code == 200 and "Enter the folder where those files are on this machine." in half.text
     media = c.cfg.media_root / "films"
@@ -180,14 +182,14 @@ async def test_whole_wizard_with_posts_only(site):
                                             "map_plex_1": "/plex/tv", "map_local_1": str(c.cfg.media_root / "tv")})
     assert ok.status_code == 303
     r = await c.get("/setup/files")
-    assert "Can open the file" in r.text and "All files can be opened" in r.text
+    assert "Can open" in r.text and "Cannot open" not in r.text
     assert (await c.get("/api/setup")).json() == {"step": "done"}
     assert (await c.get("/setup")).headers["location"] == "/setup/start"
     # 5. start
     r = await c.get("/setup/start")
     html = clean(r)
     page_ok(html)
-    assert "Harbor Films" in html and "Start indexing" in html and "Step 5 of 5" in html
+    assert "Harbor Films" in html and "Start reading" in html and "5 of 5" in html
     r = await c.post("/setup/start")
     assert r.status_code == 303 and r.headers["location"].startswith("/status")
     assert "resume" in c.crawler.calls
@@ -236,7 +238,7 @@ async def test_unreachable_server_says_so_and_offers_another_try(site):
 
 async def test_server_page_without_a_sign_in_goes_back_to_connect(site):
     r = await site.get("/setup/server")
-    assert r.status_code == 200 and "Step 1 of 5" in r.text and "Sign in with Plex" in r.text
+    assert r.status_code == 200 and "1 of 5" in r.text and "Sign in to Plex" in r.text
 
 
 async def test_plex_tv_down_shows_an_error_state(site):
@@ -247,10 +249,15 @@ async def test_plex_tv_down_shows_an_error_state(site):
 
 async def test_expired_pin_asks_to_start_again(site):
     r = await site.post("/setup/connect/check", data={"pin": "9", "code": "ABCD"})
-    assert "expired" in r.text and "Sign in with Plex" in r.text
+    assert "expired" in r.text and "Sign in to Plex" in r.text
 
 
 # ---- status ------------------------------------------------------------------------------------------------------
+
+def add_library(con, title="Harbor Films", kind="movie") -> int:
+    with transaction(con):
+        return con.execute("INSERT INTO library(plex_key, title, kind) VALUES (?, ?, ?)", (title, title, kind)).lastrowid
+
 
 @pytest.mark.parametrize(("state", "reason", "title"), [
     ("running", "Nobody is watching, so indexing runs at full speed.", "Reading subtitles"),
@@ -263,226 +270,311 @@ async def test_expired_pin_asks_to_start_again(site):
     ("paused", "Paused from the status page.", "Paused by you"),
     ("idle", "Nothing is waiting to be indexed.", "Idle"),
 ])
-async def test_status_describes_each_indexer_state(site, state, reason, title):
+async def test_status_details_describe_each_indexer_state(site, state, reason, title):
     site.crawler.status_value = {**site.crawler.status_value, "state": state, "reason": reason}
     page = await site.get("/status")
-    live = await site.get("/status/live")
-    for r in (page, live):
+    details = await site.get("/status/details")
+    for r in (page, details):
         assert r.status_code == 200 and title in r.text and reason in r.text
     page_ok(page.text)
-    assert "<h1" not in live.text and "<main" not in live.text      # a fragment
+    assert "<h1" not in details.text and "<main" not in details.text      # a fragment
+    assert "<details" in page.text and "<details open" not in page.text   # closed, and it holds the numbers
 
 
-async def test_status_shows_coverage_cache_queue_versions_and_links(site):
-    from plexiac.db import transaction
+async def test_status_opens_with_one_sentence_a_bar_and_the_reasons_as_links(site):
     con = site.app.state.con
-    with transaction(con):
-        lib = con.execute("INSERT INTO library(plex_key, title, kind) VALUES ('1', 'Harbor Films', 'movie')").lastrowid
+    lib = add_library(con)
     add_job_item(con, lib, "The Long Weekend", lane=None, state="indexed", source="sidecar")
+    for n in range(3):
+        add_job_item(con, lib, f"Waiting {n}", lane=None, state="pending")
     add_job_item(con, lib, "Second Shift", lane=None, state="none")
     add_job_item(con, lib, "Harbor Lights", lane=None, state="failed", track={"reason": "The file was not readable."})
     html = (await site.get("/status")).text
-    assert "Harbor Films" in html and "Indexed" in html and "No subtitles" in html and "Could not be read" in html
-    assert f"/status/coverage?library={lib}&amp;state=indexed" in html
-    assert "Picture cache" in html and "Clear cache" in html and 'id="clear-cache"' in html
-    assert "Encoder queue" in html and re.search(r"[0-9]+ running, [0-9]+ waiting", html)
-    assert "Versions" in html and "FFmpeg" in html and 'href="/settings"' in html
+    page_ok(html)
+    assert "Still reading subtitles. 1 of 6 titles are searchable." in html
+    assert '<progress max="6" value="1"' in html and "16%" in html
+    assert ">Pause</button>" in html and html.count("btn main") == 0
+    assert html.index("Still reading") < html.index("Find a title") < html.index("3 titles not read yet") < html.index("<details")
+    assert "1 title has no subtitles" in html and "1 title could not be read" in html
+    assert 'href="/status/coverage?state=pending"' in html
+    for word in ("Indexed", "Library coverage", "Recent problems", "Versions", "Sync now", "Clear cache"):
+        assert word not in html
+    assert "Harbor Lights" in html and "FFmpeg" in html          # the failed item and the version sit inside Details
     assert 'hx-trigger="every 5s"' in html
-    assert "Harbor Lights" in html     # in the recent problems
 
 
-async def test_status_with_no_libraries_has_an_empty_state(site):
+async def test_status_lead_when_everything_is_searchable_or_nothing_is_there(site):
+    assert "No titles yet." in (await site.get("/status")).text
+    con = site.app.state.con
+    lib = add_library(con)
+    add_job_item(con, lib, "The Long Weekend", lane=None, state="indexed", source="sidecar")
     html = (await site.get("/status")).text
-    assert "No libraries yet" in html and "Nothing has gone wrong" in html
+    assert "Everything is searchable." in html and ">Pause</button>" not in html and "<ul class=\"facts\">" not in html
 
 
-async def test_pause_resume_and_sync_work_as_plain_forms_and_as_htmx(site):
+async def test_status_says_paused_and_offers_resume_after_pause(site):
+    con = site.app.state.con
+    lib = add_library(con)
+    add_job_item(con, lib, "Waiting", lane=None, state="pending")
     r = await site.post("/status/pause")
     assert r.status_code == 303 and r.headers["location"] == "/status?done=paused"
     page = await site.get("/status?done=paused")
-    assert "Indexing is paused." in page.text and "Resume" in page.text
+    assert "Paused." in page.text and ">Resume</button>" in page.text and 'data-announce="Paused."' in page.text
     r = await site.post("/status/resume", headers={"hx-request": "true"})
-    assert r.status_code == 200 and "Indexing is running again." in r.text and "<html" not in r.text
+    assert r.status_code == 200 and 'data-announce="Reading again."' in r.text and "<html" not in r.text
+    assert "Still reading subtitles." in r.text and ">Pause</button>" in r.text
     assert site.crawler.calls == ["pause", "resume"]
+
+
+async def test_sync_works_as_a_plain_form_and_as_htmx(site):
     r = await site.post("/status/sync")        # Plex is not set up: a plain message, not a crash
     assert r.status_code in (303, 400)
-
-
-async def test_sync_now_starts_a_check(site):
     from plexiac.plex import connection
     connection.save(site.app.state.con, "http://192.0.2.10:32400", SERVER, {"name": "My Server"})
     r = await site.post("/status/sync", headers={"hx-request": "true"})
-    assert r.status_code == 200 and ("checking Plex" in r.text or "already running" in r.text)
+    assert r.status_code == 200 and ("Syncing with Plex." in r.text or "Already syncing." in r.text)
 
 
-async def test_clear_cache_empties_it(site):
+async def test_empty_the_cache_needs_no_confirmation(site):
+    page = (await site.get("/status")).text
+    assert "<dialog" not in page and 'id="btn-clear"' in page and "Empty cache" in page
     r = await site.post("/status/cache/clear")
     assert r.status_code == 303 and r.headers["location"].endswith("done=cleared")
-    assert "The picture cache is empty." in (await site.get(r.headers["location"])).text
+    assert "Cache emptied." in (await site.get(r.headers["location"])).text
+
+
+async def test_find_a_title_says_why_each_title_is_or_is_not_searchable(site):
+    con = site.app.state.con
+    films = add_library(con)
+    shows = add_library(con, "Second Shift", "show")
+    add_job_item(con, films, "The Long Weekend", lane=None, state="indexed", source="sidecar")
+    add_job_item(con, films, "Long Island Story", lane=None, state="pending")
+    add_job_item(con, films, "Long Silence", lane=None, state="bitmap")
+    add_job_item(con, shows, "Pilot", lane=None, state="foreign", show="The Long Night")
+    add_job_item(con, films, "Gone Long", lane=None, state="none", gone=1)
+    add_job_item(con, films, "Longest", lane=None, state="failed")
+    add_job_item(con, films, "Unrelated", lane=None, state="none")
+    r = await site.get("/status/title", params={"q": "long"})
+    assert r.status_code == 200 and "<html" not in r.text and "<h1" not in r.text
+    for name, why in (("The Long Weekend", "Searchable"), ("Long Island Story", "Not read yet"),
+                      ("Long Silence", "Picture subtitles only"), ("The Long Night", "Other language only"),
+                      ("Longest", "Could not be read")):
+        assert name in r.text and why in r.text, name
+    assert "Gone Long" not in r.text and "Unrelated" not in r.text
+    assert r.text.index("Long Island Story") < r.text.index("The Long Weekend")      # names that start with it come first
+    assert (await site.get("/status/title", params={"q": "zzz"})).text.count("No match.") == 2
+    assert (await site.get("/status/title", params={"q": "  "})).text.strip() == ""
+    # without script the same box is a form that comes back to the page
+    page = await site.get("/status", params={"q": "silence"})
+    assert "Long Silence" in page.text and 'value="silence"' in page.text and "Picture subtitles only" in page.text
+
+
+async def test_find_a_title_lists_eight_at_most_and_treats_wildcards_as_text(site):
+    con = site.app.state.con
+    lib = add_library(con)
+    for n in range(12):
+        add_job_item(con, lib, f"Episode {n:02d}", lane=None, state="pending")
+    add_job_item(con, lib, "100% Real", lane=None, state="pending")
+    assert (await site.get("/status/title", params={"q": "episode"})).text.count("Not read yet") == 8
+    only = await site.get("/status/title", params={"q": "100%"})
+    assert "100% Real" in only.text and "Episode" not in only.text
+    assert "Episode" not in (await site.get("/status/title", params={"q": "_"})).text
+
+
+async def test_find_a_title_reads_the_item_table_only(site):
+    """No scan of the lines: the query touches no table but item."""
+    from plexiac.web import pages_admin
+    con = site.app.state.con
+    add_job_item(con, add_library(con), "The Long Weekend", lane=None, state="indexed")
+    touched: set[str] = set()
+
+    def authorizer(action, table, *_):
+        if action == 20 and table:      # SQLITE_READ
+            touched.add(table)
+        return 0
+    con.set_authorizer(authorizer)
+    try:
+        found = pages_admin._find_titles(con, "weekend")
+    finally:
+        con.set_authorizer(None)
+    assert [f["name"] for f in found] == ["The Long Weekend"]
+    assert touched == {"item"}
 
 
 async def test_coverage_list_pages(site):
     con = site.app.state.con
-    with transaction(con):
-        lib = con.execute("INSERT INTO library(plex_key, title, kind) VALUES ('1', 'Second Shift', 'show')").lastrowid
+    lib = add_library(con, "Second Shift", "show")
     for i in range(55):
         add_job_item(con, lib, f"Episode {i:02d}", lane=None, state="none", show="Second Shift")
-    first = await site.get(f"/status/coverage?library={lib}&state=none")
-    assert first.status_code == 200
-    page_ok(first.text)
-    assert "No subtitles" in first.text and "Showing 1 to 50." in first.text and "Episode 00" in first.text
-    assert "page=2" in first.text and "rel=\"prev\"" not in first.text
-    second = await site.get(f"/status/coverage?library={lib}&state=none&page=2")
-    assert "Showing 51 to 55." in second.text and "Episode 54" in second.text and "rel=\"next\"" not in second.text and "rel=\"prev\"" in second.text
+    for path in (f"/status/coverage?library={lib}&state=none", "/status/coverage?state=none"):
+        first = await site.get(path)
+        assert first.status_code == 200
+        page_ok(first.text)
+        assert "No subtitles" in first.text and "Episode 00" in first.text and 'href="/status"' in first.text
+        assert "page=2" in first.text and 'rel="prev"' not in first.text
+        second = await site.get(path + "&page=2")
+        assert "Episode 54" in second.text and 'rel="next"' not in second.text and 'rel="prev"' in second.text
     assert (await site.get(f"/status/coverage?library={lib}&state=bogus")).status_code == 404
     assert (await site.get("/status/coverage?library=999&state=none")).status_code == 404
+    assert (await site.get("/status/coverage?state=indexed")).status_code == 404
+    assert (await site.get("/status/coverage?library=1")).headers["location"] == "/status"
     empty = await site.get(f"/status/coverage?library={lib}&state=failed")
-    assert "Nothing here" in empty.text
+    assert "Nothing here." in empty.text
+
+
+async def test_coverage_of_all_libraries_skips_a_library_that_is_turned_off(site):
+    con = site.app.state.con
+    on, off = add_library(con), add_library(con, "Concerts")
+    add_job_item(con, on, "Shown", lane=None, state="none")
+    add_job_item(con, off, "Hidden", lane=None, state="none")
+    with transaction(con):
+        con.execute("UPDATE library SET enabled = 0 WHERE id = ?", (off,))
+    html = (await site.get("/status/coverage?state=none")).text
+    assert "Shown" in html and "Hidden" not in html
+    assert "1 title has no subtitles" in (await site.get("/status")).text
 
 
 # ---- settings ----------------------------------------------------------------------------------------------------
 
-async def test_settings_page_has_every_section_labelled(site):
-    r = await site.get("/settings")
-    html = clean(r)
+async def test_settings_holds_five_things_each_with_its_current_value(site):
+    from plexiac.plex import connection
+    from plexiac.web.themes import THEMES
+    con = site.app.state.con
+    add_library(con)
+    add_library(con, "Second Shift", "show")
+    connection.save(con, "http://192.0.2.10:32400", SERVER, {"name": "My Server", "version": "1.2.3"})
+    html = clean(await site.get("/settings"))
     page_ok(html)
-    for name in ("Appearance", "Plex", "Libraries", "Files", "Indexing", "Search", "Media"):
+    for name in ("Plex", "Libraries", "Reading subtitles", "Storage", "Look"):
         assert f">{name}</h2>" in html
-    # every input, select and textarea has a label that points at it (switches carry their own label)
-    for tag in re.findall(r'<(?:input|select|textarea)\b[^>]*>', html):
-        m = re.search(r'\sid="([^"]+)"', tag)
-        if 'type="hidden"' in tag or 'type="radio"' in tag:
-            continue
-        if m is None:
-            continue
-        assert f'for="{m.group(1)}"' in html, tag
-    assert "Applies after Plexiac restarts." in html
-    assert "Quiet hours" in html and "Not connected" in html
+    assert html.count("<h2") == 5
+    assert "My Server" in html and ">Change</button>" in html
+    assert html.count('role="switch"') == 2 and html.count(" checked") == 2
+    assert re.search(r'id="when-any"[^>]*aria-pressed="true"', html) and re.search(r'id="when-night"[^>]*aria-pressed="false"', html)
+    assert re.search(r'id="size-2000"', html) is None and ">2 GB</button>" in html     # the stored 2000 MB is its own entry
+    assert re.search(r'id="size-other"[^>]*aria-pressed="true"', html)
+    assert len(THEMES) == 24 == html.count('class="sw"')
+    assert re.search(r'id="theme-amber"[^>]*aria-pressed="true"', html)
+    for t in THEMES:
+        assert f'data-theme="{t.id}"' in html and f'<span class="nm">{t.name}</span>' in html
+    assert "0 of 0 titles searchable" in html and 'href="/status"' in html
+    assert "btn main" not in html and "Save" not in html.replace("<noscript>", "").split("</noscript>")[-1]
+    for old in ("Indexing", "Search", "Media", "Appearance", "Files", "restart"):
+        assert old not in html
 
 
-SECTION_FORMS = {
-    "appearance": ({"default_theme": "cobalt"}, {"default_theme": "cobalt"}),
-    "indexing": ({"slow_at_streams": "2", "pause_at_streams": "4", "slow_readrate": "8", "idle_workers": "3",
-                  "crawler_enabled": "1", "pause_on_transcode": "1", "qh_from_0": "22:00", "qh_to_0": "06:00"},
-                 {"slow_at_streams": 2, "pause_at_streams": 4, "slow_readrate": 8, "idle_workers": 3, "pause_on_transcode": True,
-                  "embedded_lane_enabled": False, "quiet_hours": ["22:00-06:00"]}),
-    "search": ({"scene_gap_ms": "9.5", "near_distance": "20", "max_cue_span": "2", "sdh_mode": "strip"},
-               {"scene_gap_ms": 9500, "near_distance": 20, "max_cue_span": 2, "strip_sdh": True, "prefer_sdh": False}),
-    "media": ({"cache_cap_mb": "2000", "ffmpeg_workers": "2", "ffmpeg_threads": "3", "still_height": "480", "tonemap": "mobius",
-               "clip_gif": "5", "clip_webp": "6", "clip_mp4": "15"},
-              {"cache_cap_mb": 2000, "ffmpeg_workers": 2, "ffmpeg_threads": 3, "still_height": 480, "tonemap": "mobius",
-               "auto_crop": False, "clip_max_s": {"gif": 5, "webp": 6, "mp4": 15}}),
-    "files": ({"map_plex_0": "/plex/tv", "map_local_0": "/media/tv", "action": "save"}, {"path_mappings": [["/plex/tv", "/media/tv"]]}),
-}
-
-
-@pytest.mark.parametrize("section", list(SECTION_FORMS))
-async def test_every_settings_section_saves(site, section):
-    form, expected = SECTION_FORMS[section]
-    r = await site.post(f"/settings/{section}", data=form)
-    assert r.status_code == 303 and r.headers["location"] == f"/settings?saved={section}#sec-{section}"
+async def test_settings_count_links_to_status(site):
     con = site.app.state.con
-    for key, value in expected.items():
-        assert settings.get(con, key) == value, key
-    page = await site.get(f"/settings?saved={section}")
-    assert "settings saved." in page.text or "saved." in page.text
+    lib = add_library(con)
+    add_job_item(con, lib, "A", lane=None, state="indexed")
+    add_job_item(con, lib, "B", lane=None, state="pending")
+    assert '<a href="/status">1 of 2 titles searchable</a>' in (await site.get("/settings")).text
 
 
-async def test_htmx_save_returns_just_the_section(site):
-    r = await site.post("/settings/search", data=SECTION_FORMS["search"][0], headers={"hx-request": "true"})
-    assert r.status_code == 200 and "<html" not in r.text and "Search settings saved." in r.text
-    assert 'data-announce="Search settings saved."' in r.text
+async def test_reading_subtitles_is_any_time_or_at_night(site):
+    con = site.app.state.con
+    r = await site.post("/settings/reading", data={"when": "night"})
+    assert r.status_code == 303 and r.headers["location"] == "/settings?saved=reading#sec-reading"
+    assert settings.get(con, "quiet_hours") == ["23:00-07:00"]
+    page = await site.get(r.headers["location"].split("#")[0])
+    assert re.search(r'id="when-night"[^>]*aria-pressed="true"', page.text) and "Reading times saved." in page.text
+    from datetime import datetime
+
+    from plexiac.crawler.throttle import in_quiet_hours
+    ranges = tuple(settings.get(con, "quiet_hours"))
+    assert in_quiet_hours(datetime(2026, 1, 1, 23, 30), ranges) and in_quiet_hours(datetime(2026, 1, 1, 6, 59), ranges)
+    assert not in_quiet_hours(datetime(2026, 1, 1, 12, 0), ranges) and not in_quiet_hours(datetime(2026, 1, 1, 7, 0), ranges)
+    await site.post("/settings/reading", data={"when": "any"})
+    assert settings.get(con, "quiet_hours") == []
 
 
-@pytest.mark.parametrize(("section", "field", "value", "message"), [
-    ("search", "scene_gap_ms", "99999", "must be between 0 and 3600 seconds"),
-    ("search", "near_distance", "abc", "Enter a number."),
-    ("search", "max_cue_span", "2.5", "Enter a whole number."),
-    ("media", "ffmpeg_workers", "50", "must be between 1 and 8"),
-    ("media", "clip_gif", "0", "must be between 1 and 60 seconds"),
-    ("media", "tonemap", "neon", "Choose one of the options"),
-    ("indexing", "pause_at_streams", "0", "must be between 1 and 50"),
-])
-async def test_bad_values_are_refused_beside_the_field_and_other_values_are_kept(site, section, field, value, message):
-    form = dict(SECTION_FORMS[section][0])
-    form[field] = value
-    other = next(k for k in form if k != field and k != "action")
-    typed = {"search": {"near_distance": "33"}, "media": {"still_height": "444"}, "indexing": {"idle_workers": "5"}}[section]
-    typed = {k: v for k, v in typed.items() if k != field} or {other: form[other]}
-    form.update(typed)
-    before = settings.all(site.app.state.con)
-    r = await site.post(f"/settings/{section}", data=form)
-    assert r.status_code == 200, r.text
-    assert message in r.text
-    page_ok(r.text)
-    # the message sits in the error paragraph that the bad field points at
-    ids = re.findall(r'id="([^"]+-err)"', r.text)
-    assert ids and any(re.search(r'aria-describedby="[^"]*' + re.escape(i), r.text) for i in ids)
-    assert 'aria-invalid="true"' in r.text
-    # the rest of what was typed is still in the form, and nothing was stored
-    for k, v in typed.items():
-        assert f'value="{v}"' in r.text or f'<option value="{v}" selected>' in r.text, k
-    assert settings.all(site.app.state.con) == before
-    htmx = await site.post(f"/settings/{section}", data=form, headers={"hx-request": "true"})
-    assert htmx.status_code == 200 and message in htmx.text and "<html" not in htmx.text
+async def test_other_quiet_hours_show_as_their_own_choice_and_stay_until_another_is_chosen(site):
+    con = site.app.state.con
+    await site.put("/api/settings", json={"quiet_hours": ["22:00-06:00", "13:00-14:00"]})
+    html = (await site.get("/settings")).text
+    assert re.search(r'id="when-other"[^>]*aria-pressed="true"[^>]*>22:00 to 06:00, 13:00 to 14:00<', html)
+    assert re.search(r'id="when-any"[^>]*aria-pressed="false"', html) and re.search(r'id="when-night"[^>]*aria-pressed="false"', html)
+    r = await site.post("/settings/reading", data={"when": "other"})
+    assert r.status_code == 303 and settings.get(con, "quiet_hours") == ["22:00-06:00", "13:00-14:00"]
+    await site.post("/settings/reading", data={"when": "night"})
+    assert "when-other" not in (await site.get("/settings")).text
 
 
-async def test_quiet_hours_add_remove_and_reject_half_a_row(site):
-    await site.post("/settings/indexing", data={**SECTION_FORMS["indexing"][0], "qh_from_1": "01:00", "qh_to_1": "02:00"})
-    assert settings.get(site.app.state.con, "quiet_hours") == ["22:00-06:00", "01:00-02:00"]
-    page = (await site.get("/settings")).text
-    assert 'value="22:00"' in page and 'value="02:00"' in page
-    data = {**SECTION_FORMS["indexing"][0], "qh_from_1": "01:00", "qh_to_1": "02:00", "qh_remove_0": "1"}
-    await site.post("/settings/indexing", data=data)
-    assert settings.get(site.app.state.con, "quiet_hours") == ["01:00-02:00"]
-    bad = await site.post("/settings/indexing", data={**SECTION_FORMS["indexing"][0], "qh_from_0": "22:00", "qh_to_0": ""})
-    assert bad.status_code == 200 and "Fill in both times" in bad.text and 'value="22:00"' in bad.text
+async def test_storage_is_five_ten_or_twenty_gb_and_another_stored_size_is_kept(site):
+    con = site.app.state.con
+    for mb in (5000, 10000, 20000):
+        r = await site.post("/settings/storage", data={"size": str(mb)})
+        assert r.status_code == 303 and settings.get(con, "saved_cap_mb") == mb
+    html = (await site.get("/settings")).text
+    assert re.search(r'id="size-20000"[^>]*aria-pressed="true"', html) and "size-other" not in html
+    await site.put("/api/settings", json={"saved_cap_mb": 7500})
+    html = (await site.get("/settings")).text
+    assert re.search(r'id="size-other"[^>]*aria-pressed="true"[^>]*>7.5 GB<', html)
+    await site.post("/settings/storage", data={"size": "other"})
+    assert settings.get(con, "saved_cap_mb") == 7500
 
 
-async def test_mapping_rows_are_removable_and_a_half_row_is_refused(site):
-    await site.post("/settings/files", data={"map_plex_0": "/a", "map_local_0": "/b", "map_plex_1": "/c", "map_local_1": "/d"})
-    assert settings.get(site.app.state.con, "path_mappings") == [["/a", "/b"], ["/c", "/d"]]
-    await site.post("/settings/files", data={"map_plex_0": "/a", "map_local_0": "/b", "map_remove_0": "1", "map_plex_1": "/c", "map_local_1": "/d"})
-    assert settings.get(site.app.state.con, "path_mappings") == [["/c", "/d"]]
-    bad = await site.post("/settings/files", data={"map_plex_0": "/c", "map_local_0": "/d", "map_plex_1": "", "map_local_1": ""})
-    assert bad.status_code == 303      # an empty extra row is not an error
-    half = await site.post("/settings/files", data={"map_plex_0": "", "map_local_0": "/d"})
-    assert half.status_code == 200 and "Enter the folder Plex reports" in half.text and 'value="/d"' in half.text
-
-
-async def test_files_test_reports_a_sample_name_only(site):
-    c = site
-    site.app.state.sync = {"running": False, "error": None, "stats": None}
-    from plexiac.plex import sync as _s  # noqa: F401
-    con = c.app.state.con
-    with transaction(con):
-        lib = con.execute("INSERT INTO library(plex_key, title, kind, locations) VALUES ('1', 'Harbor Films', 'movie', ?)",
-                          ('["' + PLEX_FILES + '"]',)).lastrowid
-    add_job_item(con, lib, "The Long Weekend", lane=None, file=f"{PLEX_FILES}/weekend.mkv")
-    r = await c.post("/settings/files", data={"action": "test"})
+async def test_look_saves_the_household_theme_and_the_page_wears_it(site):
+    r = await site.post("/settings/look", data={"theme": "cobalt"})
     assert r.status_code == 303
-    r = await c.post("/settings/files", data={"action": "test"}, headers={"hx-request": "true"})
-    assert "weekend.mkv" in r.text and PLEX_FILES + "/weekend" not in r.text and "Cannot open the file" in r.text
+    assert settings.get(site.app.state.con, "default_theme") == "cobalt"
+    html = (await site.get("/settings")).text
+    assert '<html lang="en" data-theme="cobalt">' in html and re.search(r'id="theme-cobalt"[^>]*aria-pressed="true"', html)
+    assert '<html lang="en" data-theme="cobalt">' in (await site.get("/status")).text
 
 
-async def test_libraries_section_toggles(site):
+@pytest.mark.parametrize(("section", "field", "value"), [
+    ("reading", "when", "weekends"), ("reading", "when", ""), ("storage", "size", "123"), ("storage", "size", "abc"),
+    ("look", "theme", "neon"), ("look", "theme", ""),
+])
+async def test_a_choice_that_is_not_offered_is_refused_and_nothing_is_stored(site, section, field, value):
+    before = settings.all(site.app.state.con)
+    r = await site.post(f"/settings/{section}", data={field: value})
+    assert r.status_code == 200 and "That choice is not available." in r.text
+    page_ok(r.text)
+    assert settings.all(site.app.state.con) == before
+    htmx = await site.post(f"/settings/{section}", data={field: value}, headers={"hx-request": "true"})
+    assert htmx.status_code == 200 and "That choice is not available." in htmx.text and "<html" not in htmx.text
+    assert settings.all(site.app.state.con) == before
+
+
+async def test_a_change_made_by_htmx_returns_its_section_and_is_announced(site):
+    r = await site.post("/settings/storage", data={"size": "5000"}, headers={"hx-request": "true"})
+    assert r.status_code == 200 and "<html" not in r.text and r.text.lstrip().startswith('<section id="sec-storage"')
+    assert 'data-announce="Storage saved."' in r.text and re.search(r'id="size-5000"[^>]*aria-pressed="true"', r.text)
+    r = await site.post("/settings/look", data={"theme": "mint"}, headers={"hx-request": "true"})
+    assert 'data-announce="Look saved."' in r.text and "<html" not in r.text
+
+
+async def test_libraries_switch_when_changed(site):
     con = site.app.state.con
-    with transaction(con):
-        a = con.execute("INSERT INTO library(plex_key, title, kind) VALUES ('1', 'Harbor Films', 'movie')").lastrowid
-        b = con.execute("INSERT INTO library(plex_key, title, kind) VALUES ('2', 'Second Shift', 'show')").lastrowid
+    a, b = add_library(con), add_library(con, "Second Shift", "show")
     page = (await site.get("/settings")).text
-    assert "Harbor Films" in page and page.count("role=\"switch\"") >= 2
+    assert "Harbor Films" in page and page.count('role="switch"') == 2 and 'hx-trigger="change"' in page
+    assert "<noscript>" in page          # the form saves by itself with script, and has a button without it
     r = await site.post("/settings/libraries", data={f"lib_{b}": "1"})
     assert r.status_code == 303
     assert [row[0] for row in con.execute("SELECT enabled FROM library ORDER BY id")] == [0, 1]
-    assert a
+    r = await site.post("/settings/libraries", data={f"lib_{a}": "1"}, headers={"hx-request": "true"})
+    assert 'data-announce="Libraries saved."' in r.text and [row[0] for row in con.execute("SELECT enabled FROM library ORDER BY id")] == [1, 0]
 
 
-async def test_plex_section_and_disconnect(site):
+async def test_other_settings_keep_their_values_and_the_api_still_takes_them(site):
+    before = settings.all(site.app.state.con)
+    await site.post("/settings/storage", data={"size": "5000"})
+    await site.post("/settings/reading", data={"when": "night"})
+    changed = {k for k, v in settings.all(site.app.state.con).items() if before[k] != v}
+    assert changed == {"saved_cap_mb", "quiet_hours"}
+    r = await site.put("/api/settings", json={"slow_at_streams": 3, "ffmpeg_threads": 2, "tonemap": "mobius"})
+    assert r.status_code == 200 and settings.get(site.app.state.con, "slow_at_streams") == 3
+
+
+async def test_plex_section_and_change(site):
     from plexiac.plex import connection
+    assert "Not connected" in (await site.get("/settings")).text
     connection.save(site.app.state.con, "http://192.0.2.10:32400", SERVER, {"name": "My Server", "version": "1.2.3"})
     html = clean(await site.get("/settings"))
-    assert "My Server" in html and "1.2.3" in html and "Reconnect" in html and 'id="disconnect"' in html
+    assert "My Server" in html and "1.2.3" not in html and 'id="change-plex"' in html
     r = await site.post("/settings/plex/disconnect")
     assert r.status_code == 303 and r.headers["location"] == "/setup/connect"
     assert (await site.get("/api/plex/state")).json()["configured"] is False
@@ -492,12 +584,42 @@ async def test_plex_section_and_disconnect(site):
 async def test_unknown_section_is_404_and_pages_leak_no_token(site):
     assert (await site.post("/settings/nonsense", data={})).status_code == 404
     assert (await site.post("/settings/plex", data={})).status_code == 404
+    assert (await site.post("/settings/indexing", data={"slow_at_streams": "2"})).status_code == 404       # left the page
     site.app.state.plex_transport = httpx.MockTransport(FakePlexServer(ACCOUNT))
     await site.post("/setup/connect/manual", data={"url": "http://192.0.2.10:32400", "token": ACCOUNT})
-    for path in ("/setup", "/setup/connect", "/setup/libraries", "/setup/files", "/setup/start", "/status", "/status/live", "/settings"):
+    for path in ("/setup", "/setup/connect", "/setup/libraries", "/setup/files", "/setup/start", "/status", "/status/live",
+                 "/status/details", "/status/title?q=a", "/settings"):
         r = await site.get(path)
         assert ACCOUNT not in r.text
 
+
+# ---- first run: the folder mapping and the files check -----------------------------------------------------------
+
+async def test_mapping_rows_are_removable_and_a_half_row_is_refused(site):
+    await site.post("/setup/files", data={"map_plex_0": "/a", "map_local_0": "/b", "map_plex_1": "/c", "map_local_1": "/d"})
+    assert settings.get(site.app.state.con, "path_mappings") == [["/a", "/b"], ["/c", "/d"]]
+    await site.post("/setup/files", data={"map_plex_0": "/a", "map_local_0": "/b", "map_remove_0": "1", "map_plex_1": "/c", "map_local_1": "/d"})
+    assert settings.get(site.app.state.con, "path_mappings") == [["/c", "/d"]]
+    ok = await site.post("/setup/files", data={"map_plex_0": "/c", "map_local_0": "/d", "map_plex_1": "", "map_local_1": ""})
+    assert ok.status_code == 303      # an empty extra row is not an error
+    half = await site.post("/setup/files", data={"map_plex_0": "", "map_local_0": "/d"})
+    assert half.status_code == 200 and "Enter the folder Plex reports" in half.text and 'value="/d"' in half.text
+
+
+async def test_files_test_reports_a_sample_name_only(site):
+    from plexiac.plex import connection
+    c = site
+    site.app.state.sync = {"running": False, "error": None, "stats": None}
+    con = c.app.state.con
+    connection.save(con, "http://192.0.2.10:32400", SERVER, {"name": "My Server"})
+    with transaction(con):
+        lib = con.execute("INSERT INTO library(plex_key, title, kind, locations) VALUES ('1', 'Harbor Films', 'movie', ?)",
+                          ('["' + PLEX_FILES + '"]',)).lastrowid
+    add_job_item(con, lib, "The Long Weekend", lane=None, file=f"{PLEX_FILES}/weekend.mkv")
+    r = await c.post("/setup/files/test")
+    assert r.status_code == 303 and r.headers["location"] == "/setup/files"
+    html = (await c.get("/setup/files")).text
+    assert "weekend.mkv" in html and PLEX_FILES + "/weekend" not in html and "Cannot open" in html
 
 @pytest.mark.parametrize("path", ["/setup/connect", "/status", "/settings"])
 async def test_form_pages_keep_the_origin_header_on_same_site_posts(site, path):
@@ -525,14 +647,14 @@ async def test_setup_pages_only_show_what_is_stored(site):
     c.app.state.client_factory = forbidden
     con.execute("DELETE FROM library")
     empty = await c.get("/setup/libraries")
-    assert empty.status_code == 200 and "Refresh from Plex" in empty.text
+    assert empty.status_code == 200 and "Refresh libraries" in empty.text
     assert con.execute("SELECT COUNT(*) FROM library").fetchone()[0] == 0     # a GET did not rewrite the table
     c.app.state.client_factory = real_factory
     r = await c.post("/setup/libraries/refresh")
     assert r.status_code == 303 and r.headers["location"] == "/setup/libraries"
     assert con.execute("SELECT COUNT(*) FROM library").fetchone()[0] == 2
     shown = await c.get("/setup/libraries")
-    assert "Refresh from Plex" in shown.text and shown.text.count('name="lib_') == 2
+    assert "Refresh libraries" in shown.text and shown.text.count('name="lib_') == 2
     con.execute("UPDATE library SET enabled = 1, path_ok = NULL")
     before = con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall()
     from plexiac.plex import pathreport
@@ -540,7 +662,7 @@ async def test_setup_pages_only_show_what_is_stored(site):
     pathreport.report = forbidden
     try:
         page = await c.get("/setup/files")
-        assert page.status_code == 200 and "Test the files" in page.text
+        assert page.status_code == 200 and "Test files" in page.text
     finally:
         pathreport.report = real_report
     assert con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall() == before
