@@ -1,0 +1,2 @@
+/* Loaded only when scripts are off (a <noscript> link in the editor's head): the page shows the frame and one line. */
+.scrub, .make, .lines, [data-modes] { display: none; }

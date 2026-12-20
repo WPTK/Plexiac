@@ -1,7 +1,6 @@
 {% extends "base.html" %}
 {% from "_ui.html" import icon %}
-{% from "_outputbar.html" import outputbar %}
-{% block css %}<link rel="stylesheet" href="{{ static('css/make.css') }}">{% endblock %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/editor.css') }}">{% endblock %}
 {% block main %}
 <div class="page saved-item" data-saved-item data-id="{{ entry.id }}" data-mime="{{ entry.mime }}" data-animated="{{ 'true' if entry.animated else 'false' }}" data-title="{{ entry.title }}">
   <div class="page-head">
@@ -20,7 +19,7 @@
     </figure>
 
     <div class="stack">
-      {{ outputbar(url(entry.file_url) ~ "?download=1", entry.title ~ "." ~ (entry.mime.split("/")[1]|replace("jpeg", "jpg")), keep=False, static=True, copy_hint=not entry.animated) }}
+      {% with send = {"url": url(entry.file_url) ~ "?download=1", "mime": entry.mime, "name": entry.title ~ "." ~ (entry.mime.split("/")[1]|replace("jpeg", "jpg"))} %}{% include "_send.html" %}{% endwith %}
       {% if scene_link %}<a class="btn btn-quiet" href="{{ scene_link }}">{{ icon("search") }}<span>Open the scene</span></a>{% endif %}
 
       <section class="danger-zone" aria-labelledby="delete-title">
