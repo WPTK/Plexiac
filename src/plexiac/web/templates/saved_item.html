@@ -1,0 +1,63 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% from "_outputbar.html" import outputbar %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/make.css') }}">{% endblock %}
+{% block main %}
+<div class="page saved-item" data-saved-item data-id="{{ entry.id }}" data-mime="{{ entry.mime }}" data-animated="{{ 'true' if entry.animated else 'false' }}" data-title="{{ entry.title }}">
+  <div class="page-head">
+    <a class="btn btn-link back" href="{{ url('/saved') }}">{{ icon("back") }}<span>All saved</span></a>
+    <h1>{{ entry.title }}</h1>
+    <p class="source"><span>{{ entry.kind_label }}</span><span><time datetime="{{ entry.iso }}">{{ entry.when }}</time></span><span class="tc">{{ size_text }}</span><span>{{ mime_name }}</span></p>
+  </div>
+
+  <div class="two-col">
+    <figure class="result-media saved-media">
+      {% if entry.video %}
+      <video class="result-el" src="{{ url(entry.file_url) }}" controls loop muted playsinline preload="metadata"{% if entry.thumb_url %} poster="{{ url(entry.thumb_url) }}"{% endif %} aria-label="{{ entry.title }}"></video>
+      {% else %}
+      <img class="result-el" src="{{ url(entry.file_url) }}" alt="{{ entry.title }}, a {{ entry.kind_label|lower }} you kept">
+      {% endif %}
+    </figure>
+
+    <div class="stack">
+      {{ outputbar(url(entry.file_url) ~ "?download=1", entry.title ~ "." ~ (entry.mime.split("/")[1]|replace("jpeg", "jpg")), keep=False, static=True, copy_hint=not entry.animated) }}
+      {% if scene_link %}<a class="btn btn-quiet" href="{{ scene_link }}">{{ icon("search") }}<span>Open the scene</span></a>{% endif %}
+
+      <section class="danger-zone" aria-labelledby="delete-title">
+        <h2 id="delete-title" class="section-title">Delete</h2>
+        <p class="muted">Removes this {{ entry.kind_label|lower }} from Saved for good. Search and your library are not touched.</p>
+        {% if confirm %}
+        <form class="notice notice-warn" method="post" action="{{ url('/saved/' ~ entry.id ~ '/delete') }}">
+          {{ icon("alert") }}
+          <div class="notice-body">
+            <span class="notice-title">Delete this {{ entry.kind_label|lower }}?</span>
+            <span>It cannot be brought back.</span>
+            <div class="cluster">
+              <a class="btn" href="{{ url('/saved/' ~ entry.id) }}">Keep it</a>
+              <input type="hidden" name="confirm" value="yes">
+              <button class="btn btn-danger btn-solid" type="submit">Delete it</button>
+            </div>
+          </div>
+        </form>
+        {% else %}
+        <a class="btn btn-danger" href="{{ url('/saved/' ~ entry.id) }}?confirm=1" id="delete-open" data-open-confirm>{{ icon("trash") }}<span>Delete</span></a>
+        {% endif %}
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block dialogs %}
+<dialog id="delete-dialog" class="modal" aria-labelledby="delete-dialog-title" closedby="any">
+  <div class="dialog-head"><h2 id="delete-dialog-title">Delete this {{ entry.kind_label|lower }}?</h2></div>
+  <div class="dialog-body">
+    <p>It is removed from Saved and cannot be brought back. Search and your library are not affected.</p>
+    <p class="field-error" id="delete-error" role="alert" data-show hidden></p>
+  </div>
+  <div class="dialog-foot">
+    <button class="btn" type="button" data-close-dialog autofocus>Keep it</button>
+    <button class="btn btn-danger btn-solid" type="button" id="delete-confirm">Delete</button>
+  </div>
+</dialog>
+{% endblock %}
+{% block js %}<script type="module" src="{{ static('js/saved.js') }}"></script>{% endblock %}

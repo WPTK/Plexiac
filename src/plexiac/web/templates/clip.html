@@ -1,9 +1,139 @@
 {% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% from "_caption_fields.html" import box_fields, style_fields %}
+{% from "_outputbar.html" import outputbar %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/make.css') }}">{% endblock %}
 {% block main %}
-<div class="page">
+<div class="page make" data-make="clip">
   <div class="page-head">
-    <h1>Clip</h1>
-    <p>The clip builder will be here.</p>
+    <a class="btn btn-link back" href="{{ url('/scene/' ~ item.id) }}?t={{ start }}">{{ icon("back") }}<span>Back to the scene</span></a>
+    <h1>Make a clip</h1>
+    <p class="source"><span class="source-title">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc" data-range-clock>{{ start_clock }} to {{ end_clock }}</span></p>
   </div>
+
+  <noscript><div class="notice notice-warn">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">Clips need scripts</span><span>Turn scripts on for this site to choose the lines and make the clip. Memes and strips work without them.</span></div></div></noscript>
+
+  <form class="two-col make-form" id="make-form" method="get" action="{{ url('/make/clip') }}" novalidate>
+    <input type="hidden" name="item" value="{{ item.id }}">
+
+    <div class="stack make-stage">
+      <figure class="stage" id="stage" data-stage>
+        <img class="stage-img" id="preview" src="{{ frame_src }}" alt="The picture where the clip starts, at {{ start_clock }}">
+      </figure>
+
+      <section class="stack" aria-labelledby="film-title">
+        <h2 class="section-title" id="film-title">Where the clip runs</h2>
+        <div class="filmstrip" id="filmstrip" data-from="0" data-to="1">
+          <ol class="filmstrip-frames" id="filmstrip-frames" role="list" aria-label="Pictures along the clip"></ol>
+          <div class="filmstrip-range" aria-hidden="true"></div>
+        </div>
+        <p class="field-help" id="film-note">The shaded part is the clip.</p>
+      </section>
+
+      <section id="result" class="stack" hidden aria-labelledby="result-title">
+        <h2 class="section-title" id="result-title">Your clip</h2>
+        <figure class="result-media" id="result-media"></figure>
+        <p class="result-facts tc" id="result-facts"></p>
+        <div id="result-notes" class="stack"></div>
+        {{ outputbar(frame_src, "clip.mp4", keep=True, copy_hint=False) }}
+      </section>
+    </div>
+
+    <div class="stack controls">
+      <section class="stack" aria-labelledby="lines-title">
+        <h2 class="section-title" id="lines-title">Lines in the clip</h2>
+        <ol class="lines" id="lines" role="list">
+          {% for c in lines %}
+          <li><span class="tc">{{ clock(c.start_ms) }}</span><span>{{ c.text }}</span></li>
+          {% else %}
+          <li class="muted">No spoken lines here. Add a line, or make a silent clip.</li>
+          {% endfor %}
+        </ol>
+        <div class="cluster" role="group" aria-label="Choose the lines">
+          <button class="btn btn-sm" type="button" data-act="add-before">{{ icon("plus") }}<span>Add line before</span></button>
+          <button class="btn btn-sm" type="button" data-act="add-after">{{ icon("plus") }}<span>Add line after</span></button>
+          <button class="btn btn-sm" type="button" data-act="drop-first">{{ icon("minus") }}<span>Remove first line</span></button>
+          <button class="btn btn-sm" type="button" data-act="drop-last">{{ icon("minus") }}<span>Remove last line</span></button>
+        </div>
+        <details class="disclosure">
+          <summary>Fine tune the start and end {{ icon("chevron", "icon-sm") }}</summary>
+          <div class="fine">
+            <div class="cluster" role="group" aria-label="Start of the clip">
+              <span class="fine-label">Start <span class="tc" data-start-clock>{{ start_clock }}</span></span>
+              <button class="btn btn-sm" type="button" data-nudge="start" data-ms="-100">0.1 s earlier</button>
+              <button class="btn btn-sm" type="button" data-nudge="start" data-ms="100">0.1 s later</button>
+            </div>
+            <div class="cluster" role="group" aria-label="End of the clip">
+              <span class="fine-label">End <span class="tc" data-end-clock>{{ end_clock }}</span></span>
+              <button class="btn btn-sm" type="button" data-nudge="end" data-ms="-100">0.1 s earlier</button>
+              <button class="btn btn-sm" type="button" data-nudge="end" data-ms="100">0.1 s later</button>
+            </div>
+          </div>
+        </details>
+      </section>
+
+      <section class="stack" aria-labelledby="format-title">
+        <h2 class="section-title" id="format-title">Format and size</h2>
+        <div class="progress-row">
+          <div class="row"><span id="length-label">Length</span><span class="tc" id="length-text">{{ "%.1f"|format(length_s) }} of {{ cap_s }} seconds</span></div>
+          <progress id="length-bar" value="{{ [length_s, cap_s]|min }}" max="{{ cap_s }}" aria-labelledby="length-label"></progress>
+        </div>
+        <p class="notice notice-warn" id="cap-notice"{% if not over_cap %} hidden{% endif %}>{{ icon("alert") }}<span class="notice-body" id="cap-reason">{% if over_cap %}MP4 clips can be at most {{ cap_s }} seconds. This one is {{ "%.1f"|format(length_s) }} seconds. Remove a line or choose another format.{% endif %}</span></p>
+
+        <div class="field">
+          <span class="field-label" id="format-label">Format</span>
+          <div class="seg" role="radiogroup" aria-labelledby="format-label">
+            {% for value, name in (("mp4", "MP4"), ("webp", "WebP"), ("gif", "GIF")) %}
+            <label><input type="radio" name="format" value="{{ value }}"{% if value == "mp4" %} checked{% endif %}><span>{{ name }}</span></label>
+            {% endfor %}
+          </div>
+          <p class="field-help" id="format-help">{{ format_help.mp4 }}</p>
+        </div>
+        <div class="field">
+          <label class="field-label" for="preset">Size</label>
+          <div class="select">
+            <select class="input" id="preset" name="preset">
+              {% for p in presets %}
+              <option value="{{ p.name }}"{% if p.name == "universal" %} selected{% endif %}>{{ p.label }}{% if p.budget_bytes %} ({{ (p.budget_bytes / 1000000)|round|int }} MB){% endif %}</option>
+              {% endfor %}
+            </select>
+            {{ icon("chevron") }}
+          </div>
+          <p class="field-help">Discord fits a chat upload. Universal works in most apps. Small is for slow connections. Full keeps the most detail.</p>
+        </div>
+      </section>
+
+      <section class="stack" aria-labelledby="caption-title">
+        <h2 class="section-title" id="caption-title">Captions</h2>
+        <label class="switch"><span>Put words on the clip</span><input type="checkbox" role="switch" name="captions" id="captions" checked></label>
+        <details class="disclosure" id="caption-fields">
+          <summary>Change the words and their look {{ icon("chevron", "icon-sm") }}</summary>
+          <div class="stack caption-stack">
+            {% for box in boxes %}
+            {{ box_fields(loop.index0, box) }}
+            {% endfor %}
+            {{ style_fields(style) }}
+          </div>
+        </details>
+        <p class="field-help">Captions stay on the picture for the whole clip. They start as the first line.</p>
+      </section>
+
+      <section class="stack make-action" aria-labelledby="make-title">
+        <h2 class="visually-hidden" id="make-title">Make the clip</h2>
+        <div class="cluster">
+          <button class="btn btn-primary" type="button" id="make-clip"{% if over_cap %} disabled{% endif %} aria-describedby="cap-reason">{{ icon("clip") }}<span>Make clip</span></button>
+          <button class="btn" type="button" id="cancel-clip" hidden>{{ icon("close") }}<span>Cancel</span></button>
+        </div>
+        <p class="field-help"><kbd>Ctrl</kbd> + <kbd>Enter</kbd> makes the clip. <kbd>Esc</kbd> cancels it.</p>
+        <div class="progress-row" id="make-progress" hidden>
+          <div class="row"><span id="make-status">Making the clip</span><span class="tc" id="make-elapsed">0 s</span></div>
+          <progress aria-labelledby="make-status"></progress>
+        </div>
+        <div id="make-notice" role="alert"></div>
+      </section>
+    </div>
+  </form>
+  <script type="application/json" id="make-data">{{ data|tojson }}</script>
 </div>
 {% endblock %}
+{% block js %}<script type="module" src="{{ static('js/clip.js') }}"></script>{% endblock %}

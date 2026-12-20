@@ -1,0 +1,20 @@
+{#- The output bar shared by the builders and the saved item page. Import with:
+    {% from "_outputbar.html" import outputbar %}
+    share.js reveals Copy and Share by feature test; Save is a plain download link that works without script. -#}
+{% from "_ui.html" import icon %}
+{% macro outputbar(save_href, save_name, keep=True, static=False, copy_hint=True) %}
+<div class="output" data-output>
+  <div class="outputbar" role="group" aria-label="What to do with this picture">
+    <button class="btn" type="button" data-act="copy" hidden>{{ icon("copy") }}<span data-label>Copy</span></button>
+    <button class="btn" type="button" data-act="share" hidden>{{ icon("share") }}<span data-label>Share</span></button>
+    <a class="btn" data-act="save" href="{{ save_href }}" download="{{ save_name }}"{% if static %} data-static{% endif %}>{{ icon("download") }}<span data-label>Save</span></a>
+    {% if keep %}<button class="btn btn-primary" type="button" data-act="keep" hidden>{{ icon("saved") }}<span data-label>Keep</span></button>{% endif %}
+    <button class="btn" type="button" data-act="link">{{ icon("forward") }}<span data-label>Copy link</span></button>
+  </div>
+  {% if copy_hint %}<p class="field-help" data-role="hint" hidden>Copy needs HTTPS. Use Save, or press and hold the picture.</p>{% endif %}
+  <div class="field" data-role="linkfield" hidden>
+    <label class="field-label" for="link-field">Link to copy</label>
+    <input class="input" id="link-field" type="text" readonly>
+  </div>
+</div>
+{% endmacro %}

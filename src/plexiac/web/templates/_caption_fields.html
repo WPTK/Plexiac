@@ -1,0 +1,55 @@
+{#- Caption fields shared by the meme, strip and clip builders.
+    box_fields(i, box, prefix, removable): one caption box, fields numbered text-i, size-i, align-i, pos-i, x-i, y-i.
+    style_fields(style): capitals, outline and font, which apply to every box.
+    Rendered with i = "__N__" inside a <template>, make.js numbers a copy when "Add text" is pressed. -#}
+{% from "_ui.html" import icon %}
+
+{% macro box_fields(i, box, removable=False, prefix="", legend=None) %}
+{% set pid = prefix ~ i %}
+<fieldset class="capbox" data-box data-position="{{ box.position }}">
+  <legend data-legend>{{ legend or ("Top text" if box.position == "top" else "Bottom text" if box.position == "bottom" else "Text box") }}</legend>
+  <input type="hidden" name="{{ prefix }}pos-{{ i }}" value="{{ box.position }}">
+  <input type="hidden" name="{{ prefix }}x-{{ i }}" value="{{ box.x }}">
+  <input type="hidden" name="{{ prefix }}y-{{ i }}" value="{{ box.y }}">
+  <div class="field">
+    <label class="field-label" for="{{ prefix }}text-{{ i }}">Words</label>
+    <input class="input" type="text" id="{{ prefix }}text-{{ i }}" name="{{ prefix }}text-{{ i }}" value="{{ box.text }}" maxlength="300" autocomplete="off" enterkeyhint="done" data-text>
+  </div>
+  <div class="field">
+    <label class="field-label" for="{{ prefix }}size-{{ i }}">Size</label>
+    <div class="range-row"><input type="range" id="{{ prefix }}size-{{ i }}" name="{{ prefix }}size-{{ i }}" min="0.5" max="2.5" step="0.1" value="{{ box.size }}" data-size><output class="tc" for="{{ prefix }}size-{{ i }}">{{ "%.1f"|format(box.size|float) }}x</output></div>
+  </div>
+  <div class="field">
+    <span class="field-label" id="{{ prefix }}align-label-{{ i }}">Alignment</span>
+    <div class="seg" role="radiogroup" aria-labelledby="{{ prefix }}align-label-{{ i }}">
+      {% for value, name in (("left", "Left"), ("center", "Centre"), ("right", "Right")) %}
+      <label><input type="radio" name="{{ prefix }}align-{{ i }}" value="{{ value }}"{% if box.align == value %} checked{% endif %}><span>{{ name }}</span></label>
+      {% endfor %}
+    </div>
+  </div>
+  {% if box.position == "custom" or removable %}
+  <p class="field-help" data-move-help>Drag the marker on the picture to place this text, or select the marker and use the arrow keys.</p>
+  {% endif %}
+  {% if removable %}
+  <button class="btn btn-quiet btn-sm" type="button" data-remove-box>{{ icon("trash") }}<span>Remove this text</span></button>
+  {% endif %}
+</fieldset>
+{% endmacro %}
+
+{% macro style_fields(style) %}
+<fieldset class="capstyle">
+  <legend>Look of the text</legend>
+  <label class="switch"><span>Capital letters</span><input type="checkbox" role="switch" name="uppercase" value="1"{% if style.uppercase %} checked{% endif %} data-style="uppercase"></label>
+  <div class="field">
+    <label class="field-label" for="outline">Outline thickness</label>
+    <div class="range-row"><input type="range" id="outline" name="outline" min="0" max="20" step="1" value="{{ style.outline }}" data-style="outline"><output class="tc" for="outline">{{ style.outline }}</output></div>
+  </div>
+  <div class="field">
+    <span class="field-label" id="font-label">Letters</span>
+    <div class="seg" role="radiogroup" aria-labelledby="font-label">
+      <label><input type="radio" name="font" value="anton"{% if style.font == "anton" %} checked{% endif %} data-style="font"><span>Bold poster</span></label>
+      <label><input type="radio" name="font" value="noto"{% if style.font == "noto" %} checked{% endif %} data-style="font"><span>Plain</span></label>
+    </div>
+  </div>
+</fieldset>
+{% endmacro %}
