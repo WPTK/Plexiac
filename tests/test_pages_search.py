@@ -250,3 +250,19 @@ async def test_a_page_number_of_any_size_is_answered_as_a_page(site):
         assert answer.status_code == 200, page
         fragment = await site.get("/search", params={"q": "harbor", "page": page}, headers=HX)
         assert fragment.status_code == 200, page
+
+
+async def test_only_work_that_is_really_waiting_is_reported_as_still_indexing(site):
+    con = site.app.state.con
+    assert con.execute("SELECT COUNT(*) FROM job WHERE state = 'done'").fetchone()[0] > 0
+    page = await site.get("/search", params={"q": "ships"})
+    assert page.status_code == 200 and "Still indexing" not in page.text          # finished jobs are not waiting
+    library = con.execute("SELECT library_id FROM item LIMIT 1").fetchone()[0]
+    site.app.state.crawler.pause()             # so the jobs put back below stay waiting
+    con.execute("UPDATE job SET state = 'pending' WHERE item_id IN (SELECT id FROM item WHERE library_id = ?)", (library,))
+    con.execute("UPDATE library SET enabled = 0 WHERE id = ?", (library,))
+    con.commit()
+    assert "Still indexing" not in (await site.get("/search", params={"q": "ships"})).text   # nor is a library switched off
+    con.execute("UPDATE library SET enabled = 1 WHERE id = ?", (library,))
+    con.commit()
+    assert "Still indexing" in (await site.get("/search", params={"q": "ships"})).text

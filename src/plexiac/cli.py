@@ -42,11 +42,12 @@ def _sync(cfg: config.Config) -> int:
 
 def _index_status(cfg: config.Config) -> int:
     from plexiac.crawler.coverage import coverage
+    from plexiac.crawler.worker import WORKABLE
 
     con = db.open_database(cfg.db_path)
     try:
         libraries = coverage(con)
-        jobs = con.execute("SELECT lane, state, COUNT(*) FROM job GROUP BY lane, state ORDER BY lane, state").fetchall()
+        jobs = con.execute("SELECT j.lane, j.state, COUNT(*) " + WORKABLE + "GROUP BY j.lane, j.state ORDER BY j.lane, j.state").fetchall()
     finally:
         con.close()
     if not libraries:
