@@ -6,7 +6,7 @@ import httpx
 import pytest
 
 from plexiac import settings
-from plexiac.crawler.throttle import PACES, Decision, Smoother, decide, read_pressure
+from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.plex.client import PlexClient, parse_host_cpu
 
 
@@ -64,6 +64,9 @@ def test_never_a_pause_and_slowest_still_reads_one_file():
         load = rng.choice([None, rng.uniform(0, 100), 0, 100])
         d = decide(sessions, load, pace, blind=rng.random() < 0.2)
         assert d.action in ("full", "slowed", "slowest") and d.api is True
+        row = PACES[pace]
+        i = ORDER[d.action]
+        assert (d.files, d.readrate) == (row.files[i], row.readrate[i])      # the table, not a stray number
         assert d.files >= 1 and (d.action == "full" or d.readrate)
         if d.action == "slowest":
             assert d.files == 1

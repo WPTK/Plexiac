@@ -106,6 +106,7 @@ class Crawler:
         self._reason = ""
         self._why = ""
         self._sessions_ok = True
+        self._load_failing = False        # the last resource-statistics call failed: log the first failure, not each poll
         self._errors = 0
         self._error_delay_s = 5.0
 
@@ -211,9 +212,10 @@ class Crawler:
 
     async def _run_jobs(self, con: sqlite3.Connection, jobs: list[Claim], decision: Decision, readrate: float | None,
                         s: dict[str, Any]) -> None:
-        """Run the batch, polling sessions on their own timer. When reading drops from full speed to a slower level
-        the embedded extractions are cancelled and put back to pending, to restart at the new read rate; a step from
-        slowed to slowest lets them finish, as they still read. Api downloads in flight finish."""
+        """Run the batch, polling sessions on their own timer. The status sentence follows every change of level or
+        cause. When reading drops below the level the batch started at, the embedded extractions are cancelled and put
+        back to pending, to restart at the new read rate and file count. Api downloads in flight finish."""
+        shown = (decision.action, decision.why)
         tasks = {asyncio.create_task(self._process(con, c, readrate, s)): c for c in jobs}
         try:
             while True:
@@ -225,8 +227,10 @@ class Crawler:
                     break
                 await self._poll_sessions(s, force=True)
                 now = self._decision(s)
-                if _leaves_full(now, decision):
+                if (now.action, now.why) != shown:
+                    shown = (now.action, now.why)
                     self._announce(now)
+                if ORDER[now.action] > ORDER[decision.action]:
                     for t, c in tasks.items():
                         if c.lane == "embedded" and not t.done():
                             t.cancel()
@@ -274,10 +278,13 @@ class Crawler:
         unknown. Never raises."""
         try:
             load = await self._client.host_cpu()
+            self._load_failing = False
             if load is not None:
                 return load
         except Exception as e:
-            log.warning("could not read Plex resource statistics: %s", e)
+            if not self._load_failing:
+                log.warning("could not read Plex resource statistics: %s", e)
+            self._load_failing = True
         return await asyncio.to_thread(read_pressure)
 
     async def _refresh_vocab(self) -> None:
@@ -484,11 +491,6 @@ class Crawler:
         else:
             delay = self._backoff[min(attempts, len(self._backoff)) - 1] if self._backoff else 0.0
             self._retry_at[item_id] = time.monotonic() + delay
-
-
-def _leaves_full(now: Decision, before: Decision) -> bool:
-    """True when reading drops from full speed to a slower level (the read rate in flight is then out of date)."""
-    return before.action == "full" and ORDER[now.action] > ORDER["full"]
 
 
 def open_connection(cfg: Config) -> sqlite3.Connection:
