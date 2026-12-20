@@ -331,6 +331,44 @@ class TestGoodInputsStillWork:
         await runner.run(["-f", "lavfi", "-i", "testsrc2=size=64x64:rate=1", "-frames:v", "1", "-f", "null", "-"],
                          weight_mb=10, timeout_s=20)
 
+    # (file name, generator arguments). A container missing from `MEDIA_FORMATS` fails here; a build without the
+    # encoder or muxer skips that row. -g 5 gives short files a keyframe to seek to.
+    CONTAINERS = (
+        ("a.mkv", ["-c:v", "mpeg4"]), ("a.webm", ["-c:v", "libvpx"]), ("a.mp4", ["-c:v", "mpeg4"]),
+        ("a.mov", ["-c:v", "mpeg4"]), ("a.m4v", ["-c:v", "mpeg4", "-f", "mp4"]), ("a.3gp", ["-c:v", "h263", "-s", "176x144"]),
+        ("a.avi", ["-c:v", "mpeg4"]), ("a.divx", ["-c:v", "mpeg4", "-f", "avi"]),
+        ("a.ts", ["-c:v", "mpeg2video", "-g", "5"]), ("a.m2ts", ["-c:v", "mpeg2video", "-g", "5", "-f", "mpegts",
+                                                                 "-mpegts_m2ts_mode", "1"]),
+        ("a.mpg", ["-c:v", "mpeg2video", "-g", "5", "-f", "mpeg"]), ("a.vob", ["-c:v", "mpeg2video", "-g", "5", "-f", "vob"]),
+        ("a.flv", ["-c:v", "flv"]), ("a.wmv", ["-c:v", "wmv2"]), ("a.asf", ["-c:v", "wmv2", "-f", "asf"]),
+        ("a.ogv", ["-c:v", "libtheora"]), ("a.ogm", ["-c:v", "libtheora", "-f", "ogg"]),
+        ("a.rm", ["-c:v", "rv20", "-s", "176x144"]), ("a.mxf", ["-c:v", "mpeg2video", "-pix_fmt", "yuv422p", "-b:v", "1M",
+                                                              "-g", "5"]),
+        ("a.dv", ["-vf", "scale=720:480,setsar=8/9", "-r", "30000/1001", "-c:v", "dvvideo", "-pix_fmt", "yuv411p",
+                  "-f", "dv"]),
+        ("a.nut", ["-c:v", "mpeg4"]), ("a.wtv", ["-c:v", "mpeg2video", "-g", "5", "-f", "wtv"]),
+        ("a.ivf", ["-c:v", "libvpx"]), ("a.m2v", ["-c:v", "mpeg2video", "-g", "5", "-f", "mpeg2video"]),
+        ("a.gxf", ["-c:v", "mpeg2video", "-g", "5", "-s", "720x576", "-r", "25"]),
+        ("a.y4m", ["-c:v", "rawvideo", "-pix_fmt", "yuv420p", "-f", "yuv4mpegpipe"]),
+    )
+
+    @pytest.mark.parametrize(("name", "gen"), CONTAINERS, ids=[c[0] for c in CONTAINERS])
+    async def test_a_generated_container_is_probed_and_decoded_through_the_guard(self, tmp_path, name, gen) -> None:
+        path = tmp_path / name
+        made = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i",
+                               "testsrc2=size=320x240:rate=25:duration=3", *gen, "-y", str(path)], capture_output=True)
+        if made.returncode or not path.is_file():
+            pytest.skip("this FFmpeg build cannot make that container")
+        runner = Runner(workers=1)
+        data = await runner.probe_json(["-show_streams", "-i", str(path)])
+        assert data["streams"], name
+        await runner.run(["-ss", "1", "-i", str(path), "-frames:v", "1", "-f", "null", "-"], weight_mb=50, timeout_s=30)
+
+    def test_no_container_that_can_name_another_file_or_an_address_is_allowed(self) -> None:
+        allowed = set(runner_module.MEDIA_FORMATS.split(","))
+        assert not allowed & {"hls", "dash", "concat", "image2", "image2pipe", "sdp", "rtp", "rtsp", "imf", "dvdvideo",
+                              "avisynth", "vobsub", "webm_dash_manifest", "ffmetadata", "lavfi", "data"}
+
     async def test_three_inputs_all_work_with_the_guard(self, tmp_path) -> None:
         """The media, the palette and the caption are three inputs of one command: each has its own whitelist."""
         src = tmp_path / "s.mkv"

@@ -29,7 +29,16 @@ _FFPROBE_PREFIX = ["-hide_banner", "-loglevel", "error"]   # ffprobe has no -nos
 #    reference other files (HLS, DASH, concat scripts, image sequences, SDP) are not on the list, so a playlist
 #    renamed `.mkv` is refused outright. The mov family's external data references are off by default (`enable_drefs`).
 PROTOCOLS = "file,pipe"
-MEDIA_FORMATS = "matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,mpegts,mpeg,avi,asf,ogg,flv,mpegvideo,h264,hevc"
+# Every single-file video container FFmpeg can demux and that cannot name another file or an address. Left off on
+# purpose: hls, dash, concat, image2, image2pipe, sdp, rtp, rtsp, imf, dvdvideo, avisynth, vobsub, webm_dash_manifest,
+# ffmetadata (they reference other files or open addresses) and the audio-only, subtitle-only and image-pipe demuxers.
+MEDIA_FORMATS = ",".join((
+    "matroska,webm", "mov", "mp4", "m4a", "3gp", "3g2", "mj2",                       # the Matroska and mov families
+    "mpegts", "mpegtsraw", "mpeg", "mpegvideo", "avi", "asf", "asf_o", "ogg", "flv", "live_flv",
+    "rm", "mxf", "dv", "nut", "wtv", "gxf", "lxf", "ty", "pva", "nsv", "nuv", "swf", "ivf", "thp", "bink", "smk",
+    "yuv4mpegpipe", "mjpeg", "mjpeg_2000", "dnxhd",                                  # containers and intra-frame files
+    "h261", "h263", "h264", "hevc", "vvc", "evc", "av1", "obu", "m4v", "vc1", "vc1test", "cavsvideo", "avs2", "avs3",
+    "dirac"))                                                                        # raw elementary streams
 IMAGE_FORMATS = "image2,png_pipe"       # the palette and the caption overlay
 SYNTHETIC_FORMATS = "lavfi"             # start-up self-test source
 
