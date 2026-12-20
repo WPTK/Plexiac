@@ -258,7 +258,8 @@ class Searcher:
         for kind in ("movie", "episode"):
             totals[kind] = sum(e["lines"] for e in entries if e["kind"] == kind)
         return {"unit": "lines" if counted else "titles",
-                "titles": entries[:TITLE_LIST_MAX], "totals": totals}
+                "titles": entries[:TITLE_LIST_MAX], "totals": totals,
+                "cut": len(entries) > TITLE_LIST_MAX, "limit": TITLE_LIST_MAX}
 
     def lines(self, text: str, item_id: int, *, prefix: bool = False, exact: bool = False, limit: int = 36) -> dict:
         """Every matching line of one item, the first `limit`: {"mode", "used_text", "total", "lines": [Occurrence]}.

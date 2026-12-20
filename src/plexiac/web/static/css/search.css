@@ -62,7 +62,7 @@
     border-radius: 8px; color: var(--muted); font-weight: var(--fw-2); transition: background-color .12s, color .12s; }
   .seg label input:checked + span { background: var(--raise); color: var(--text); }
   .seg label input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
-  @media (pointer: coarse) { .seg label span { min-height: 44px; } }
+  @media (pointer: coarse), (max-width: 699.98px) { .seg label span { min-height: 44px; } }
   .sheet .picks { overflow: auto; min-height: 0; flex: 1 1 auto; }
   .picks li[hidden] { display: none; }
   .picks input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
@@ -75,5 +75,7 @@
 @layer utilities {
   @media (forced-colors: active) {
     .q input { border: 1px solid FieldText; }
+    .seg label span { border: 1px solid transparent; }
+    .seg label input:checked + span { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -3px; }
   }
 }

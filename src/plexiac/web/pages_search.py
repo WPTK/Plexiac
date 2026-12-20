@@ -144,13 +144,15 @@ def _cell(request: Request, item: dict, occ: dict, *, n_lines: int = 1, line_url
             "tc": timecode(occ["start"]) if time_label else ""}
 
 
-def _hit_cell(request: Request, h: dict, q: str) -> dict | None:
+def _hit_cell(request: Request, h: dict, q: str, *, prefix: bool = False, exact_param: bool = False) -> dict | None:
     item, best = h.get("item"), h.get("best")
     if not item or not best:
         return None
     more = h.get("more") or []
     n_lines = max(1 + len(more), int(h.get("occurrences") or 1))
-    line_url = _link(request, q, {}, item=item["id"]) if n_lines > 1 else ""
+    # The lines page must resolve the words as the search that drew this cell did (stem, exact), or it finds nothing.
+    line_url = (_link(request, q, {}, item=item["id"], prefix=1 if prefix else None, exact=1 if exact_param else None)
+                if n_lines > 1 else "")
     return _cell(request, item, _occurrence(best), n_lines=n_lines, line_url=line_url)
 
 
@@ -233,6 +235,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
     suggestion = res.get("suggestion")
     if suggestion and not exact:
         view["suggestion"] = {"text": suggestion["text"], "url": _link(request, suggestion["text"], filters)}
+    cell_prefix, cell_exact = prefix, exact_param
     if not res["hits"] and q:
         # Nothing for the words as typed: try a looser search, and say so on the page.
         for loose_exact, loose_prefix in ((False, prefix), (False, True)):
@@ -245,11 +248,12 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
                 break
             if loose["hits"]:
                 res, corrected = loose, loose["mode"] == "corrected"
+                cell_prefix, cell_exact = loose_prefix, False
                 break
         view["nothing"] = True
     if corrected and not view.get("nothing"):
         view["corrected"] = {"used": res["used_text"], "url": _link(request, '"' + q.replace('"', "") + '"', filters)}
-    view["hits"] = [c for c in (_hit_cell(request, h, q) for h in res["hits"]) if c]
+    view["hits"] = [c for c in (_hit_cell(request, h, q, prefix=cell_prefix, exact_param=cell_exact) for h in res["hits"]) if c]
     total = res["total_items"] if view["hits"] else 0
     view["total"] = total
     view["shown"] = (first - 1) * PAGE_SIZE + len(view["hits"])
@@ -426,7 +430,8 @@ async def filter_page(request: Request) -> Response:
     shown = sum(t["lines"] for t in counts["titles"] if t["value"] in chosen) if chosen else totals.get(kind or "all", 0)
     ctx = {"q": q, "kind": kind, "chosen": chosen, "others": others, "unit": counts["unit"], "totals": totals,
            "titles": counts["titles"], "shown": shown, "back": _link(request, q, filters),
-           "exact": exact_param, "title": "Filter"}
+           "exact": exact_param, "title": "Filter", "failed": counts.get("failed", False),
+           "cut": counts.get("cut", False), "limit": counts.get("limit", 0)}
     fragment = _is_fragment(request) or request.query_params.get("fragment") in ("1", "true")
     if fragment:
         return _vary(render(request, "_filter.html", page=False, **ctx))
@@ -440,7 +445,7 @@ def _title_counts(request: Request, q: str, filters: dict[str, list[str]], prefi
         return request.app.state.searcher.title_counts(q, filters, prefix=prefix, exact=exact)
     except Exception:
         log.exception("could not list the titles")
-        return {"unit": "lines", "titles": [], "totals": {"all": 0, "movie": 0, "episode": 0}}
+        return {"unit": "lines", "titles": [], "totals": {"all": 0, "movie": 0, "episode": 0}, "failed": True}
 
 
 # ---- Random and the old scene address -------------------------------------------------------------------------------

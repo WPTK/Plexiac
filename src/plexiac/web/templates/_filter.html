@@ -20,4 +20,6 @@
 <li data-kind="{{ t.kind }}" data-lines="{{ t.lines }}" data-name="{{ t.value|lower }}"{% if kind and t.kind != kind %} hidden{% endif %}><label><input type="checkbox" name="f.title" value="{{ t.value }}" form="filter-form"{% if t.value in chosen %} checked{% endif %}> <span dir="auto">{{ t.value }}</span><span class="n">{{ t.lines }}</span></label></li>
 {% endfor %}
 </ul>
+{% if failed %}<p class="aside">Could not list the titles. Close and open Filter again.</p>
+{% elif cut %}<p class="aside">Only the {{ "{:,}".format(limit) }} titles with the most lines are listed.</p>{% endif %}
 <footer><a class="btn" href="{{ back }}" data-clear>Clear</a><button class="btn main" type="submit" form="filter-form" data-show>Show {{ "{:,}".format(shown) }} {{ unit if shown != 1 else unit[:-1] }}</button></footer>

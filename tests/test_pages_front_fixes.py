@@ -9,6 +9,16 @@ import re
 from plexiac.web import pages_make
 from test_pages_make import _add_item, _keep, env  # noqa: F401  (env is a fixture)
 
+ARABIC = "مرحبا بالعالم"
+
+
+async def test_an_arabic_line_is_marked_in_the_clip_lines(env):
+    client, app, _, _ = env
+    item = _add_item(app.state.con, "Arabic Harbor", cues=[(1000, 3000, ARABIC)])
+    clip = (await client.get(f"/make/clip?item={item}&start=1000&end=3000")).text
+    assert f'<span dir="auto">{ARABIC}</span>' in clip
+
+
 # ---- F6: Save without script -------------------------------------------------------------------------------------
 
 async def test_save_without_script_downloads_the_captioned_picture(env, monkeypatch):

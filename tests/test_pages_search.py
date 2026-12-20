@@ -184,6 +184,22 @@ async def test_a_title_with_more_matching_lines_has_an_n_lines_link_to_that_titl
     assert n == "3" and href.startswith("/search?") and "q=never+trust+a+robot" in href and re.search(r"item=\d+", href)
 
 
+async def test_an_n_lines_link_from_a_looser_search_keeps_the_stem_so_its_lines_are_found(site):
+    stem = "never trust a rob"                      # nothing as typed; the page falls back to a stem search
+    html = (await site.get("/search", params={"q": stem})).text
+    href = re.search(r'<a class="lk" href="([^"]+)">3 lines</a>', html).group(1).replace("&amp;", "&")
+    assert "prefix=1" in href
+    assert len(cells((await site.get(href)).text)) == 3
+    typed = (await site.get("/search", params={"q": stem, "prefix": "1"})).text
+    assert "prefix=1" in re.search(r'<a class="lk" href="([^"]+)">3 lines</a>', typed).group(1)
+
+
+async def test_an_n_lines_link_keeps_exact_when_the_search_was_exact_without_quotes(site):
+    html = (await site.get("/search", params={"q": ROBOT, "exact": "1"})).text
+    href = re.search(r'<a class="lk" href="([^"]+)">3 lines</a>', html).group(1).replace("&amp;", "&")
+    assert "exact=1" in href and len(cells((await site.get(href)).text)) == 3
+
+
 async def test_lines_view_lists_every_line_of_one_title_with_the_title_as_a_chip(site):
     first = (await site.get("/search", params={"q": ROBOT}, headers=HX)).text
     href = re.search(r'<a class="lk" href="([^"]+)">', first).group(1).replace("&amp;", "&")
@@ -369,6 +385,22 @@ async def test_the_filter_page_works_without_script(site):
     assert 'href="/search?q=ships"' in r.text                                  # the back arrow
 
 
+async def test_the_filter_sheet_says_when_its_list_is_cut_and_when_it_failed(site, monkeypatch):
+    from plexiac.index import search as index_search
+    full = (await site.get("/search/filter", params={"q": "the", "fragment": "1"})).text
+    assert "titles with the most lines" not in full and "Could not list" not in full
+    monkeypatch.setattr(index_search, "TITLE_LIST_MAX", 1)
+    cut = (await site.get("/search/filter", params={"q": "the", "fragment": "1"})).text
+    assert "Only the 1 titles with the most lines are listed." in cut and cut.count("<li ") == 1
+    monkeypatch.undo()
+
+    def boom(*a, **k):
+        raise RuntimeError("no")
+    monkeypatch.setattr(site.app.state.searcher, "title_counts", boom)
+    failed = (await site.get("/search/filter", params={"q": "the", "fragment": "1"})).text
+    assert "Could not list the titles." in failed
+
+
 async def test_titles_with_no_line_count_are_counted_as_titles(site):
     html = (await site.get("/search/filter", params={"q": "look ships", "fragment": "1"})).text
     assert 'data-unit="titles"' in html and re.search(r">Show \d+ titles?<", html)
@@ -395,15 +427,27 @@ async def test_random_goes_to_a_line_of_a_searchable_title(site):
     assert len(seen) > 1
 
 
-async def test_random_never_reads_every_line(site):
+async def test_random_never_scans_the_lines_or_the_title_table(site, monkeypatch):
     statements: list[str] = []
-    con = site.app.state.readers.get()
-    con.set_trace_callback(statements.append)
-    try:
+    readers = site.app.state.readers
+    real_get = readers.get
+
+    def traced():                       # the handler reads on a worker thread, so trace the connection it is given
+        con = real_get()
+        con.set_trace_callback(statements.append)
+        return con
+    monkeypatch.setattr(readers, "get", traced)
+    for _ in range(3):
         await site.get("/random", follow_redirects=False)
-    finally:
-        con.set_trace_callback(None)
-    assert not [s for s in statements if re.search(r"FROM cue\b(?![^;]*WHERE)", s, re.S | re.I)], statements
+    monkeypatch.undo()
+    con = real_get()
+    con.set_trace_callback(None)
+    assert statements
+    for sql in {s for s in statements if re.match(r"\s*SELECT", s, re.I)}:
+        if "?" in sql or "%" in sql:
+            continue
+        plan = " ".join(r[3] for r in con.execute("EXPLAIN QUERY PLAN " + sql).fetchall())
+        assert not re.search(r"SCAN (cue|item)(?! USING)", plan), (sql, plan)
 
 
 async def test_random_with_nothing_searchable_goes_to_start(site):
@@ -541,8 +585,13 @@ async def test_a_hit_after_an_offset_uses_the_shifted_time(site):
     frame2 = int(re.search(rf"api/frame\?item={item}&amp;t=(\d+)", after).group(1))
     assert item2 == item and (mid2, frame2) == (mid + 500, frame + 500) and frame == mid
     assert (await site.get("/api/search", params={"q": "robot"})).json()["hits"][0]["best"]["start_ms"] == api0 + 500
-    random_t = [int(re.search(r"t=(\d+)", (await site.get("/random", follow_redirects=False)).headers["location"]).group(1)) for _ in range(1)]
-    assert random_t
+    con = site.app.state.con
+    for _ in range(8):                       # Random uses the shifted time too: its t lies inside a shifted cue
+        loc = (await site.get("/random", follow_redirects=False)).headers["location"]
+        rid, rt = (int(x) for x in re.fullmatch(r"/edit/(\d+)\?t=(\d+)", loc).groups())
+        shift = con.execute("SELECT sub_offset_ms FROM item WHERE id = ?", (rid,)).fetchone()[0] or 0
+        assert con.execute("SELECT 1 FROM cue WHERE item_id = ? AND start_ms + ? <= ? AND end_ms + ? >= ?",
+                           (rid, shift, rt, shift, rt)).fetchone()
 
 
 async def test_a_numbered_page_past_the_search_api_limit_still_draws_every_page(site, monkeypatch):
@@ -554,8 +603,12 @@ async def test_a_numbered_page_past_the_search_api_limit_still_draws_every_page(
 async def test_a_page_number_past_the_cap_draws_that_page_alone_and_counts_from_it(site, monkeypatch):
     monkeypatch.setattr(pages_search, "PAGE_SIZE", 1)
     monkeypatch.setattr(pages_search, "MAX_THROUGH_PAGES", 1)
-    html = (await site.get("/search", params={"q": ROBOT, "page": "2"})).text
-    assert html.count('class="hit"') == 1 and "Show more" not in html     # page 2 of 2 alone, not pages 1 and 2
+    html = (await site.get("/search", params={"q": "the"})).text
+    total = int(re.search(r"1 of (\d+)", html).group(1))
+    assert total >= 3
+    page2 = (await site.get("/search", params={"q": "the", "page": "2"})).text       # past the cap: page 2 alone, not pages 1 and 2
+    assert page2.count('class="hit"') == 1 and f"2 of {total}" in page2 and "1 of" not in page2
+    assert re.search(r'href="[^"]*page=3', page2)         # the no-script Show more link advances from page 2
 
 
 async def test_the_search_box_keeps_the_title_a_lines_page_is_narrowed_to(site):
