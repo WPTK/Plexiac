@@ -69,6 +69,7 @@ async def start_media(app: Any, cfg: Config) -> None:
     await asyncio.to_thread(cache.reconcile)
     app.state.media = MediaContext(cfg, connect, runner, cache, paths.resolver(cfg, connect))
     app.state.media_tasks = set()
+    app.state.media_closing = False
     app.state.media_selftest = asyncio.create_task(_probe_vulkan(app, runner))
 
 
@@ -81,6 +82,7 @@ async def cancel_media_work(app: Any) -> None:
     media = getattr(app.state, "media", None)
     if media is None:
         return
+    app.state.media_closing = True               # from here _serve starts no new work, so the list below is complete
     await media.crops.close()
     tasks = [t for t in (getattr(app.state, "media_selftest", None), *getattr(app.state, "media_tasks", ())) if t]
     for task in tasks:

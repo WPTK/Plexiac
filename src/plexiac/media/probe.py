@@ -246,8 +246,8 @@ async def crop(ctx: MediaContext, item_id: int) -> str | None:
     f, stored = known
     if stored is not None:
         return stored or None
-    try:                                               # one detection per item, whoever asks (a preview's background run too)
-        return await ctx.flights.run(f"crop-detect:{item_id}", lambda: _detect_and_save(ctx, item_id, f))
+    try:                                               # one detection per file version, whoever asks (a preview's background run too)
+        return await ctx.flights.run(f"crop-detect:{item_id}:{f.fingerprint}", lambda: _detect_and_save(ctx, item_id, f))
     except FFmpegError:
         return None
 
