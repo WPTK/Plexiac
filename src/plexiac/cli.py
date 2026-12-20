@@ -5,16 +5,14 @@ import argparse
 import asyncio
 import sys
 
-from plexiac import config, db
+from plexiac import config, db, startup
 
 
 def _serve(cfg: config.Config) -> int:
-    import uvicorn
-
+    from plexiac import lifecycle
     from plexiac.web.app import create_app
-    # uvicorn handles SIGTERM and SIGINT by running the app's shutdown, which stops the crawler cleanly.
-    uvicorn.run(create_app(cfg), host=cfg.host, port=cfg.port, log_level="info")
-    return 0
+    # A stop signal cancels the renders, then runs the app's shutdown (which stops the crawler cleanly), then exits 0.
+    return lifecycle.serve(create_app(cfg), host=cfg.host, port=cfg.port)
 
 
 def _sync(cfg: config.Config) -> int:
@@ -70,7 +68,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="plexiac", description="Search the dialogue of a Plex library.")
     parser.add_argument("command", choices=COMMANDS)
     args = parser.parse_args(argv)
-    return COMMANDS[args.command](config.load())
+    cfg = config.load()
+    if args.command in ("serve", "sync"):
+        problem = startup.check_data_dir(cfg)
+        if problem:
+            print(problem, file=sys.stderr)
+            return startup.EX_CONFIG
+    return COMMANDS[args.command](cfg)
 
 
 if __name__ == "__main__":
