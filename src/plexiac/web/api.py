@@ -16,6 +16,7 @@ from plexiac import models, settings, version
 from plexiac.crawler.coverage import bucket_items, coverage
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.db import transaction
+from plexiac.index import timing
 from plexiac.web.params import Whole
 
 router = APIRouter()
@@ -123,7 +124,7 @@ def cues(request: Request, item_id: Whole, around: Whole = 0, radius: Whole = 5)
     rows = con.execute("SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? AND seq BETWEEN ? AND ? "
                        "ORDER BY seq", (item_id, around - radius, around + radius))
     return {"item_id": item_id, "around": around,
-            "cues": [{"seq": c["seq"], "start_ms": c["start_ms"] + off, "end_ms": c["end_ms"] + off,
+            "cues": [{"seq": c["seq"], "start_ms": timing.shown(c["start_ms"], off), "end_ms": timing.shown(c["end_ms"], off),
                       "text": c["text"]} for c in rows]}
 
 

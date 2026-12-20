@@ -7,6 +7,7 @@ import numpy as np
 
 from .. import textnorm
 from ..models import CueText, Occurrence
+from . import timing
 
 
 class _Transcript:
@@ -18,8 +19,7 @@ class _Transcript:
         self.norm: str = row["norm"] if row else ""
         self.starts = np.frombuffer(row["starts"], "<i4") if row else np.empty(0, "<i4")
         self.seqs = np.frombuffer(row["seqs"], "<i4") if row else np.empty(0, "<i4")
-        off = con.execute("SELECT sub_offset_ms FROM item WHERE id = ?", (item_id,)).fetchone()
-        self.offset_ms = off[0] if off else 0
+        self.offset_ms = timing.item_offset(con, item_id)
 
     def cue_index(self, char_pos: np.ndarray) -> np.ndarray:
         """Index (into starts and seqs) of the cue each character position falls in."""
@@ -46,12 +46,12 @@ class _Transcript:
             per_cue = textnorm.find_marks(texts, words, prefix=prefix, near=near)
             cues, joined, shift = [], [], 0
             for s, text, marks in zip(seqs, texts, per_cue, strict=True):
-                cues.append(CueText(s, rows[s]["start_ms"] + self.offset_ms, rows[s]["end_ms"] + self.offset_ms,
-                                    text, tuple(marks)))
+                cues.append(CueText(s, timing.shown(rows[s]["start_ms"], self.offset_ms),
+                                    timing.shown(rows[s]["end_ms"], self.offset_ms), text, tuple(marks)))
                 joined += [(a + shift, b + shift) for a, b in marks]
                 shift += textnorm.utf16_offset(text, len(text)) + 1      # the joining space
-            out.append(Occurrence(seq=seqs[0], seq_end=seqs[-1], start_ms=first["start_ms"] + self.offset_ms,
-                                  end_ms=last["end_ms"] + self.offset_ms, text=" ".join(texts),
+            out.append(Occurrence(seq=seqs[0], seq_end=seqs[-1], start_ms=timing.shown(first["start_ms"], self.offset_ms),
+                                  end_ms=timing.shown(last["end_ms"], self.offset_ms), text=" ".join(texts),
                                   marks=tuple(joined), cues=tuple(cues)))
         return out
 

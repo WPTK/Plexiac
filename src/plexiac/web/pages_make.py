@@ -21,6 +21,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from pydantic import ValidationError
 
 from plexiac import settings
+from plexiac.index import timing
 from plexiac.media import clip as clips
 from plexiac.media import history
 from plexiac.web import api, api_media
@@ -103,11 +104,10 @@ def _load(request: Request, item_id: int, t: int, radius: int) -> dict[str, Any]
     info = api.item(request, item_id)
     con = api._read(request)
     offset = info["sub_offset_ms"] or 0
-    row = con.execute("SELECT seq FROM cue WHERE item_id = ? AND start_ms + ? <= ? ORDER BY seq DESC LIMIT 1",
-                      (item_id, offset, t)).fetchone()
-    if row is None:
+    around = timing.seq_at(con, item_id, t, offset)
+    if around is None:
         row = con.execute("SELECT MIN(seq) AS seq FROM cue WHERE item_id = ?", (item_id,)).fetchone()
-    around = row["seq"] if row is not None and row["seq"] is not None else None
+        around = row["seq"] if row is not None and row["seq"] is not None else None
     lines = api.cues(request, item_id, around=around, radius=radius)["cues"] if around is not None else []
     return {"info": info, "cues": lines, "limits": _limits(con)}
 

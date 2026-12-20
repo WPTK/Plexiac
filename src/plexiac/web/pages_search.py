@@ -15,6 +15,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
 from plexiac import models
+from plexiac.index import timing
 from plexiac.web import api
 from plexiac.web.params import Whole
 from plexiac.web.render import env, render, url
@@ -333,11 +334,12 @@ def _scene_data(request: Request, item_id: int, t: int) -> dict:
         raise HTTPException(404, "That episode or film is not in the index.") from None
     con: sqlite3.Connection = request.app.state.readers.get()
     off = item["sub_offset_ms"] or 0
-    row = con.execute("SELECT seq FROM cue WHERE item_id = ? AND start_ms + ? <= ? ORDER BY seq DESC LIMIT 1",
-                      (item_id, off, t)).fetchone() or con.execute(
-        "SELECT seq FROM cue WHERE item_id = ? ORDER BY seq LIMIT 1", (item_id,)).fetchone()
-    around = row["seq"] if row else 0
-    cues = api.cues(request, item_id, around, CUE_RADIUS)["cues"] if row else []
+    around = timing.seq_at(con, item_id, t, off)
+    if around is None:
+        first = con.execute("SELECT seq FROM cue WHERE item_id = ? ORDER BY seq LIMIT 1", (item_id,)).fetchone()
+        around = first["seq"] if first else None
+    cues = api.cues(request, item_id, around, CUE_RADIUS)["cues"] if around is not None else []
+    around = around or 0
     current = next((c["seq"] for c in cues if c["seq"] == around), None)
     for c in cues:
         c["mid"] = (c["start_ms"] + c["end_ms"]) // 2
