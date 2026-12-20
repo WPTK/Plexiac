@@ -301,6 +301,10 @@ def visit(browser, base: str, case: PageCase, *, width: int, height: int, scheme
     options: dict = {"viewport": {"width": width, "height": height}, "color_scheme": scheme, "device_scale_factor": 1}
     if mobile:
         options.update(has_touch=True, is_mobile=True)
+    if theme:
+        # The theme is swapped after the load, which would start colour transitions. Reduced motion switches
+        # transitions off in the shell, so what is measured is the theme's colours and never a frame in between.
+        options.update(reduced_motion="reduce")
     context = browser.new_context(**options)
     page = context.new_page()
     page.set_default_timeout(15_000)
