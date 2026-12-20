@@ -5,6 +5,7 @@
 
 import { fetchBlob, fetchJSON, fetchText } from "./net.js";
 import { initOutputBar } from "./share.js";
+import { fileStem, safeFileName } from "./make-core.js";
 import { register } from "./keys.js";
 import { announce } from "./ui.js";
 
@@ -26,7 +27,7 @@ const name = scene.dataset.name || "frame";
 let bar = null;               // the output bar, set up at the end of this file
 let t = Number(scene.dataset.t) || 0;
 let accurateTimer = 0;
-let accurateBlob = null;      // the accurate picture for the current t, for Copy / Share / Save
+let exportCache = null;       // { t, promise }: the full frame for one moment, shared by Copy, Share, Save and the early fetch
 let shownUrl = null;
 let cueRange = currentRange();
 
@@ -37,6 +38,16 @@ function tc(ms) {
 }
 const frameSrc = (ms, extra) => `${frameUrl}?item=${itemId}&t=${ms}${extra}`;
 
+/** The full-size frame for `ms`, fetched once per moment. What is shown is a 720 px preview; what is shared is this. */
+function exportFrame(ms) {
+  if (exportCache?.t !== ms) {
+    const promise = fetchBlob(frameSrc(ms, ""), { key: "frame-export" });
+    exportCache = { t: ms, promise };
+    promise.catch(() => { if (exportCache?.promise === promise) exportCache = null; });
+  }
+  return exportCache.promise;
+}
+
 function show(blob) {
   const url = URL.createObjectURL(blob);
   img.src = url;
@@ -45,7 +56,6 @@ function show(blob) {
 }
 
 async function loadFrame(ms) {
-  accurateBlob = null;
   box.setAttribute("aria-busy", "true");
   errorBox.hidden = true;
   clearTimeout(accurateTimer);
@@ -58,9 +68,9 @@ async function loadFrame(ms) {
     try {
       const blob = await fetchBlob(frameSrc(ms, "&h=720"), { key: "frame-accurate" });
       if (ms !== t) return;
-      accurateBlob = blob;
       show(blob);
       box.removeAttribute("aria-busy");
+      if (bar?.wants()) bar.prepare(exportFrame(ms));       // the moment has settled: have the shareable frame ready
     } catch (e) {
       if (e.aborted) return;
       box.removeAttribute("aria-busy");
@@ -83,9 +93,7 @@ function updateLinks() {
   const clip = $("#act-clip");
   const range = currentRange() ?? [t, t + 3000];
   clip.href = clip.href.replace(/start=\d+&end=\d+/, `start=${range[0]}&end=${range[1]}`);
-  const fileName = `${name} ${tc(t)}.jpg`.replace(/[\\/:*?"<>|]/g, "-");
-  $('[data-act="save"]').href = frameSrc(t, "");
-  bar?.update({ fileName });
+  bar?.update({ fileName: safeFileName(fileStem(name, t), "jpg"), saveHref: frameSrc(t, "") });
   const url = new URL(location.href);
   url.searchParams.set("t", String(t));
   history.replaceState(null, "", url);
@@ -110,6 +118,7 @@ function moveTo(ms, { cues = true } = {}) {
   ms = clamp(ms);
   if (ms === t) return;
   t = ms;
+  bar?.invalidate();
   updateLinks();
   loadFrame(t);
   if (cues && !(cueRange && t >= cueRange[0] && t <= cueRange[1])) refreshCues();
@@ -191,6 +200,7 @@ if (timing) {
         announce(errorEl.textContent);
       } finally {
         for (const b of buttons) b.disabled = false;
+        button.focus();                  // the pressed button lost focus when it was disabled
       }
     });
   }
@@ -216,10 +226,12 @@ for (const [key, id] of [["m", "act-meme"], ["s", "act-strip"], ["c", "act-clip"
 
 // ---- the bare frame: Copy, Share, Save, Copy link (the same output bar the builders use) -----------------------------
 bar = initOutputBar($("[data-output]"), {
-  getBlob: () => accurateBlob ?? fetchBlob(frameSrc(t, ""), { key: "frame-export" }),
-  fileName: `${name} ${tc(t)}.jpg`, mime: "image/jpeg",
+  getBlob: () => exportFrame(t),
+  fileName: safeFileName(fileStem(name, t), "jpg"), mime: "image/jpeg",
   linkUrl: () => `${base}scene/${itemId}?t=${t}`,
 });
+
+if (bar.wants()) bar.prepare(exportFrame(t));
 
 // the real frame rate, so a frame step is exactly one frame
 fetchJSON(`${base}api/items/${itemId}/media`, { key: "item-media", retries: 0 })

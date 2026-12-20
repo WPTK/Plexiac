@@ -209,15 +209,20 @@ async def test_unmapped_and_unknown_items(con, runner) -> None:
 # --- crop -------------------------------------------------------------------------------------------------------
 
 class FakeRunner:
-    """Stands in for Runner: answers each cropdetect sample from a list (an exception entry fails that sample)."""
+    """Stands in for Runner: answers each cropdetect sample from a list (an exception entry fails that sample, None
+    is a position with no keyframe) and keeps the commands it was given."""
 
-    def __init__(self, answers: list[str | Exception]):
+    def __init__(self, answers: list[str | Exception | None]):
         self.answers = list(answers)
+        self.commands: list[list[str]] = []
 
     async def run(self, args, **_kwargs) -> bytes:
+        self.commands.append(args)
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
+        if answer is None:
+            return b""
         w, h, x, y = answer.split(":")
         return f"lavfi.cropdetect.w={w}\nlavfi.cropdetect.h={h}\nlavfi.cropdetect.x={x}\nlavfi.cropdetect.y={y}\n".encode()
 
@@ -226,59 +231,116 @@ FILM = MediaFacts(path="p", duration_ms=100_000, width=1920, height=1080, fps=24
                         interlaced=False, sar=1.0, hdr="SDR", fingerprint="fp")
 BARS = "1920:800:0:140"
 FULL = "1920:1080:0:0"
+PILLARS = "1440:1080:240:0"
+PART = "1200:500:300:300"                    # a dark scene: only its lit part is found, inside the picture
+SPECK = "300:200:800:400"                    # a nearly black frame: a speck, not a picture
 
 
 @pytest.mark.parametrize(("answers", "expected"), [
-    ([BARS] * 4, BARS),
-    ([BARS, BARS, BARS, FULL], BARS),
-    ([BARS, BARS, FULL, FULL], None),                                  # only two agree
-    ([BARS, BARS, "1920:700:0:190", "1920:600:0:240"], None),
-    ([BARS, BARS, BARS, FFmpegError(1, "", [])], BARS),
-    ([BARS, BARS, FFmpegError(1, "", []), FFmpegError(1, "", [])], None),
-    ([FULL] * 4, None),                                                # nothing to remove
-    (["1920:1040:0:20"] * 4, None),                                    # removes under 4 percent of the height
-    (["1920:1036:0:22"] * 4, "1920:1036:0:22"),                        # just over 4 percent
+    ([BARS] * 8, BARS),
+    ([BARS] * 5 + [None] * 3, BARS),                                   # positions without a keyframe cast no vote
+    ([BARS] * 3 + [PART] * 5, BARS),                                   # dark scenes lie inside the answer
+    ([BARS] * 3 + [SPECK] * 5, BARS),
+    ([BARS] * 2 + [None] * 6, None),                                   # only two frames show it
+    ([PART, "1000:400:100:200", "1500:600:50:450", "900:700:900:100"] * 2, None),   # every frame a different part
+    ([SPECK] * 8, None),                                               # a black source is not a tiny picture
+    ([BARS] * 7 + [FULL], None),                                       # one frame with content in the bars
+    ([FULL] * 8, None),                                                # nothing to remove
+    (["1920:1040:0:20"] * 8, None),                                    # removes under 4 percent of the height
+    (["1920:1036:0:22"] * 8, "1920:1036:0:22"),                        # just over 4 percent
+    ([PILLARS] * 8, PILLARS),                                          # bars at the sides
+    ([PILLARS] * 4 + ["1436:1080:242:0"] * 4, "1440:1080:240:0"),      # edges a pixel or two apart still agree
 ])
 async def test_crop_decision(answers, expected) -> None:
     assert await probe.detect_crop(FakeRunner(answers), FILM) == expected
+
+
+async def test_detection_cost_is_bounded_by_construction() -> None:
+    runner = FakeRunner([BARS] * 8)
+    await probe.detect_crop(runner, FILM)
+    assert len(runner.commands) == probe.CROP_SAMPLES == 8
+    starts = []
+    for cmd in runner.commands:
+        assert cmd[cmd.index("-frames:v") + 1] == "1"                              # one frame decoded per sample
+        assert cmd[cmd.index("-skip_frame") + 1] == "nokey" and "-noaccurate_seek" in cmd   # only a keyframe is decoded
+        assert cmd.index("-ss") < cmd.index("-t") < cmd.index("-i")                # input seek, input bound
+        assert int(cmd[cmd.index("-t") + 1]) == probe.CROP_BOUND_S
+        starts.append(float(cmd[cmd.index("-ss") + 1]))
+    assert starts == sorted(starts) and starts[0] > 0 and starts[-1] < 100        # spread through the file
+
+
+async def test_a_failed_sample_is_not_an_answer() -> None:
+    with pytest.raises(FFmpegError):
+        await probe.detect_crop(FakeRunner([BARS] * 7 + [FFmpegError(-1, "timed out", [])]), FILM)
 
 
 class TestCropOnRealFiles:
     pytestmark = needs_ffmpeg
 
     async def test_letterboxed_source_yields_a_crop(self, con, runner, tmp_path) -> None:
-        source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264)
+        source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264, "-g", "25")
         item = add_item(con, source)
         assert await probe.crop(ctx_of(con, runner), item) == "320:160:0:40"
 
     async def test_full_frame_source_yields_none(self, con, runner, tmp_path) -> None:
-        item = add_item(con, make_source(tmp_path / "a.mp4", *H264))
+        item = add_item(con, make_source(tmp_path / "a.mp4", *H264, "-g", "25"))
         assert await probe.crop(ctx_of(con, runner), item) is None
 
+    async def test_pillarboxed_source_yields_a_crop(self, con, runner, tmp_path) -> None:
+        source = make_source(tmp_path / "a.mp4", "-vf", "scale=160:240,setsar=1,pad=320:240:80:0:black", *H264, "-g", "25")
+        assert await probe.crop(ctx_of(con, runner), add_item(con, source)) == "160:240:80:0"
+
+    async def test_a_dark_source_gives_no_false_crop(self, con, runner, tmp_path) -> None:
+        """Black, with one small lit box moving about: every keyframe shows a speck, which is not a picture."""
+        source = tmp_path / "dark.mp4"
+        graph = r"color=c=black:s=320x240:r=25:d=10[b];color=c=white:s=30x30:r=25:d=10[w];[b][w]overlay=x='mod(n*3\,280)':y=100"
+        subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-filter_complex", graph, *H264, "-g", "25",
+                        str(source)], check=True)
+        item = add_item(con, source)
+        assert await probe.crop(ctx_of(con, runner), item) is None
+        assert con.execute("SELECT crop FROM probe WHERE item_id = ?", (item,)).fetchone()[0] == probe.NO_CROP
+
     async def test_result_is_cached_and_a_changed_fingerprint_probes_again(self, con, runner, tmp_path) -> None:
-        source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264)
+        source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264, "-g", "25")
         item = add_item(con, source)
         assert await probe.crop(ctx_of(con, runner), item) == "320:160:0:40"
         after_first = runner.stats()["completed"]
-        assert after_first == 5                                        # one ffprobe, four samples
+        assert after_first == 9                                        # one ffprobe, eight samples
         assert await probe.crop(ctx_of(con, runner), item) == "320:160:0:40"
         assert runner.stats()["completed"] == after_first
         assert con.execute("SELECT crop FROM probe WHERE item_id = ?", (item,)).fetchone()[0] == "320:160:0:40"
 
-        make_source(source, *H264)                                     # replaced by a full-frame file
+        make_source(source, *H264, "-g", "25")                         # replaced by a full-frame file
         assert await probe.crop(ctx_of(con, runner), item) is None
-        assert runner.stats()["completed"] == after_first + 5
+        assert runner.stats()["completed"] == after_first + 9
 
     async def test_no_crop_is_cached_too(self, con, runner, tmp_path) -> None:
-        item = add_item(con, make_source(tmp_path / "a.mp4", *H264))
+        item = add_item(con, make_source(tmp_path / "a.mp4", *H264, "-g", "25"))
         await probe.crop(ctx_of(con, runner), item)
         done = runner.stats()["completed"]
         assert await probe.crop(ctx_of(con, runner), item) is None
         assert runner.stats()["completed"] == done
 
     async def test_auto_crop_setting_off_skips_detection(self, con, runner, tmp_path) -> None:
-        source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264)
+        source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264, "-g", "25")
         item = add_item(con, source)
         settings.set(con, "auto_crop", False)
         assert await probe.crop(ctx_of(con, runner), item) is None
         assert runner.stats()["completed"] == 0
+
+
+class TestFailedDetection:
+    async def test_a_failed_sample_stores_nothing_and_the_next_request_tries_again(self, con, runner, tmp_path) -> None:
+        source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264,
+                             "-g", "25")
+        item = add_item(con, source)
+        ctx = ctx_of(con, runner)
+        await probe.facts(ctx, item)
+
+        class Failing(Runner):
+            async def run(self, args, **kwargs):
+                raise FFmpegError(-1, "timed out after 20 s", [])
+        broken = ctx_of(con, Failing(workers=1))
+        assert await probe.crop(broken, item) is None
+        assert con.execute("SELECT crop FROM probe WHERE item_id = ?", (item,)).fetchone()[0] is None
+        assert await probe.crop(ctx, item) == "320:160:0:40"                     # not remembered as "no bars"

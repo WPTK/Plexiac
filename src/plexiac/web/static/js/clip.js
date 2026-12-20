@@ -4,7 +4,7 @@ import { fetchJSON } from "./net.js";
 import { announce, modalOpen } from "./ui.js";
 import { initOutputBar } from "./share.js";
 import {
-  NUDGE_MS, capCheck, clamp, clipBody, coveredLines, fileStem, formatBytes, formatClock, formatLength,
+  NUDGE_MS, capCheck, clamp, clipBody, coveredLines, fileStem, formatBytes, formatClock, formatLength, safeFileName,
 } from "./make-core.js";
 
 const form = document.getElementById("make-form");
@@ -91,6 +91,7 @@ function refresh() {
     tc.className = "tc";
     tc.textContent = formatClock(c.start_ms);
     const text = document.createElement("span");
+    text.dir = "auto";
     text.textContent = c.text;
     li.append(tc, text);
     list.append(li);
@@ -238,6 +239,7 @@ function showNotice(title, message, kind = "danger", retry = false) {
 }
 
 function setRunning(on) {
+  const hadFocus = document.activeElement === $("make-clip") || document.activeElement === $("cancel-clip");
   $("make-clip").setAttribute("aria-busy", on ? "true" : "false");
   $("cancel-clip").hidden = !on;
   $("make-progress").hidden = !on;
@@ -248,6 +250,8 @@ function setRunning(on) {
     clock = setInterval(() => { $("make-elapsed").textContent = `${Math.floor((Date.now() - began) / 1000)} s`; }, 1000);
   }
   refresh();
+  // The focused button is disabled or hidden by now: Cancel takes focus while a render runs, the make button gets it back.
+  if (hadFocus) (on ? $("cancel-clip") : $("make-clip")).focus();
 }
 
 function note(kind, title, text) {
@@ -312,7 +316,7 @@ async function makeClip() {
 
 const bar = initOutputBar(document.querySelector("[data-output]"), {
   getBlob: async () => result?.blob ?? null,
-  fileName: `${fileStem(item.title, start)}.mp4`,
+  fileName: safeFileName(fileStem(item.title, start), "mp4"),
   mime: "video/mp4",
   animated: true,
   linkUrl: () => `${base}scene/${item.id}?t=${start}`,
@@ -351,7 +355,8 @@ function showResult(blob, requested, facts) {
   }
   if (facts.approximate) note("info", "Colours are approximate", "This video uses a colour format that cannot be matched exactly, so the colours may look a little off.");
   $("result").hidden = false;
-  bar.update({ fileName: `${fileStem(item.title, start)}.${requested.format}`, mime: type, animated: true });
+  bar.update({ fileName: safeFileName(fileStem(item.title, start), requested.format), mime: type, animated: true });
+  bar.prepare(blob);
   announce(`The clip is ready, ${formatBytes(blob.size)}`);
   element.scrollIntoView?.({ block: "nearest", behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
 }

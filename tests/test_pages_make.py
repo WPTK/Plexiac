@@ -221,11 +221,11 @@ async def test_saved_grid_with_entries_and_more(env):
     r = await client.get("/saved")
     html = r.text
     _landmarks(html)
-    assert html.count('class="saved-card"') == pages_make.PAGE_SIZE + 1      # the page and the template
+    assert html.count('class="saved-card"') == pages_make.PAGE_SIZE
     assert f'href="/saved/{ids[-1]}"' in html and f"/api/saved/{ids[-1]}/thumb" in html
     assert f"before={ids[-pages_make.PAGE_SIZE]}" in html and 'id="saved-more"' in html
     second = await client.get(f"/saved?before={ids[-pages_make.PAGE_SIZE]}")
-    assert second.text.count('class="saved-card"') == 3 + 1 and 'id="saved-more"' not in second.text
+    assert second.text.count('class="saved-card"') == 3 and 'id="saved-more"' not in second.text
 
 
 async def test_saved_item_page_and_delete_confirmation(env):

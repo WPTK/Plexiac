@@ -88,7 +88,8 @@ where the format allows, JPEG `draft`). A 13000 x 13000 PNG of 0.6 MB is refused
 
 ```python
 async def facts(ctx: MediaContext, item_id: int) -> MediaFacts         # cached in the probe table by fingerprint
-async def crop(ctx: MediaContext, item_id: int) -> str | None           # "w:h:x:y" or None, cached
+async def crop(ctx: MediaContext, item_id: int) -> str | None           # "w:h:x:y" or None, cached; waits for detection
+async def stored_crop(ctx: MediaContext, item_id: int) -> str | None    # for previews: the stored answer, never waits
 ```
 
 - Both take the `MediaContext`, which carries `resolve_path` (item row -> local file, or None when unmapped); they open
@@ -100,11 +101,22 @@ async def crop(ctx: MediaContext, item_id: int) -> str | None           # "w:h:x
   profiles by their base layer (`DV-HDR10`, `DV-HLG`, `DV-SDR`), read from the signalled transfer and
   compatibility id, not assumed.
 - `interlaced`: field order `tt`, `bb`, `tb` or `bt`. Unknown counts as progressive.
-- Crop detection: four 2-second samples at 20, 40, 60 and 80 percent of the runtime with
-  `cropdetect=limit=24:round=2:reset=0`; accept only when at least three agree and at least 4 percent of the
-  height would go. Otherwise no crop. Honour the `auto_crop` setting.
+- Crop detection: eight single keyframes, one FFmpeg run each, at 1/9 to 8/9 of the runtime (`-skip_frame nokey`,
+  `-noaccurate_seek` so a long keyframe interval leaves no position without a frame, input `-ss`, input `-t 12` as the bound, `-frames:v 1`, `cropdetect=limit=24:round=2:skip=0`), so at most eight
+  frames are decoded however long the file. A frame whose rectangle is thinner than a quarter of the picture is a dark
+  scene and is ignored. The answer is the bounding box of the remaining rectangles (bright content never lies outside
+  the true picture, a dark scene shows only part of it) and counts when at least three frames show that box within
+  four pixels and it removes at least 4 percent of the height or of the width (letterbox or pillarbox). Otherwise no
+  crop. Honour the `auto_crop` setting. There is one detector, no fallback.
 - `probe.crop` stores `''` when detection ran and found nothing to crop; `NULL` means not checked yet. A new file
-  fingerprint resets both.
+  fingerprint resets both. A sample that could not run (an FFmpeg error or a timeout) is not a vote for "no bars":
+  detection raises, `crop` returns None for this request and stores nothing, so the next request tries again.
+- **Previews never wait for detection.** `frames.still(..., accurate=False)` and `frames.strip` call `stored_crop`: the
+  stored answer, or no crop at once plus a request to `ctx.crops` (`media/background.py`, `BackgroundCrops`). That
+  runs one detection at a time, one flight per item through `ctx.flights`, drops a request when the FFmpeg queue has
+  waiters (the next preview asks again), and is cancelled by `stop_media`. Accurate stills, strips of accurate
+  panels, memes and clips still call `crop` and wait (it is cheap now), because they are what people share. The cache
+  key includes the crop, so a preview rendered after detection is a new entry.
 
 ## `media/chains.py` : pure functions that build FFmpeg arguments
 
@@ -151,15 +163,18 @@ class DiskCache:
 ```
 
 **Pins.** A pinned entry is skipped by `evict` and `clear`, so a file being sent or copied cannot vanish (or, on
-Windows, raise on delete). `frames.still(..., hold=h)` and `clip.render_clip(..., hold=h)` pin what they return, after
-the flight, and retry the render (at most three times) if an eviction won the race. Routes hold the pins until the
+Windows, raise on delete). `frames.still(..., hold=h)` and `clip.render_clip(..., hold=h)` pin what they return. The
+pin is counted BEFORE the render is looked up or produced (`Pins.reserve`, memory only), then the single flight runs,
+then `Pins.confirm` checks the file; on any failure or cancellation the reservation is undone (`Pins.undo`). An entry
+with a reserved pin is skipped by eviction from the moment `put` stores it, so no gap exists in which the new entry is
+unpinned and a background pass can delete it; there is no retry loop. Routes hold the pins until the
 response is finished: `PinnedFileResponse` releases them after the file has been sent, byte responses release in a
 `finally`, and save-from-cache holds them across the copy. `evict` and `clear` catch `OSError` per file and carry on;
 a file that cannot be deleted keeps its row for the next try. Pins are in memory only.
 
-The pin table has its own small lock, never held across file or SQLite work. `Pins.add` counts the pin and records
-the key before its first await (`reserve`), then checks the file in a thread (`confirm`) and undoes the pin if that
-fails or the task is cancelled, so a cancelled request cannot leak a pin. `evict` and `clear` claim one victim at a
+The pin table has its own small lock, never held across file or SQLite work. `Pins.reserve` counts the pin and
+records the key synchronously; `Pins.add` (for an entry that exists already) reserves, checks the file in a thread
+(`confirm`) and undoes the pin if that fails or the task is cancelled, so a cancelled request cannot leak a pin. `evict` and `clear` claim one victim at a
 time under that lock (skipping pinned, being-written and already-claimed keys), delete its row only if the row still
 has the tick and path that were chosen, then delete the file outside the lock; a `pin` of a key being deleted fails
 cleanly and a `put` of it waits for the deletion. The last `unpin` starts one background eviction pass when the cache
@@ -239,8 +254,11 @@ async def render_clip(ctx, item_id: int, start_ms: int, end_ms: int, *, fmt: Lit
   The palette pass uses a plain input seek: `palettegen` emits its one frame at the end of the stream with an early
   timestamp, so an output-side `-ss` (the second half of a hybrid seek) would discard it.
   **Every clip pass bounds its input:** `-t` sits before `-i` and equals the decoder run-in (`min(T, 10 s)` for a hybrid
-  seek, else 0) plus the clip length, so no filter that waits for end of stream (`palettegen`) can pull in the rest of
-  the file. The output `-t` stays only to fix the exact frame count; the input limit is the bound (`clip._inputs`).
+  seek, else 0) plus the clip length plus a 0.5 s margin, so no filter that waits for end of stream (`palettegen`) can
+  pull in the rest of the file (`clip._inputs`). The input limit is a safety bound, not the exact one. The exact length
+  is `-frames:v` (whole frames at the output rate; a `-t` is off by one frame on FFmpeg 7.1 for a start between two
+  frames, because the fps filter's first frame lands on a grid point that depends on where the seek ended) and, for the
+  palette pass, `trim=duration=` in the graph before `palettegen`, so the palette comes from the clip and nothing else.
 - **Size loop:** after encoding, compare with the preset budget. If over, re-encode with a smaller width (attempt 2),
   then a smaller width, a lower frame rate and, for GIF, 128 colours (attempt 3). At most three attempts in all; the
   result reports `attempts`; if the last is still over it is returned with `over_budget=True`.

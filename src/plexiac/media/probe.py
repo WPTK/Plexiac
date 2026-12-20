@@ -7,7 +7,6 @@ import json
 import os
 import re
 import time
-from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
@@ -19,11 +18,13 @@ from plexiac.models import MediaFacts
 INTERLACED_ORDERS = frozenset({"tt", "bb", "tb", "bt"})
 DV_BY_COMPATIBILITY = {1: "DV-HDR10", 4: "DV-HLG", 6: "DV-HDR10", 2: "DV-SDR"}   # bl_signal_compatibility_id
 
-CROP_FRACTIONS = (0.2, 0.4, 0.6, 0.8)
-CROP_SAMPLE_S = 2
-CROP_MIN_AGREE = 3
-CROP_MIN_REMOVED = 0.04          # of the height
-CROP_FILTER = "cropdetect=limit=24:round=2:reset=0,metadata=mode=print:file=-"
+CROP_SAMPLES = 8                 # single keyframes, spread through the file
+CROP_BOUND_S = 12                # input bound of one sample: about one keyframe interval, never the rest of the file
+CROP_MIN_AGREE = 3               # samples whose rectangle matches the answer
+CROP_TOLERANCE = 4               # pixels an edge may differ from the answer and still count as agreeing
+CROP_MIN_REMOVED = 0.04          # of the height or of the width
+CROP_MIN_SIDE = 0.25             # a rectangle thinner than this fraction of the frame is a dark frame, not a picture
+CROP_FILTER = "cropdetect=limit=24:round=2:skip=0:reset=0,metadata=mode=print:file=-"
 NO_CROP = ""                     # stored in probe.crop once detection ran and found nothing; NULL means not run yet
 
 
@@ -135,27 +136,49 @@ def _last_crop(text: str) -> str | None:
     return ":".join(values[k] for k in "whxy") if len(values) == 4 else None
 
 
-async def _sample(runner: Runner, f: MediaFacts, index: int, fraction: float) -> str | None:
-    start = f.duration_ms * fraction / 1000
-    args = ["-ss", f"{start:.3f}", "-t", str(CROP_SAMPLE_S), "-i", f.path, "-an", "-sn", "-vf", CROP_FILTER,
-            "-f", "null", "-"]
-    try:
-        out = await runner.run(args, timeout_s=30, key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
-    except FFmpegError:
-        return None     # a bad sample only counts as a vote for "no crop"
-    return _last_crop(out.decode("utf-8", "replace"))
+async def _sample(runner: Runner, f: MediaFacts, index: int) -> tuple[int, int, int, int] | None:
+    """The picture's rectangle (x, y, w, h) in the keyframe at or before one position (`-noaccurate_seek`: a long
+    keyframe interval cannot leave a position without one), or None when the frame has no usable rectangle. A failed run raises: a sample that did not run is not a vote for "no bars"."""
+    start = f.duration_ms * (index + 1) / (CROP_SAMPLES + 1) / 1000
+    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), "-i", f.path, "-an", "-sn", "-dn",
+            "-frames:v", "1", "-vf", CROP_FILTER, "-f", "null", "-"]
+    out = await runner.run(args, timeout_s=20, key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
+    found = _last_crop(out.decode("utf-8", "replace"))
+    if found is None:
+        return None
+    w, h, x, y = (int(v) for v in found.split(":"))
+    return x, y, w, h
 
 
 async def detect_crop(runner: Runner, f: MediaFacts) -> str | None:
-    """Four samples; the crop wins when three agree and it removes at least 4 percent of the height."""
-    found = await asyncio.gather(*(_sample(runner, f, i, x) for i, x in enumerate(CROP_FRACTIONS)))
-    votes = Counter(c for c in found if c)
-    if not votes:
+    """"w:h:x:y" when black bars were found, None when detection ran and there are none. Raises `FFmpegError` when a
+    sample could not run (nothing may be concluded then).
+
+    Eight single keyframes are decoded (never a stream of frames). A frame much thinner than the picture is a dark
+    scene and is ignored. The answer is the bounding box of the rest, because bright content can never lie outside the
+    true picture and a dark scene only shows a part of it; it counts when at least three frames show exactly that box
+    (within a few pixels), so a dark source whose frames each show a different part gives no crop, and so does one odd
+    frame with content in the bars. It must remove at least 4 percent of the height or the width.
+    """
+    try:
+        async with asyncio.TaskGroup() as group:
+            tasks = [group.create_task(_sample(runner, f, i)) for i in range(CROP_SAMPLES)]
+    except ExceptionGroup as group_error:
+        raise group_error.exceptions[0] from None
+    boxes = [t.result() for t in tasks]
+    seen = [b for b in boxes if b and b[2] >= CROP_MIN_SIDE * f.width and b[3] >= CROP_MIN_SIDE * f.height]
+    if not seen:
         return None
-    best, count = votes.most_common(1)[0]
-    if count < CROP_MIN_AGREE:
+    left = min(b[0] for b in seen)
+    top = min(b[1] for b in seen)
+    right = max(b[0] + b[2] for b in seen)
+    bottom = max(b[1] + b[3] for b in seen)
+    agree = sum(1 for b in seen if max(abs(b[0] - left), abs(b[1] - top), abs(b[0] + b[2] - right),
+                                      abs(b[1] + b[3] - bottom)) <= CROP_TOLERANCE)
+    width, height = right - left, bottom - top
+    if agree < CROP_MIN_AGREE or max(1 - height / f.height, 1 - width / f.width) < CROP_MIN_REMOVED:
         return None
-    return best if (f.height - int(best.split(":")[1])) / f.height >= CROP_MIN_REMOVED else None
+    return f"{width}:{height}:{left}:{top}"
 
 
 def _auto_crop_on(ctx: MediaContext) -> bool:
@@ -186,14 +209,38 @@ def _save_crop(ctx: MediaContext, item_id: int, fingerprint: str, found: str | N
         con.close()
 
 
-async def crop(ctx: MediaContext, item_id: int) -> str | None:
-    """"w:h:x:y" when black bars were found, else None. Honours `auto_crop`; the answer is kept per file version."""
+async def _known(ctx: MediaContext, item_id: int) -> tuple[MediaFacts, str | None] | None:
+    """(facts, stored answer or None for "not detected yet"); None when `auto_crop` is off."""
     if not await asyncio.to_thread(_auto_crop_on, ctx):
         return None
     f = await facts(ctx, item_id)
-    stored = await asyncio.to_thread(_stored_crop, ctx, item_id, f.fingerprint)
+    return f, await asyncio.to_thread(_stored_crop, ctx, item_id, f.fingerprint)
+
+
+async def crop(ctx: MediaContext, item_id: int) -> str | None:
+    """"w:h:x:y" when black bars were found, else None. Honours `auto_crop`; the answer is kept per file version.
+
+    A detection that could not run (an FFmpeg error or a timeout in any sample) returns None and stores nothing, so
+    the next request tries again; only a detection that ran and found no bars stores `NO_CROP`."""
+    known = await _known(ctx, item_id)
+    if known is None:
+        return None
+    f, stored = known
     if stored is not None:
         return stored or None
-    found = await detect_crop(ctx.runner, f)       # no connection is held while FFmpeg runs
+    try:
+        found = await detect_crop(ctx.runner, f)       # no connection is held while FFmpeg runs
+    except FFmpegError:
+        return None
     await asyncio.to_thread(_save_crop, ctx, item_id, f.fingerprint, found)
     return found
+
+
+async def stored_crop(ctx: MediaContext, item_id: int) -> str | None:
+    """For previews: the stored answer, or None at once. When there is none, detection is queued in the background."""
+    known = await _known(ctx, item_id)
+    if known is None:
+        return None
+    if known[1] is None:
+        ctx.crops.request(ctx, item_id, crop)
+    return known[1] or None

@@ -98,7 +98,7 @@ async def test_user_text_is_escaped(site):
 
 async def test_typing_a_misspelled_word_shows_the_same_correction_notice(site):
     typing = (await site.get("/search", params={"q": "harbr", "prefix": "1"}, headers=HX)).text
-    assert 'Showing results for &#34;harbor&#34;' in typing and "Nothing found" not in typing
+    assert 'Showing results for &#34;harbor&#34;' in typing and "<h2>Nothing found</h2>" not in typing
     still_typing = (await site.get("/search", params={"q": "harb", "prefix": "1"}, headers=HX)).text
     assert "Showing results for" not in still_typing and "Nothing found" not in still_typing    # a stem is left alone
     exact = (await site.get("/search", params={"q": "harbr", "prefix": "1", "exact": "1"}, headers=HX)).text
@@ -107,7 +107,7 @@ async def test_typing_a_misspelled_word_shows_the_same_correction_notice(site):
 
 async def test_notices(site):
     corrected = (await site.get("/search", params={"q": "harbr"}, headers=HX)).text
-    assert 'Showing results for &#34;harbor&#34;' in corrected and "Nothing was found for &#34;harbr&#34;" in corrected
+    assert 'Showing results for &#34;harbor&#34;' in corrected and "Nothing found for &#34;harbr&#34;" in corrected
     assert "exact=1" in corrected
     exact = (await site.get("/search", params={"q": "harbr", "exact": "1"}, headers=HX)).text
     assert "Nothing found" in exact and "<li class=\"hit\"" not in exact
@@ -248,3 +248,11 @@ async def test_lower_bound_count_says_at_least(site):
     _with_extras(site, total_is_lower_bound=True)
     html = (await site.get("/search", params={"q": "look ships"}, headers=HX)).text
     assert re.search(r'id="summary"[^>]*>at least ', html)
+
+
+async def test_a_page_number_of_any_size_is_answered_as_a_page(site):
+    for page in ("9" * 30, "-5", "1e9", str(2**63)):
+        answer = await site.get("/search", params={"q": "harbor", "page": page})
+        assert answer.status_code == 200, page
+        fragment = await site.get("/search", params={"q": "harbor", "page": page}, headers=HX)
+        assert fragment.status_code == 200, page

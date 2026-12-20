@@ -95,5 +95,4 @@ def test_every_theme_renders_the_kit(page_wide, app_url, scheme):
         page.evaluate("t => { document.documentElement.dataset.theme = t }", theme.id)
         bg = page.evaluate("getComputedStyle(document.body).backgroundColor")
         assert bg and bg != "rgba(0, 0, 0, 0)", theme.id
-        page.wait_for_timeout(20)
     shot(page, f"shell-kit-{THEMES[-1].id}-{scheme}-wide")
