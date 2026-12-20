@@ -54,6 +54,21 @@
         </div>
       </div>
       <div id="cues">{% include "_cues.html" %}</div>
+      <details class="disclosure timing" id="timing" data-offset="{{ item.sub_offset_ms or 0 }}" data-url="{{ url('/api/items/' ~ item.id ~ '/offset') }}">
+        <summary>Subtitles early or late?{{ icon("chevron", "icon-sm") }}</summary>
+        <div class="timing-body">
+          <p class="timing-state" id="timing-state"><strong>{{ (item.sub_offset_ms or 0)|offset_words }}</strong></p>
+          <div class="cluster" role="group" aria-label="Move the subtitles">
+            <button class="btn" type="button" data-shift="-100">100 ms earlier</button>
+            <button class="btn" type="button" data-shift="100">100 ms later</button>
+            <button class="btn" type="button" data-shift="-1000">1 s earlier</button>
+            <button class="btn" type="button" data-shift="1000">1 s later</button>
+            <button class="btn btn-quiet" type="button" data-shift="reset">Reset</button>
+          </div>
+          <p class="field-help">This applies to this {{ "episode" if item.kind == "episode" else "film" }} only and is remembered. The buttons need scripts.</p>
+          <p class="notice-error" id="timing-error" role="alert" hidden></p>
+        </div>
+      </details>
     </section>
   </div>
 </div>

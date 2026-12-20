@@ -47,6 +47,17 @@ def timecode(ms: int | None) -> str:
     return f"{h}:{m:02}:{s:02}" if h else f"{m}:{s:02}"
 
 
+def offset_words(ms: int | None) -> str:
+    """The subtitle timing in words: "No adjustment", "Subtitles shown 300 ms later", "Subtitles shown 1.5 s earlier".
+    Whole seconds and tenths from one second up; scene.js builds the same words when a press succeeds."""
+    n = int(ms or 0)
+    if n == 0:
+        return "No adjustment"
+    size = abs(n)
+    amount = f"{size} ms" if size < 1000 else f"{size / 1000:g} s"
+    return f"Subtitles shown {amount} {'later' if n > 0 else 'earlier'}"
+
+
 def segments(text: str, marks: Any) -> list[tuple[str, bool]]:
     """Split `text` into (piece, is_match) from [start, end) offsets counted in UTF-16 code units (what the index
     reports). The pieces are plain text; the template wraps matches in <mark>, so nothing is ever built as HTML."""
@@ -70,6 +81,7 @@ def segments(text: str, marks: Any) -> list[tuple[str, bool]]:
 
 
 env.filters["tc"] = timecode
+env.filters["offset_words"] = offset_words
 env.filters["segs"] = segments
 
 

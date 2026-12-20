@@ -291,6 +291,77 @@ def test_theme_and_layout_persist_across_pages(page_phone, app_url):
         assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "dark"
 
 
+def test_clicking_the_suggestion_runs_that_search(page_wide, app_url):
+    """The demo library is too small for a real suggestion, so the page for one query is served with the notice the
+    server template makes for it (the route tests cover the real template); the link and the live region are real."""
+    page = page_wide
+    line = ('<div class="results-head"><div class="notice notice-info" id="suggestion" data-announce>'
+            '<div class="notice-body"><span>Did you mean <a href="/search?q=kidding">kidding</a>? (2 episodes and films)'
+            '</span></div></div></div>')
+
+    def serve(route):
+        response = route.fetch()
+        route.fulfill(response=response, body=response.text().replace('<div class="empty">', line + '<div class="empty">', 1))
+    page.route(re.compile(r"/search\?q=zzzqqq"), serve)
+    page.goto(app_url + "/search")
+    page.locator("#q, input[type=search]").first.fill("zzzqqq")
+    link = page.get_by_role("link", name="kidding")
+    link.wait_for(state="visible")
+    expect(page.locator("#live")).to_contain_text("Did you mean kidding?")
+    shot(page, "flow-search-suggestion-wide")
+    link.click()
+    page.wait_for_url(re.compile(r"q=kidding"))
+    wait_results(page)
+
+
+def test_timing_control_saves_and_survives_a_reload(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + f"/scene/{ITEM}?t=3000")
+    page.wait_for_load_state("networkidle")
+    starts = lambda: page.locator("#cues li[data-start]").evaluate_all(  # noqa: E731
+        "els => Object.fromEntries(els.map(e => [e.dataset.seq, Number(e.dataset.start)]))")
+    first = starts()
+    page.locator("#timing summary").click()
+    state = page.locator("#timing-state")
+    expect(state).to_have_text("No adjustment")
+    later = page.get_by_role("button", name="100 ms later")
+    try:
+        later.click()
+        expect(state).to_have_text("Subtitles shown 100 ms later")
+        later.click()
+        expect(state).to_have_text("Subtitles shown 200 ms later")
+        expect(page.locator("#live")).to_have_text("Subtitles shown 200 ms later")
+        page.wait_for_load_state("networkidle")
+        def shifted_by_200():
+            now = starts()
+            common = [k for k in first if k in now]
+            return bool(common) and all(now[k] - first[k] == 200 for k in common)
+        assert shifted_by_200()
+        page.reload()
+        page.locator("#timing summary").click()
+        expect(page.locator("#timing-state")).to_have_text("Subtitles shown 200 ms later")
+        assert shifted_by_200()
+        shot(page, "flow-scene-timing-wide")
+    finally:
+        page.get_by_role("button", name="Reset").click()
+        expect(page.locator("#timing-state")).to_have_text("No adjustment")
+
+
+def test_timing_control_shows_the_error_and_keeps_the_saved_value(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + f"/scene/{ITEM}?t=3000")
+    page.wait_for_load_state("networkidle")
+    page.route("**/api/items/*/offset", lambda route: route.fulfill(
+        status=422, content_type="application/json", body=json.dumps({"error": "That timing change is not allowed.", "field": "sub_offset_ms"})))
+    page.locator("#timing summary").click()
+    page.get_by_role("button", name="1 s later").click()
+    expect(page.locator("#timing-error")).to_have_text("That timing change is not allowed.")
+    expect(page.locator("#timing-state")).to_have_text("No adjustment")
+    expect(page.get_by_role("button", name="1 s later")).to_be_enabled()
+    assert page.guard.problems == ["console error: Failed to load resource: the server responded with a status of 422 (Unprocessable Entity)"]
+    page.guard.problems.clear()       # the browser logs the refused save; that is the point of this test
+
+
 def test_strip_frame_buttons_step_one_real_frame(page_wide, app_url):
     page = page_wide
     page.route("**/api/items/*/media", lambda route: route.fulfill(

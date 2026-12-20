@@ -14,7 +14,7 @@ from plexiac.crawler.worker import Crawler, Deps, open_connection
 from plexiac.plex.client import PlexClient
 from plexiac.plex.sync import sync_library
 from plexiac.web.app import create_app
-from plexiac.web.pages_search import segments, timecode
+from plexiac.web.pages_search import offset_words, segments, timecode
 from test_integration_m1 import FakeServer, until_idle
 
 
@@ -158,6 +158,51 @@ async def test_scene_and_cues(site):
     frag = await site.get(f"/scene/{item}/cues", params={"t": 5000})
     assert "<html" not in frag.text and "Never trust a robot." in frag.text
     assert (await site.get("/scene/9999")).status_code == 404
+
+
+def test_offset_words():
+    assert [offset_words(n) for n in (0, None, 300, -100, 1000, -1500, 2250)] == [
+        "No adjustment", "No adjustment", "Subtitles shown 300 ms later", "Subtitles shown 100 ms earlier",
+        "Subtitles shown 1 s later", "Subtitles shown 1.5 s earlier", "Subtitles shown 2.25 s later"]
+
+
+async def test_timing_control_shows_and_follows_the_saved_offset(site):
+    found = (await site.get("/search", params={"q": "robot"}, headers=HX)).text
+    item = re.search(r"/scene/(\d+)\?t=", found).group(1)
+    page = (await site.get(f"/scene/{item}?t=5000")).text
+    assert "Subtitles early or late?" in page and "No adjustment" in page
+    for label in ("100 ms earlier", "100 ms later", "1 s earlier", "1 s later", "Reset"):
+        assert f">{label}</button>" in page
+    assert f'data-url="/api/items/{item}/offset"' in page and "this episode only and is remembered" in page
+    before = [int(x) for x in re.findall(r'<li data-seq="\d+" data-start="(\d+)"', page)]
+    assert (await site.put(f"/api/items/{item}/offset", json={"sub_offset_ms": 300})).status_code == 200
+    after_page = (await site.get(f"/scene/{item}?t=5000")).text
+    assert "Subtitles shown 300 ms later" in after_page and 'data-offset="300"' in after_page
+    shifted = [int(x) for x in re.findall(r'<li data-seq="\d+" data-start="(\d+)"', after_page)]
+    assert shifted and len(shifted) <= len(before) + 1
+    assert (await site.put(f"/api/items/{item}/offset", json={"sub_offset_ms": 700_000})).status_code == 422
+    assert "Subtitles shown 300 ms later" in (await site.get(f"/scene/{item}")).text
+
+
+async def test_a_hit_after_an_offset_uses_the_shifted_time_everywhere(site):
+    """Search results, the scene's frame and the builders' default time all come from shifted cue times."""
+    def first_hit(html):
+        mid = int(re.search(r"/scene/\d+\?t=(\d+)\" data-hit-link", html).group(1))
+        item = re.search(r"/scene/(\d+)\?t=\d+\" data-hit-link", html).group(1)
+        meme = int(re.search(rf"/make/meme\?item={item}&amp;t=(\d+)", html).group(1))
+        frame = int(re.search(rf"api/frame\?item={item}&amp;t=(\d+)", html).group(1))
+        return item, mid, meme, frame
+    before = (await site.get("/search", params={"q": "robot"}, headers=HX)).text
+    item, mid, meme, frame = first_hit(before)
+    api0 = (await site.get("/api/search", params={"q": "robot"})).json()["hits"][0]["best"]["start_ms"]
+    assert (await site.put(f"/api/items/{item}/offset", json={"sub_offset_ms": 500})).status_code == 200
+    after = (await site.get("/search", params={"q": "robot"}, headers=HX)).text
+    item2, mid2, meme2, frame2 = first_hit(after)
+    assert item2 == item and (mid2, meme2, frame2) == (mid + 500, meme + 500, frame + 500)
+    api1 = (await site.get("/api/search", params={"q": "robot"})).json()["hits"][0]["best"]["start_ms"]
+    assert api1 == api0 + 500
+    builder = (await site.get(f"/make/meme?item={item}&t={meme2}")).text
+    assert f"/api/frame?item={item}&amp;t={meme2}" in builder or f"/api/frame?item={item}&t={meme2}" in builder
 
 
 def _with_extras(site, **extras):

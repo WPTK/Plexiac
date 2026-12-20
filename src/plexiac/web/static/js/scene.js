@@ -99,8 +99,10 @@ async function refreshCues() {
     cueRange = currentRange();
     updateLinks();
     $("#cues [aria-current]")?.scrollIntoView({ block: "nearest" });
+    return true;
   } catch (e) {
     if (!e.aborted) announce("The lines could not be loaded.");
+    return false;
   }
 }
 
@@ -151,6 +153,48 @@ $("#cues").addEventListener("click", (event) => {
   moveTo(Number(li.dataset.mid), { cues: false });
   markCurrent(li);
 });
+
+// ---- subtitle timing: save the new offset, re-read the lines, follow the current line if it moved ---------------------
+const timing = $("#timing");
+const MAX_OFFSET_MS = 600000;
+function offsetWords(ms) {      // the same words as the server's offset_words filter
+  if (ms === 0) return "No adjustment";
+  const size = Math.abs(ms);
+  const amount = size < 1000 ? `${size} ms` : `${Number((size / 1000).toFixed(3))} s`;
+  return `Subtitles shown ${amount} ${ms > 0 ? "later" : "earlier"}`;
+}
+if (timing) {
+  const stateEl = $("#timing-state strong");
+  const errorEl = $("#timing-error");
+  const buttons = [...timing.querySelectorAll("[data-shift]")];
+  let saved = Number(timing.dataset.offset) || 0;
+  for (const button of buttons) {
+    button.addEventListener("click", async () => {
+      const shift = button.dataset.shift;
+      const wanted = shift === "reset" ? 0 : Math.max(-MAX_OFFSET_MS, Math.min(MAX_OFFSET_MS, saved + Number(shift)));
+      if (wanted === saved) { announce(offsetWords(saved)); return; }
+      for (const b of buttons) b.disabled = true;
+      errorEl.hidden = true;
+      try {
+        await fetchJSON(timing.dataset.url, { method: "PUT", body: { sub_offset_ms: wanted }, key: "offset", retries: 0 });
+        saved = wanted;
+        stateEl.textContent = offsetWords(saved);
+        const before = $("#cues [aria-current]")?.closest("li")?.dataset.seq;
+        const read = await refreshCues();
+        const now = $("#cues [aria-current]")?.closest("li");
+        if (read && now && now.dataset.seq !== before) moveTo(Number(now.dataset.mid), { cues: false });
+        announce(read ? offsetWords(saved) : `${offsetWords(saved)}. The lines could not be loaded.`);
+      } catch (e) {
+        stateEl.textContent = offsetWords(saved);       // back to the last saved value
+        errorEl.textContent = e.message || "The timing was not saved.";
+        errorEl.hidden = false;
+        announce(errorEl.textContent);
+      } finally {
+        for (const b of buttons) b.disabled = false;
+      }
+    });
+  }
+}
 
 // back link: return to the exact results the person came from
 try {
