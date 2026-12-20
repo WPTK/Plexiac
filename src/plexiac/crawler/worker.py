@@ -293,7 +293,8 @@ class Crawler:
             data = await self._deps.extract_embedded(path, track["index"], readrate=readrate,
                                                      timeout_s=EXTRACT_TIMEOUT_S)
             source = "embedded"
-        return self._deps.parse(data, track.get("codec"), strip_sdh=bool(s["strip_sdh"])), source
+        codec = "srt" if lane == "embedded" else track.get("codec")   # extraction always converts to SRT
+        return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source
 
     def _fail(self, con: sqlite3.Connection, item_id: int, exc: Exception) -> None:
         reason = f"Could not read the subtitles: {exc or type(exc).__name__}"

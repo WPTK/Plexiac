@@ -25,7 +25,13 @@ def _sync(cfg: config.Config) -> int:
     con = db.open_database(cfg.db_path)
     try:
         client = default_client_factory(cfg, lambda: open_connection(cfg))()
-        stats = asyncio.run(sync_libraries(con, client, sync_library))
+
+        async def run() -> dict:
+            try:
+                return await sync_libraries(con, client, sync_library)
+            finally:
+                await client.aclose()
+        stats = asyncio.run(run())
     except Exception as e:
         print(f"Sync failed: {e}", file=sys.stderr)
         return 1

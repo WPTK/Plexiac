@@ -6,8 +6,8 @@ import contextlib
 
 import httpx
 import pytest
-from plex_fixtures import container, episode, media, movie, show, sub
 
+from plex_fixtures import container, episode, media, movie, show, sub
 from plexiac import db, settings
 from plexiac.config import Config
 from plexiac.crawler.sync_all import sync_libraries
