@@ -1,0 +1,154 @@
+"""Stills and preview strips cut on demand from the original file, cached on disk."""
+from __future__ import annotations
+
+import asyncio
+import shutil
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from PIL import Image
+
+from plexiac import settings
+from plexiac.media import chains, probe
+from plexiac.media.context import MediaContext
+from plexiac.media.runner import FFmpegError
+from plexiac.models import MediaFacts
+
+APPROX_SUFFIX = ".approx.jpg"       # the cached file's name records that the colours are approximate
+PLACEBO_TIMEOUT_FACTOR = 3          # the software Vulkan path is slow; give it longer before falling back
+
+_workdir_users: dict[Path, int] = {}
+
+
+@dataclass(frozen=True)
+class FrameResult:
+    path: Path
+    width: int
+    height: int
+    approximate_colour: bool = False
+
+
+@dataclass(frozen=True)
+class _Plan:
+    """Everything one request needs from the database, read once."""
+    facts: MediaFacts
+    crop: str | None
+    still_height: int
+    tonemap: str
+    threads: int
+    timeout_s: float
+
+
+@contextmanager
+def _workdir(base: Path, name: str) -> Iterator[Path]:
+    """A scratch directory shared by identical concurrent requests; the last one out removes it."""
+    path = base / name
+    path.mkdir(parents=True, exist_ok=True)
+    _workdir_users[path] = _workdir_users.get(path, 0) + 1
+    try:
+        yield path
+    finally:
+        _workdir_users[path] -= 1
+        if not _workdir_users[path]:
+            del _workdir_users[path]
+            shutil.rmtree(path, ignore_errors=True)
+
+
+async def _plan(ctx: MediaContext, item_id: int) -> _Plan:
+    con = ctx.connect()
+    try:
+        f = await probe.facts(con, ctx.runner, ctx.cfg, item_id, resolve_path=ctx.resolve_path)
+        crop = await probe.crop(con, ctx.runner, ctx.cfg, item_id, resolve_path=ctx.resolve_path)
+        return _Plan(f, crop, settings.get(con, "still_height"), settings.get(con, "tonemap"),
+                     settings.get(con, "ffmpeg_threads"), settings.get(con, "still_timeout_s"))
+    finally:
+        con.close()
+
+
+def _clamp(f: MediaFacts, t_ms: int) -> int:
+    """Keep `t_ms` inside the file, two frames short of the end so a frame exists there."""
+    return max(0, min(t_ms, f.duration_ms - int(2000 / f.fps) - 1))
+
+
+def _result(path: Path) -> FrameResult:
+    with Image.open(path) as image:
+        width, height = image.size
+    return FrameResult(path, width, height, path.name.endswith(APPROX_SUFFIX))
+
+
+async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, accurate: bool,
+                 cancel: asyncio.Event | None) -> FrameResult:
+    f = plan.facts
+    t_ms = _clamp(f, t_ms)
+    height = height or plan.still_height
+    placebo = f.hdr == "DV5" and ctx.dv5_placebo
+    key = ctx.cache.key("frame-v1", f.fingerprint, t_ms, height, plan.crop, accurate, plan.tonemap, placebo)
+    hit = ctx.cache.get(key)
+    if hit is not None:
+        return _result(hit)
+    with _workdir(ctx.tmp_dir, key[:24]) as work:
+        out = work / "frame.jpg"
+        approximate = f.hdr == "DV5"
+        for use_placebo in ([True, False] if placebo else [False]):
+            out.unlink(missing_ok=True)
+            args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=accurate,
+                                    tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=use_placebo)
+            timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if use_placebo else 1)
+            try:
+                await ctx.runner.run(args, timeout_s=timeout, cancel=cancel, key=f"{key}:{use_placebo}")
+            except FFmpegError:
+                if use_placebo:
+                    continue            # any failure of the special path: retry with the plain chain
+                raise
+            approximate = f.hdr == "DV5" and not use_placebo
+            break
+        done = ctx.cache.get(key)       # an identical request that shared the run may have stored it already
+        if done is None:
+            if not out.is_file():
+                raise FFmpegError(0, "FFmpeg wrote no frame", [])
+            done = ctx.cache.put(key, "still" if accurate else "preview", out, APPROX_SUFFIX if approximate else ".jpg")
+    return _result(done)
+
+
+async def still(ctx: MediaContext, item_id: int, t_ms: int, *, height: int | None = None, accurate: bool = True,
+                cancel: asyncio.Event | None = None) -> FrameResult:
+    """One JPEG at `t_ms` (real file time), `height` high (default `still_height`), never scaled up."""
+    return await _still(ctx, await _plan(ctx, item_id), t_ms, height, accurate, cancel)
+
+
+async def strip(ctx: MediaContext, item_id: int, center_ms: int, *, span_ms: int = 20000, count: int = 9,
+                height: int = 180, cancel: asyncio.Event | None = None) -> list[FrameResult]:
+    """`count` keyframe previews evenly spaced over `span_ms` around a moment, in time order.
+
+    The window slides rather than shrinks when it would pass either end of the file.
+    """
+    if count < 1:
+        raise ValueError("count must be at least 1")
+    plan = await _plan(ctx, item_id)
+    last = _clamp(plan.facts, plan.facts.duration_ms)
+    if count == 1:
+        times = [_clamp(plan.facts, center_ms)]
+    else:
+        span = min(span_ms, last)
+        start = min(max(0, center_ms - span // 2), last - span)
+        times = [round(start + i * span / (count - 1)) for i in range(count)]
+    async with asyncio.TaskGroup() as group:       # one failure or cancellation stops the rest
+        tasks = [group.create_task(_still(ctx, plan, t, height, False, cancel)) for t in times]
+    return [task.result() for task in tasks]
+
+
+async def step(ctx: MediaContext, item_id: int, t_ms: int, frames: int) -> int:
+    """The timestamp `frames` frames from `t_ms` (negative goes back), landing on a frame boundary.
+
+    The result is rounded down to the millisecond: an accurate seek keeps the first frame at or after the
+    requested time, so rounding up could skip the frame that was asked for.
+    """
+    con = ctx.connect()
+    try:
+        f = await probe.facts(con, ctx.runner, ctx.cfg, item_id, resolve_path=ctx.resolve_path)
+    finally:
+        con.close()
+    index = round(t_ms * f.fps / 1000) + frames
+    return _clamp(f, int(index * 1000 / f.fps))
