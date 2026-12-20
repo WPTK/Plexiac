@@ -11,6 +11,7 @@
 <link rel="stylesheet" href="{{ static('css/tokens.css') }}">
 <link rel="stylesheet" href="{{ static('css/app.css') }}">
 {% block css %}{% endblock %}
+<script type="importmap" nonce="{{ csp_nonce }}">{"imports": {"{{ url('/static/js/keys.js') }}": "{{ static('js/keys.js') }}", "{{ url('/static/js/ui.js') }}": "{{ static('js/ui.js') }}"}}</script>
 <script nonce="{{ csp_nonce }}" src="{{ static('vendor/htmx.min.js') }}" defer></script>
 </head>
 <body class="{% block body_class %}{% endblock %}" data-root="{{ url('/') }}">
