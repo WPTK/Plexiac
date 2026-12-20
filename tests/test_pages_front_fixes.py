@@ -1,0 +1,126 @@
+# ruff: noqa: F811
+"""Route-level checks for the front-end fixes of milestone 3: history headers, page numbers, text direction, the
+saved gallery's source line, the no-script Save link and the wording that must read the same on every page."""
+from __future__ import annotations
+
+import re
+
+from plexiac.web import pages_make, pages_search
+from test_pages_make import _add_item, _keep, env  # noqa: F401  (env is a fixture)
+from test_pages_search import HX, site  # noqa: F401  (site is a fixture)
+
+ARABIC = "مرحبا بالعالم"
+
+
+# ---- F1, F2, F7: history -----------------------------------------------------------------------------------------
+
+async def test_the_history_snapshot_cache_is_off(site):
+    html = (await site.get("/search")).text
+    assert '"historyCacheSize":0' in html and '"refreshOnHistoryMiss":true' in html
+
+
+async def test_typing_replaces_the_address_and_a_submit_or_filter_change_pushes_one(site):
+    typing = await site.get("/search", params={"q": "ship", "prefix": "1"}, headers=HX)
+    assert typing.headers["hx-replace-url"].endswith("/search?q=ship") and "hx-push-url" not in typing.headers
+    submitted = await site.get("/search", params={"q": "ships"}, headers=HX)
+    assert submitted.headers["hx-push-url"].endswith("/search?q=ships") and "hx-replace-url" not in submitted.headers
+    chip_removed = await site.get("/search", params=[("q", "ships")], headers=HX)
+    assert "hx-push-url" in chip_removed.headers
+
+
+async def test_more_results_put_the_page_number_in_the_address(site, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 1)
+    more = await site.get("/search", params={"q": "never trust a robot", "page": "2"}, headers=HX)
+    assert more.headers["hx-replace-url"].endswith("/search?q=never+trust+a+robot&page=2")
+    assert "hx-push-url" not in more.headers
+    assert more.text.count('class="hit"') == 1
+
+
+async def test_a_url_with_a_page_number_shows_every_page_up_to_it(site, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 1)
+    one = await site.get("/search", params={"q": "never trust a robot"})
+    two = await site.get("/search", params={"q": "never trust a robot", "page": "2"})
+    assert one.text.count('class="hit"') == 1 and "More results" in one.text
+    assert two.text.count('class="hit"') == 2 and "Earlier results" not in two.text
+
+
+# ---- F8: text direction ------------------------------------------------------------------------------------------
+
+async def test_subtitle_text_and_titles_read_in_their_own_direction(site):
+    html = (await site.get("/search", params={"q": "never trust a robot"})).text
+    assert '<p class="hit-line" dir="auto">' in html and 'class="source-title" dir="auto"' in html
+    assert re.search(r'<li><a href="[^"]+"><span class="tc">[^<]*</span><span dir="auto">', html)
+
+
+async def test_an_arabic_line_is_marked_in_the_scene_cues_and_the_clip_lines(env):
+    client, app, _, _ = env
+    item = _add_item(app.state.con, "Arabic Harbor", cues=[(1000, 3000, ARABIC)])
+    scene = (await client.get(f"/scene/{item}?t=1500")).text
+    assert f'<span class="cue-text" dir="auto">{ARABIC}</span>' in scene
+    assert '<h1 dir="auto">' in scene
+    clip = (await client.get(f"/make/clip?item={item}&start=1000&end=3000")).text
+    assert f'<span dir="auto">{ARABIC}</span>' in clip
+
+
+# ---- F6: Save without script -------------------------------------------------------------------------------------
+
+async def test_save_without_script_downloads_the_captioned_picture(env, monkeypatch):
+    client, _, ids, _ = env
+
+    async def fake(request, kind, *args, **kwargs):
+        return {"src": "data:image/jpeg;base64,AAAA", "name": f"{kind}.jpg"}
+    monkeypatch.setattr(pages_make, "_render_posted", fake)
+    meme = await client.post("/make/meme", data={"item": ids["episode"], "t": "3300", "text-1": "hello", "pos-1": "bottom"})
+    assert re.search(r'data-act="save" href="data:image/jpeg;base64,AAAA" download="meme.jpg"', meme.text)
+    strip = await client.post("/make/strip", data={"item": ids["episode"], "t": "3300", "pt-0": "3300", "ptext-0": "hi",
+                                                    "pt-1": "5600", "ptext-1": "there"})
+    assert re.search(r'data-act="save" href="data:image/jpeg;base64,AAAA" download="strip.jpg"', strip.text)
+
+
+# ---- D5: a saved item says where it came from --------------------------------------------------------------------
+
+async def test_a_saved_item_names_show_season_episode_and_moment(env):
+    client, app, _, cfg = env
+    ids = _keep(app, cfg, 1)
+    grid = (await client.get("/saved")).text
+    assert "S02 E05" in grid and '<span class="tc">0:03</span>' in grid
+    page = (await client.get(f"/saved/{ids[0]}")).text
+    assert "S02 E05" in page and '<span class="tc">0:03</span>' in page
+
+
+# ---- D4, D6: one wording ----------------------------------------------------------------------------------------
+
+async def test_the_empty_correction_and_exact_states_share_one_wording(site):
+    empty = (await site.get("/search", params={"q": "zzzqqq", "exact": "1"}, headers=HX)).text
+    assert "<h2>Nothing found</h2>" in empty and "Nothing found for &#34;zzzqqq&#34;" in empty
+    corrected = (await site.get("/search", params={"q": "harbr"}, headers=HX)).text
+    assert "Nothing found for &#34;harbr&#34;." in corrected
+    exact = (await site.get("/search", params={"q": "harbr", "exact": "1"}, headers=HX)).text
+    assert "Nothing found for &#34;harbr&#34;" in exact
+    assert "No line matches" not in empty and "Nothing was found" not in corrected
+
+
+async def test_the_make_buttons_are_named_the_same_way(env):
+    client, _, ids, _ = env
+    meme = (await client.get(f"/make/meme?item={ids['episode']}&t=3300")).text
+    strip = (await client.get(f"/make/strip?item={ids['episode']}&t=3300")).text
+    clip = (await client.get(f"/make/clip?item={ids['episode']}&start=3200&end=5000")).text
+    assert ">Make meme</button>" in meme and ">Make strip</button>" in strip and "<span>Make clip</span>" in clip
+    assert "Make the picture" not in meme + strip and "Make the clip" not in clip.split('id="make-status">')[0]
+
+
+# ---- F4 and the small template fixes -----------------------------------------------------------------------------
+
+async def test_appearance_has_the_shortcuts_switch_and_the_help_says_where_it_is(site):
+    html = (await site.get("/search")).text
+    assert re.search(r'name="shortcuts" checked', html) and "Keyboard shortcuts</span>" in html
+    assert "switch off Keyboard shortcuts" in html
+
+
+async def test_copy_link_has_a_link_icon_and_the_timing_note_is_only_for_no_script(env):
+    client, _, ids, _ = env
+    scene = (await client.get(f"/scene/{ids['episode']}?t=1500")).text
+    assert re.search(r'data-act="link">\s*<svg[^>]*><use href="#i-link"', scene)
+    assert 'id="i-link"' in scene
+    assert "<noscript> The buttons need scripts.</noscript>" in scene
+    assert re.search(r'download="[^":]*\.jpg"', scene)           # the first file name has no colon

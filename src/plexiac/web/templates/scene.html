@@ -15,9 +15,9 @@
 <div class="page scene" id="scene" data-item="{{ item.id }}" data-t="{{ t }}" data-frame-url="{{ url('/api/frame') }}" data-cues-url="{{ url('/scene/' ~ item.id ~ '/cues') }}" data-duration="{{ item.duration_ms or 0 }}" data-name="{{ item.show_title or item.title }}" data-fps="24">
   <div class="page-head">
     <p><a class="btn btn-quiet btn-sm" href="{{ url('/search') }}" data-back>{{ icon("back", "icon-sm") }}Back to results</a></p>
-    <h1>{{ item.title }}</h1>
+    <h1 dir="auto">{{ item.title }}</h1>
     <p class="source">
-      {% if item.kind == "episode" and item.show_title %}<span class="source-title">{{ item.show_title }}</span>{% endif %}
+      {% if item.kind == "episode" and item.show_title %}<span class="source-title" dir="auto">{{ item.show_title }}</span>{% endif %}
       {% if item.kind == "episode" and item.season is not none and item.episode is not none %}<span>S{{ "%02d"|format(item.season) }} E{{ "%02d"|format(item.episode) }}</span>{% elif item.year %}<span>{{ item.year }}</span>{% endif %}
       <span class="tc" id="scene-tc">{{ t|tc }}</span>
     </p>
@@ -42,7 +42,8 @@
         <a class="btn" id="act-strip" href="{{ url('/make/strip') }}?item={{ item.id }}&amp;t={{ t }}">{{ icon("strip") }}Strip</a>
         <a class="btn" id="act-clip" href="{{ url('/make/clip') }}?item={{ item.id }}&amp;start={{ cur.start_ms if cur else t }}&amp;end={{ cur.end_ms if cur else t + 3000 }}">{{ icon("clip") }}Clip</a>
       </div>
-      {{ outputbar(fr, (item.show_title or item.title) ~ " " ~ (t|tc) ~ ".jpg", keep=False) }}
+      {% set secs = t // 1000 %}
+      {{ outputbar(fr, (item.show_title or item.title) ~ " " ~ ((secs // 3600 ~ "h") if secs >= 3600 else "") ~ (secs // 60 % 60) ~ "m" ~ "%02d"|format(secs % 60) ~ "s.jpg", keep=False) }}
       </div>
     </div>
     <section class="scene-text" aria-labelledby="cues-title">
@@ -65,7 +66,7 @@
             <button class="btn" type="button" data-shift="1000">1 s later</button>
             <button class="btn btn-quiet" type="button" data-shift="reset">Reset</button>
           </div>
-          <p class="field-help">This applies to this {{ "episode" if item.kind == "episode" else "film" }} only and is remembered. The buttons need scripts.</p>
+          <p class="field-help">This applies to this {{ "episode" if item.kind == "episode" else "film" }} only and is remembered. <noscript> The buttons need scripts.</noscript></p>
           <p class="notice-error" id="timing-error" role="alert" hidden></p>
         </div>
       </details>

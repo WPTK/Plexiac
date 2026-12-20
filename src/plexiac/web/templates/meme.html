@@ -8,7 +8,7 @@
   <div class="page-head">
     <a class="btn btn-link back" href="{{ url('/scene/' ~ item.id) }}?t={{ t }}">{{ icon("back") }}<span>Back to the scene</span></a>
     <h1>Make a meme</h1>
-    <p class="source"><span class="source-title">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc" data-tc>{{ tc }}</span></p>
+    <p class="source"><span class="source-title" dir="auto">{{ item.title }}</span>{% if item.short_se %}<span>{{ item.short_se }}</span>{% endif %}<span class="tc" data-tc>{{ tc }}</span></p>
   </div>
 
   <form class="two-col make-form" id="make-form" method="post" action="{{ url('/make/meme') }}" novalidate>
@@ -41,7 +41,7 @@
         <a class="btn btn-icon" href="{{ url('/make/meme') }}?item={{ item.id }}&amp;t={{ next_line_t }}" data-nudge="next-line"><span>Next line</span>{{ icon("forward") }}</a>
       </div>
 
-      {{ outputbar(frame_src, "meme.jpg", keep=True) }}
+      {{ outputbar(result.src if result and result.src else frame_src, result.name if result and result.src else "meme.jpg", keep=True) }}
     </div>
 
     <div class="stack controls">
@@ -55,7 +55,7 @@
       </div>
       {{ style_fields(style) }}
       <div class="cluster" data-nojs-only>
-        <button class="btn btn-primary" type="submit">Make the picture</button>
+        <button class="btn btn-primary" type="submit">Make meme</button>
         <p class="field-help">Free-position text and the frame buttons need scripts. Without them, use the top and bottom text.</p>
       </div>
     </div>

@@ -100,3 +100,26 @@
 .caption-stack { padding-block: var(--space-3); }
 .back { min-block-size: var(--target-size); }
 .nudge .btn-icon { padding-inline: var(--space-3); inline-size: 100%; }   /* the line buttons carry a word, so they need side room */
+
+.saved-source { display: flex; flex-wrap: wrap; gap: .1rem .5rem; color: var(--muted); font-size: .875rem; }
+
+/* Phone: the picture stays in view while a caption is typed or a trim handle is moved. The preview is a little less
+   than 40% of the screen height, so the controls and the on-screen keyboard still fit. The page is told to keep
+   anything that takes focus clear of the sticky picture (above) and the bottom bar (below). The picture's width
+   follows its own ratio (--ar-n, 16:9 until the picture has loaded), so text markers still line up with it. */
+@media (max-width: 899.98px) {
+  :root:has(.make-form) {
+    --preview-h: 38svh;
+    scroll-padding-block: calc(3.5rem + env(safe-area-inset-top) + var(--preview-h) + var(--space-4))
+                          calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--space-4));
+  }
+  .make-stage { display: contents; }
+  .make .stage {
+    position: sticky; inset-block-start: calc(3.5rem + env(safe-area-inset-top)); z-index: 5;
+    inline-size: min(100%, calc(var(--preview-h) * var(--ar-n, 1.7778))); justify-self: center;
+    max-block-size: none;
+  }
+}
+@media (max-width: 899.98px) and (max-height: 520px) {
+  :root:has(.make-form) { --preview-h: 26svh; }
+}

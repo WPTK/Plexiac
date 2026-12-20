@@ -4,7 +4,11 @@
 //     and focus across swaps
 //   - the count is announced, the first result's "more" list opens on wide screens
 //   - keyboard: j / k / arrows move through results, m / s / c open Meme, Strip, Clip
+//   - focus: "More results" moves it to the first new result, removing a filter chip moves it to the results
 //   - an honest error state when the request itself fails
+//
+// No element of the page is kept in a module variable: each is looked up when it is needed and listeners sit on
+// `document`, so replacing the body can never strand a listener on a detached element.
 
 import { register } from "./keys.js";
 import { announce, closeDialog } from "./ui.js";
@@ -20,11 +24,11 @@ console.error = (...args) => {
 
 const $ = (sel, root = document) => root.querySelector(sel);
 const wide = matchMedia("(min-width: 900px)");
-const form = $("#search-form");
-const field = $("[data-search-input]");
-const results = $("#results");
-const region = $("#results-region");
-if (!form || !field || !results) throw new Error("search page markup missing");
+const field = () => $("[data-search-input]");
+const region = () => document.getElementById("results-region");
+const results = () => document.getElementById("results");
+const form = () => document.getElementById("search-form");
+if (!form() || !field() || !results()) throw new Error("search page markup missing");
 
 // ---- the facet panel lives in the rail on wide screens and in the sheet on phones ----------------------------------
 function placePanel() {
@@ -88,65 +92,89 @@ function filterFacet(input) {
 }
 
 document.addEventListener("input", (event) => {
-  if (event.target instanceof Element && event.target.matches("[data-facet-filter]")) filterFacet(event.target);
+  const t = event.target;
+  if (!(t instanceof Element)) return;
+  if (t.matches("[data-facet-filter]")) filterFacet(t);
+  if (t.matches("[data-search-input]")) syncClear();
 });
 
 // A facet change searches again with the current words; the field owns the request (hx-trigger "facets").
 document.addEventListener("change", (event) => {
   const t = event.target;
-  if (t instanceof HTMLInputElement && t.type === "checkbox" && t.form === form) {
+  if (t instanceof HTMLInputElement && t.type === "checkbox" && t.form === form()) {
     snapshot();
-    window.htmx.trigger(field, "facets");
+    window.htmx.trigger(field(), "facets");
   }
 });
 
-// ---- requests: prefix while typing, busy state, announcements, errors ----------------------------------------------
+// ---- requests: prefix while typing, busy state, announcements, focus, errors -----------------------------------------
+let appendFrom = null;     // how many results were on the page when "More results" was pressed
+let refocus = false;       // a filter chip was pressed: its link is replaced, so focus goes to the results
+
 document.body.addEventListener("htmx:configRequest", (event) => {
-  if (event.detail.elt !== field) return;
+  if (!event.detail.elt?.matches?.("[data-search-input]")) return;
   const type = event.detail.triggeringEvent?.type;
   if (type === "input") event.detail.parameters.prefix = "1";
 });
 
 document.body.addEventListener("htmx:beforeRequest", (event) => {
-  if (!event.detail.target?.closest?.("#results-region") && event.detail.target?.id !== "more") return;
-  region.setAttribute("aria-busy", "true");
-  if (event.detail.elt === field && !saved) snapshot();
+  const target = event.detail.target;
+  if (!target?.closest?.("#results-region") && target?.id !== "more") return;
+  region()?.setAttribute("aria-busy", "true");
+  if (target.id === "more") appendFrom = hits().length;
+  else if (event.detail.elt?.closest?.(".active-filters")) refocus = true;
+  if (event.detail.elt?.matches?.("[data-search-input]") && !saved) snapshot();
 });
+
+// Whatever the outcome, the region is no longer busy once the request is over.
+document.body.addEventListener("htmx:afterRequest", () => region()?.removeAttribute("aria-busy"));
 
 let lastCount = "";
 document.body.addEventListener("htmx:afterSettle", (event) => {
   const t = event.detail.target;
-  if (!t || !(region.contains(t) || t === region)) return;
-  region.removeAttribute("aria-busy");
+  const reg = region();
+  if (!t || !reg) return;
+  const appended = t.id === "more";
+  if (!appended && !(reg.contains(t) || t === reg)) return;
+  reg.removeAttribute("aria-busy");
   restore();
   afterResults();
-  const text = [...region.querySelectorAll("[data-announce]")].map((n) => n.textContent.trim()).filter(Boolean).join(". ");
+  if (appended) {
+    const first = hits()[appendFrom ?? 0];
+    appendFrom = null;
+    first?.querySelector("[data-hit-link]")?.focus();
+    return;
+  }
+  if (refocus) { refocus = false; results()?.focus({ preventScroll: true }); }
+  const text = [...reg.querySelectorAll("[data-announce]")].map((n) => n.textContent.trim()).filter(Boolean).join(". ");
   if (text && text !== lastCount) announce(text);
   lastCount = text;
 });
 
 function showError(message) {
-  region.removeAttribute("aria-busy");
+  region()?.removeAttribute("aria-busy");
   const node = $("#tpl-error").content.cloneNode(true);
   node.querySelector("[data-message]").textContent = message;
-  results.replaceChildren(node);
+  results().replaceChildren(node);
 }
 document.body.addEventListener("htmx:responseError", () => showError("Plexiac answered with an error. Wait a moment and try again."));
 document.body.addEventListener("htmx:sendError", () => showError("Could not reach Plexiac. Check that it is running, then try again."));
 document.addEventListener("click", (event) => {
-  if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field, "search");
+  if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "search");
 });
 
 // ---- the search field ----------------------------------------------------------------------------------------------
-const clear = $("[data-clear]");
-function syncClear() { clear.hidden = field.value === ""; }
-field.addEventListener("input", syncClear);
-clear.addEventListener("click", (event) => {
+function syncClear() {
+  const clear = $("[data-clear]");
+  if (clear && field()) clear.hidden = field().value === "";
+}
+document.addEventListener("click", (event) => {
+  if (!(event.target instanceof Element) || !event.target.closest("[data-clear]")) return;
   event.preventDefault();
-  field.value = "";
+  field().value = "";
   syncClear();
-  field.focus();
-  window.htmx.trigger(field, "search");
+  field().focus();
+  window.htmx.trigger(field(), "search");
 });
 
 // ---- after every results swap ---------------------------------------------------------------------------------------
@@ -174,7 +202,7 @@ function focusHit(hit) {
 function move(step) {
   const list = hits();
   if (!list.length) return false;
-  const here = document.activeElement?.closest?.(".hit") ?? current;
+  const here = document.activeElement?.closest?.(".hit") ?? (current?.isConnected ? current : null);
   const i = here ? list.indexOf(here) : -1;
   focusHit(list[Math.min(list.length - 1, Math.max(0, i + step))]);
 }
@@ -186,13 +214,13 @@ register("ArrowUp", () => (document.activeElement?.closest?.(".hit") ? move(-1) 
 // Enter opens the focused result: its link is a real link, so the browser does it.
 for (const [key, act] of [["m", "meme"], ["s", "strip"], ["c", "clip"]]) {
   register(key, () => {
-    const hit = document.activeElement?.closest?.(".hit") ?? current;
+    const hit = document.activeElement?.closest?.(".hit") ?? (current?.isConnected ? current : null);
     const link = hit?.querySelector(`[data-act="${act}"]`);
     if (!link) return false;
     location.assign(link.href);
   });
 }
-region.addEventListener("toggle", (event) => {
+document.addEventListener("toggle", (event) => {
   if (event.target instanceof HTMLDetailsElement && event.target.classList.contains("hit-more")) event.target.dataset.touched = "1";
 }, true);
 
@@ -200,5 +228,4 @@ region.addEventListener("toggle", (event) => {
 enhanceFacets();
 placePanel();
 afterResults();
-if (wide.matches && matchMedia("(pointer: fine)").matches && !field.value) field.focus();
-window.addEventListener("htmx:historyRestore", () => { placePanel(); afterResults(); });
+if (wide.matches && matchMedia("(pointer: fine)").matches && !field().value) field().focus();

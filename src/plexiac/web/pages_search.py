@@ -181,9 +181,14 @@ def _hit(h: dict) -> dict | None:
             "best": occ, "more": more, "n_more": n_more}
 
 
-def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, exact: bool) -> dict:
-    """Everything the results and facet templates draw. Runs in the threadpool."""
+def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, exact: bool, through: bool = False) -> dict:
+    """Everything the results and facet templates draw. Runs in the threadpool. `through`: a whole page was asked for
+    with `?page=N`, so it shows pages 1 to N (at most 100 results) instead of page N alone."""
     prefix = request.query_params.get("prefix") in ("1", "true")
+    size, first = PAGE_SIZE, page
+    if through and page > 1:
+        size, first = min(100, PAGE_SIZE * page), 1
+        page = size // PAGE_SIZE
     view: dict[str, Any] = {"q": q, "filters": filters, "page": page, "state": "results", "hits": [], "groups": [],
                             "notices": [], "chips": [], "has_more": False, "count_line": "", "active": 0,
                             "self_url": _link(request, q, filters, page=page if page > 1 else None, exact=exact),
@@ -203,7 +208,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
         view["state"] = "empty"
         return view
     try:
-        res = api.search(request, q, prefix, page, PAGE_SIZE, exact=exact)
+        res = api.search(request, q, prefix, first, size, exact=exact)
     except api.ApiError as e:
         view.update(state="error", message=e.message)
         return view
@@ -228,7 +233,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
                                 "link_text": "Show close matches instead"})
     elif res["mode"] == "corrected":
         view["notices"].append({"kind": "info", "title": f"Showing results for \"{res['used_text']}\"",
-                                "text": f"Nothing was found for \"{q}\".",
+                                "text": f"Nothing found for \"{q}\".",
                                 "link": _link(request, q, filters, exact=1), "link_text": f"Search for \"{q}\" exactly"})
     elif res["mode"] == "near":
         view["notices"].append({"kind": "info", "title": "These words are close together, not a phrase",
@@ -250,9 +255,9 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
         view["state"] = "results"
     else:
         view["state"] = "none"
-    view["has_more"] = page * PAGE_SIZE < res["total_items"]
+    view["has_more"] = (first - 1) * PAGE_SIZE + size < res["total_items"]
     view["next_url"] = _link(request, q, filters, page=page + 1)
-    view["prev_url"] = _link(request, q, filters, page=page - 1 if page > 2 else None) if page > 1 else ""
+    view["prev_url"] = _link(request, q, filters, page=page - 1 if page > 2 else None) if first > 1 else ""
     if index["pending"]:
         view["notices"].append({"kind": "info", "title": "Still indexing",
                                 "text": f"{index['indexed']:,} of {index['indexed'] + index['pending']:,} are searchable so far, so more "
@@ -300,16 +305,17 @@ async def search_page(request: Request) -> Response:
         filters, bad = {}, e.message
     else:
         bad = ""
-    view = await run_in_threadpool(_view, request, q, filters, page, exact)
+    view = await run_in_threadpool(_view, request, q, filters, page, exact, not fragment)
     if bad:
         view.update(state="error", message=bad)
     ctx = {"view": view, "step": step, "nav": "search", "title": "Search"}
     if fragment:
         response = render(request, "_results.html", oob=True, append=page > 1, **ctx)
-        if page > 1:
-            response.headers["HX-Push-Url"] = "false"
-        else:
-            response.headers["HX-Push-Url"] = _link(request, q, filters, exact=1 if exact else None)
+        # Typing (prefix=1) and "More results" rewrite the current history entry; a submit, a filter change and a removed
+        # filter chip push a new one. Back and Forward then step over real searches, not over every typed prefix.
+        typing = request.query_params.get("prefix") in ("1", "true")
+        address = _link(request, q, filters, exact=1 if exact else None, page=page if page > 1 else None)
+        response.headers["HX-Replace-Url" if typing or page > 1 else "HX-Push-Url"] = address
         return _vary(response)
     return _vary(render(request, "search.html", **ctx))
 

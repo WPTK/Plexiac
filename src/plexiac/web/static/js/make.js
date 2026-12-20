@@ -7,7 +7,7 @@ import { register } from "./keys.js";
 import { announce } from "./ui.js";
 import { initOutputBar } from "./share.js";
 import {
-  clampT, cueIndexAt, FRAME_MS, fileStem, followsLine, formatClock, memeBody, moveItem, nudgeBox, stepDelta, stripBody,
+  clampT, cueIndexAt, FRAME_MS, fileStem, followsLine, formatClock, memeBody, moveItem, nudgeBox, safeFileName, stepDelta, stripBody,
 } from "./make-core.js";
 
 const root = document.querySelector("[data-make]");
@@ -33,6 +33,7 @@ let dirty = false;            // the form changed since the picture on screen wa
 let lineText = (cues[cueIndexAt(cues, t)] ?? {}).text ?? "";
 
 for (const el of form.querySelectorAll("[data-nojs-only]")) el.hidden = true;
+stage.tabIndex = -1;          // a place for focus to go when the control that had it is replaced
 
 // --- reading the form ------------------------------------------------------------------------------------------
 
@@ -92,7 +93,7 @@ function showError(message) {
   retry.className = "btn btn-sm";
   retry.type = "button";
   retry.textContent = "Try again";
-  retry.addEventListener("click", () => renderNow());
+  retry.addEventListener("click", () => { stage.focus({ preventScroll: true }); renderNow(); });   // this button is about to go
   box.append(text, retry);
   notice.append(box);
 }
@@ -111,7 +112,9 @@ function show(blob) {
     ? `The meme at ${formatClock(t)}, with your text on it`
     : "The strip, with your captions on it";
   if (old) URL.revokeObjectURL(old);
-  bar.update({ fileName: `${fileStem(item.title, t)}${mode === "strip" ? " strip" : ""}.jpg` });
+  bar.update({ fileName: safeFileName(`${fileStem(item.title, t)}${mode === "strip" ? " strip" : ""}`, "jpg") });
+  // Ready ahead of the tap, unless a newer edit has already made this picture out of date.
+  if (!dirty && !timer) bar.prepare(blob);
 }
 
 function renderNow() {
@@ -134,6 +137,7 @@ function renderNow() {
 
 function schedule() {
   dirty = true;
+  bar.invalidate();
   clearTimeout(timer);
   timer = setTimeout(renderNow, DEBOUNCE_MS);
 }
@@ -149,12 +153,13 @@ async function latestBlob() {
 preview.addEventListener("load", () => {
   if (preview.naturalWidth && preview.naturalHeight) {
     stage.style.setProperty("--ar", `${preview.naturalWidth} / ${preview.naturalHeight}`);
+    stage.style.setProperty("--ar-n", String(preview.naturalWidth / preview.naturalHeight));
   }
 });
 
 const bar = initOutputBar(document.querySelector("[data-output]"), {
   getBlob: latestBlob,
-  fileName: `${fileStem(item.title, t)}.jpg`,
+  fileName: safeFileName(fileStem(item.title, t), "jpg"),
   mime: "image/jpeg",
   linkUrl: () => `${base}scene/${item.id}?t=${t}`,
   keepBody: () => ({ from: mode, ...body(), title: item.title }),
