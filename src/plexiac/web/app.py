@@ -112,7 +112,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             app.state.con.close()
 
     app = FastAPI(title="Plexiac", lifespan=lifespan)
-    app.add_middleware(SecurityMiddleware, trusted_proxies=cfg.trusted_proxies, root_path=cfg.root_path)
+    app.add_middleware(SecurityMiddleware, trusted_proxies=cfg.trusted_proxies, root_path=cfg.root_path,
+                       allowed_hosts=cfg.allowed_hosts)
     app.include_router(router)
     app.include_router(media_router)
     app.mount("/static", static_app(), name="static")
@@ -153,6 +154,7 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         response.headers["content-security-policy"] = csp(csp_nonce(request))
         response.headers["x-content-type-options"] = "nosniff"
         response.headers["referrer-policy"] = "no-referrer"
+        response.headers["cross-origin-resource-policy"] = "same-origin"
         return response
 
     return app

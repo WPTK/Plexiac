@@ -74,13 +74,6 @@ async def _noop_sync(con: Any, client: Any, library_id: int) -> None:
     return None
 
 
-# ---- plain pages ----------------------------------------------------------------------------------------------------
-
-@router.get("/saved", response_class=HTMLResponse)
-async def saved_page(request: Request) -> HTMLResponse:
-    return render(request, "saved.html", title="Saved", nav="saved")
-
-
 # ==== Setup ===========================================================================================================
 
 STEPS = ("Connect", "Server", "Libraries", "Files", "Start")

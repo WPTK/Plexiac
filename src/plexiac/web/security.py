@@ -63,12 +63,51 @@ def _default_port_free(netloc: str, scheme: str) -> str:
     return netloc
 
 
+MAX_HOST_LENGTH = 255
+# Names an outside party's public DNS cannot point at this app: single labels and the reserved private suffixes.
+PRIVATE_SUFFIXES = (".local", ".lan", ".home.arpa", ".internal")
+HOST_REFUSAL = ("This address is not on the allowed list, so Plexiac refused it. "
+                "Add the name to PLEXIAC_ALLOWED_HOSTS and restart.")
+
+
+def host_name(value: str | None) -> str | None:
+    """The host part of a Host header: no port, lower-case, no brackets or trailing dot. None when it is missing,
+    too long or not a plausible host."""
+    text = (value or "").strip().lower()
+    if not text or len(text) > MAX_HOST_LENGTH or not _HOST_OK.match(text):
+        return None
+    if text.startswith("["):
+        return text[1:text.index("]")]
+    return text.split(":")[0].rstrip(".") or None
+
+
+def host_allowed(value: str | None, allowed: Iterable[str] = ()) -> bool:
+    """Whether a Host header names this app. Built in: IP literals, `localhost`, single-label names and the private
+    suffixes. Configured: exact names and `.suffix` entries; a lone `*` allows anything (unsafe)."""
+    allowed = tuple(allowed)
+    if allowed == ("*",):
+        return True
+    name = host_name(value)
+    if name is None:
+        return False
+    try:
+        ipaddress.ip_address(name)
+        return True
+    except ValueError:
+        pass
+    if name == "localhost" or "." not in name or name.endswith(PRIVATE_SUFFIXES):
+        return True
+    return any(name == a or (a.startswith(".") and name.endswith(a)) for a in allowed)
+
+
 def cross_site_reason(method: str, origin: str | None, fetch_site: str | None, host: str | None) -> str | None:
     """None when the request may go ahead; otherwise why it was refused. A browser sends Origin on every
     state-changing request; when it is absent, Sec-Fetch-Site says the same thing. A request with neither (curl,
     scripts) is not a browser on another site, and there is no login to protect, so it is allowed."""
     if method.upper() not in UNSAFE_METHODS:
         return None
+    if (fetch_site or "").lower() == "cross-site":
+        return CROSS_SITE_REFUSAL
     if origin is not None:
         if origin == "null":
             # Chromium sends Origin: null for a plain form POST under Referrer-Policy: no-referrer. That is
@@ -86,8 +125,10 @@ def cross_site_reason(method: str, origin: str | None, fetch_site: str | None, h
 
 
 class SecurityMiddleware:
-    def __init__(self, app: ASGIApp, *, trusted_proxies: Iterable[str] = ("127.0.0.1", "::1"), root_path: str = ""):
+    def __init__(self, app: ASGIApp, *, trusted_proxies: Iterable[str] = ("127.0.0.1", "::1"), root_path: str = "",
+                 allowed_hosts: Iterable[str] = ()):
         self.app = app
+        self.allowed_hosts = tuple(allowed_hosts)
         self.networks = parse_networks(trusted_proxies)
         self.root_path = root_path
 
@@ -101,6 +142,12 @@ class SecurityMiddleware:
             self._apply_proxy(scope, headers)
         nonce = secrets.token_urlsafe(18)
         scope.setdefault("state", {})["csp_nonce"] = nonce
+        if not host_allowed(self._host(scope), self.allowed_hosts):
+            if scope["type"] == "http":
+                await self._refuse_host(scope, send, nonce)
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
         if scope["type"] == "http":
             reason = cross_site_reason(scope["method"], headers.get("origin"), headers.get("sec-fetch-site"),
                                        self._host(scope))
@@ -113,7 +160,8 @@ class SecurityMiddleware:
                 out = list(message.get("headers", []))
                 out += [(b"content-security-policy", csp(nonce).encode()),
                         (b"x-content-type-options", b"nosniff"),
-                        (b"referrer-policy", b"no-referrer")]
+                        (b"referrer-policy", b"no-referrer"),
+                        (b"cross-origin-resource-policy", b"same-origin")]
                 message = {**message, "headers": out}
             await send(message)
 
@@ -142,5 +190,25 @@ class SecurityMiddleware:
         await send({"type": "http.response.start", "status": 403, "headers": [
             (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
             (b"content-security-policy", csp(nonce).encode()), (b"x-content-type-options", b"nosniff"),
-            (b"referrer-policy", b"no-referrer")]})
+            (b"referrer-policy", b"no-referrer"), (b"cross-origin-resource-policy", b"same-origin")]})
+        await send({"type": "http.response.body", "body": body})
+
+    @staticmethod
+    async def _refuse_host(scope: Scope, send: Send, nonce: str) -> None:
+        """421 with a page (or JSON under /api/) that names the host seen and the setting that allows it."""
+        seen = SecurityMiddleware._host(scope) or ""
+        seen = "".join(c for c in seen[:80] if c.isprintable()) or "(none)"
+        setting = f"PLEXIAC_ALLOWED_HOSTS={host_name(seen) or seen}"
+        path = scope.get("path", "")
+        if "/api/" in path[:len(scope.get("root_path", "")) + 5]:
+            body = json.dumps({"error": f"{HOST_REFUSAL} Host seen: {seen}. Setting: {setting}", "field": "host"}).encode()
+            ctype = b"application/json"
+        else:
+            from plexiac.web.render import env
+            body = env.get_template("host_refused.html").render(seen=seen, setting=setting, message=HOST_REFUSAL).encode()
+            ctype = b"text/html; charset=utf-8"
+        await send({"type": "http.response.start", "status": 421, "headers": [
+            (b"content-type", ctype), (b"content-length", str(len(body)).encode()),
+            (b"content-security-policy", csp(nonce).encode()), (b"x-content-type-options", b"nosniff"),
+            (b"referrer-policy", b"no-referrer"), (b"cross-origin-resource-policy", b"same-origin")]})
         await send({"type": "http.response.body", "body": body})

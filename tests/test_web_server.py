@@ -414,7 +414,7 @@ async def test_security_headers_and_nonce(env):
     ("POST", None, "same-site", "app.lan", True),
     ("POST", None, "same-origin", "app.lan", False),
     ("POST", None, "none", "app.lan", False),
-    ("POST", "http://app.lan", "cross-site", "app.lan", False),       # Origin decides when both are present
+    ("POST", "http://app.lan", "cross-site", "app.lan", True),        # a cross-site fetch is refused whatever Origin says
     ("post", "http://evil.example", None, "app.lan", True),
 ])
 def test_origin_guard_table(method, origin, fetch_site, host, refused):
@@ -453,7 +453,7 @@ async def request_as(app, peer: str, method: str, path: str, **headers) -> httpx
 
 async def test_forwarded_host_counts_only_from_a_trusted_proxy(cfg):
     cfg2 = Config(cfg.data_dir, cfg.media_root, "127.0.0.1", 0, None, None, trusted_proxies=("10.0.0.0/8",),
-                  root_path="/plexiac")
+                  root_path="/plexiac", allowed_hosts=("plex.example",))
     app, *_ = await build(cfg2)
 
     @app.get("/_where")
