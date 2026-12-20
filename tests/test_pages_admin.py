@@ -413,7 +413,7 @@ async def test_bad_values_are_refused_beside_the_field_and_other_values_are_kept
     page_ok(r.text)
     # the message sits in the error paragraph that the bad field points at
     ids = re.findall(r'id="([^"]+-err)"', r.text)
-    assert ids and any(re.search(r'aria-describedby="[^"]*' + re.escape(i), r.text) for i in ids)
+    assert ids and any(re.search(r'aria-describedby="[^"]*' + re.escape(i), r.text) for i in ids)
     assert 'aria-invalid="true"' in r.text
     # the rest of what was typed is still in the form, and nothing was stored
     for k, v in typed.items():
