@@ -1,4 +1,4 @@
-"""The colour themes the appearance picker offers. The colours themselves live in static/css/tokens.css;
+"""The colour themes a household can choose in Settings. The colours themselves live in static/css/tokens.css;
 tests/test_themes.py checks that this list and the CSS agree and that every theme meets the contrast targets."""
 from __future__ import annotations
 
@@ -38,11 +38,4 @@ THEMES: tuple[Theme, ...] = (
     Theme("contrast", "High contrast"),
 )
 
-LAYOUTS: tuple[Theme, ...] = (
-    Theme("rows", "Rows"),
-    Theme("cards", "Cards"),
-    Theme("panels", "Panels"),
-)
-
 THEME_IDS = frozenset(t.id for t in THEMES)
-LAYOUT_IDS = frozenset(t.id for t in LAYOUTS)

@@ -39,9 +39,8 @@ DEFAULTS: dict[str, Any] = {
     "still_height": 720,
     "clip_max_s": {"gif": 8, "webp": 10, "mp4": 20},
     "saved_cap_mb": 2000,              # the saved gallery in total; saving is refused beyond it
-    # web ui: the look every device starts with (a device can override it in its own browser)
+    # web ui: the household theme, written by the server as data-theme on every page
     "default_theme": "amber",
-    "default_layout": "rows",
 }
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
@@ -118,11 +117,10 @@ def validate(name: str, value: Any) -> Any:
         from plexiac.crawler.throttle import parse_range
         for text in value:
             parse_range(text)      # ValueError with a plain message
-    if name in ("default_theme", "default_layout"):
+    if name == "default_theme":
         from plexiac.web import themes
-        allowed = themes.THEME_IDS if name == "default_theme" else themes.LAYOUT_IDS
-        if value not in allowed:
-            raise ValueError(f"{name} must be one of: {', '.join(sorted(allowed))}.")
+        if value not in themes.THEME_IDS:
+            raise ValueError(f"{name} must be one of: {', '.join(sorted(themes.THEME_IDS))}.")
     if name == "tonemap":
         from plexiac.media.chains import CURVES
         if value not in CURVES:
@@ -162,7 +160,9 @@ def set(con: sqlite3.Connection, name: str, value: Any) -> None:
 def all(con: sqlite3.Connection) -> dict[str, Any]:
     out = dict(DEFAULTS)
     for key, value in con.execute("SELECT key, value FROM meta WHERE key LIKE 'setting:%'"):
-        out[key[len("setting:"):]] = json.loads(value)
+        name = key[len("setting:"):]
+        if name in DEFAULTS:       # a stored value for a setting that no longer exists (default_layout) is ignored
+            out[name] = json.loads(value)
     return out
 
 

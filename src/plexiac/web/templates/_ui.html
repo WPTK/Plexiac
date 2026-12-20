@@ -1,4 +1,9 @@
-{#- Small macros shared by every template. Import with: {% from "_ui.html" import icon %} -#}
+{#- Small macros shared by every template. Import with: {% from "_ui.html" import icon, page_bar %} -#}
 {% macro icon(name, cls="") -%}
-<svg class="icon{% if cls %} {{ cls }}{% endif %}" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+<svg{% if cls %} class="{{ cls }}"{% endif %} aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}
+
+{#- The header row of a plain page: a back arrow and the page's one h1. Put it in {% block bar %}. -#}
+{% macro page_bar(title, back_href) -%}
+<header class="bar edit"><a class="icon" href="{{ back_href }}" aria-label="Back">{{ icon("back") }}</a><h1 class="t">{{ title }}</h1><span class="pad"></span></header>
 {%- endmacro %}

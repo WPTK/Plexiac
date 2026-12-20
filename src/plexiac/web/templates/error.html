@@ -1,10 +1,9 @@
 {% extends "base.html" %}
+{% from "_ui.html" import page_bar %}
+{% block bar %}{{ page_bar(heading, url('/')) }}{% endblock %}
 {% block main %}
-<div class="page">
-  <div class="page-head">
-    <h1>{{ heading }}</h1>
-    <p>{{ message }}</p>
-    <p><a href="{{ url('/') }}">Go to Search</a></p>
-  </div>
+<div class="plain">
+  <p class="lead">{{ message }}</p>
+  <p class="acts"><a class="btn" href="{{ url('/') }}">Go to search</a></p>
 </div>
 {% endblock %}

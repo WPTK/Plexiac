@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import re
 from dataclasses import dataclass, field
 from typing import Any
@@ -629,11 +628,6 @@ def _theme_options() -> tuple[tuple[str, str], ...]:
     return tuple((t.id, t.name) for t in THEMES)
 
 
-def _layout_options() -> tuple[tuple[str, str], ...]:
-    from plexiac.web.themes import LAYOUTS
-    return tuple((layout.id, layout.name) for layout in LAYOUTS)
-
-
 TONEMAPS = (("hable", "Hable: keeps highlights, a good default"), ("mobius", "Mobius: gentle, softer highlights"),
             ("reinhard", "Reinhard: simple and a little flat"))
 
@@ -643,11 +637,8 @@ SDH_OPTIONS = (("keep", "Leave them as they are"), ("prefer", "Prefer subtitle t
 
 def _sections() -> list[Section]:
     return [
-        Section("appearance", "Appearance", "How Plexiac looks. Each device can choose its own; this is what a device starts with.", [
-            F("default_theme", "Colour theme for new devices", "A device that has chosen its own theme keeps it.", "select",
-              options=_theme_options()),
-            F("default_layout", "Results layout for new devices", "Rows fit the most on a screen; cards are larger.", "select",
-              options=_layout_options())]),
+        Section("appearance", "Appearance", "How Plexiac looks on every device. Light and dark follow the device.", [
+            F("default_theme", "Colour theme", "Every device shows this theme.", "select", options=_theme_options())]),
         Section("plex", "Plex", "The Plex server Plexiac reads from."),
         Section("libraries", "Libraries", "Choose which libraries are searchable."),
         Section("files", "Files", "Where Plexiac finds the video files. Media is only ever read, never changed."),
@@ -906,11 +897,3 @@ async def settings_save(request: Request, section: str) -> Response:
         return await _respond(request, section, ctx, False)
     ctx = await _section_ctx(request, section, saved=SAVED_TEXT[section], results=section == "files")
     return await _respond(request, section, ctx, True)
-
-
-@router.get("/_kit", response_class=HTMLResponse)
-async def kit_page(request: Request) -> HTMLResponse:
-    """Every shared component in every state. Only answers when PLEXIAC_DEV=1."""
-    if os.environ.get("PLEXIAC_DEV") != "1":
-        raise HTTPException(404)
-    return render(request, "_kit.html", title="Component kit", nav="status")
