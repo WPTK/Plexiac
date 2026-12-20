@@ -236,6 +236,8 @@ function showNotice(title, message, kind = "danger", retry = false) {
     box.append(again);
   }
   host.append(box);
+  // Keep the notice clear of the bottom bar: the page's scroll padding already leaves room for it.
+  host.scrollIntoView?.({ block: "nearest" });
 }
 
 function setRunning(on) {
@@ -302,7 +304,7 @@ async function makeClip() {
     });
   } catch (error) {
     if (error.aborted) {
-      showNotice("Cancelled", "No clip was made.", "info");
+      showNotice("Cancelled", result ? "No new clip was made. The clip below is the earlier one." : "No clip was made.", "info");
       announce("Cancelled");
     } else {
       showNotice("The clip could not be made", error.message, "danger", true);

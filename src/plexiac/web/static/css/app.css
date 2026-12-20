@@ -443,6 +443,14 @@
   @media (max-width: 899.98px) {
     .two-col, .with-rail { display: grid; gap: var(--space-4); }
   }
+  /* Scene page, wide: the picture, the scrub controls and the actions are one block that sticks beside the transcript.
+     (Sticking only the picture left the actions to scroll underneath it.) A short window lets the block scroll. */
+  @media (min-width: 900px) {
+    .scene-pin { position: static; }
+  }
+  @media (min-width: 900px) and (min-height: 760px) {
+    .scene-media { position: sticky; inset-block-start: 4.5rem; }
+  }
 }
 
 @layer utilities {
