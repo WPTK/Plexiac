@@ -38,6 +38,21 @@ def clean_scratch(directory: Path) -> int:
     return removed
 
 
+def clean_pending(directory: Path) -> int:
+    """Remove `.pending-*` files that a crash left in the saved directory; saved items never have such a name."""
+    removed = 0
+    if not directory.is_dir():
+        return removed
+    for child in directory.glob(".pending-*"):
+        try:
+            if child.is_file() or child.is_symlink():
+                child.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
 async def start_media(app: Any, cfg: Config) -> None:
     """Build the runner, cache and context from the settings; needs `app.state.con_factory`."""
     connect = app.state.con_factory
@@ -48,6 +63,7 @@ async def start_media(app: Any, cfg: Config) -> None:
     finally:
         con.close()
     await asyncio.to_thread(clean_scratch, cfg.data_dir / "tmp")      # before the first request can use it
+    await asyncio.to_thread(clean_pending, cfg.saved_dir)
     runner = Runner(workers)
     cache = DiskCache(connect, cfg.cache_dir, cap_bytes)
     await asyncio.to_thread(cache.reconcile)

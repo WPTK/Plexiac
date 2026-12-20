@@ -111,7 +111,13 @@ def _store(ctx: MediaContext, item_id: int, fingerprint: str, found: MediaFacts)
 
 
 async def facts(ctx: MediaContext, item_id: int) -> MediaFacts:
-    """MediaFacts for an item, from the `probe` table while the file is unchanged, else from one ffprobe call."""
+    """MediaFacts for an item, from the `probe` table while the file is unchanged, else from one ffprobe call.
+
+    Single flight per item: callers asking at the same time share one lookup and one ffprobe run."""
+    return await ctx.flights.run(f"probe:{item_id}", lambda: _facts(ctx, item_id))
+
+
+async def _facts(ctx: MediaContext, item_id: int) -> MediaFacts:
     cached, path, fingerprint, duration_ms = await asyncio.to_thread(_lookup, ctx, item_id)
     if cached is not None:
         return cached

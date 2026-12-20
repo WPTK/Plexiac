@@ -11,6 +11,7 @@ import json
 import re
 import sqlite3
 import unicodedata
+import uuid
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -38,6 +39,8 @@ from plexiac.models import CaptionBox, CaptionStyle
 UPLOAD_LIMIT = 64 * 1024 * 1024
 UPLOAD_OVERHEAD = 1_000_000            # multipart framing and the small fields, on top of the file
 UPLOAD_MAX_FIELDS = 8
+UPLOAD_IDLE_S = 20.0                   # a body that sends nothing for this long is dropped (408)
+UPLOAD_CHUNK = 1024 * 1024
 MAX_BOXES = 6
 MAX_TEXT = 300
 H_MIN, H_MAX = 90, 1080
@@ -270,7 +273,8 @@ async def _meme(ctx: MediaContext, body: MemeIn, cancel: asyncio.Event) -> tuple
     hold = ctx.cache.holder()
     try:
         result = await frames.still(ctx, body.item, body.t, height=body.height, cancel=cancel, hold=hold)
-        data = await asyncio.to_thread(compose_still, result.path, _boxes(body.boxes), _style(body.style))
+        async with ctx.gates.decode.enter():
+            data = await asyncio.to_thread(compose_still, result.path, _boxes(body.boxes), _style(body.style))
         return data, result.approximate_colour
     finally:
         hold.release()
@@ -283,7 +287,8 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
             tasks = [group.create_task(frames.still(ctx, p.item, p.t, cancel=cancel, hold=hold)) for p in body.panels]
         results = [task.result() for task in tasks]
         panels = [(r.path, _boxes(p.boxes)) for r, p in zip(results, body.panels, strict=True)]
-        data = await asyncio.to_thread(compose_strip, panels, _style(body.style), width=body.width)
+        async with ctx.gates.decode.enter():
+            data = await asyncio.to_thread(compose_strip, panels, _style(body.style), width=body.width)
         return data, any(r.approximate_colour for r in results)
     finally:
         hold.release()
@@ -396,7 +401,7 @@ def _save(con: sqlite3.Connection, cfg: Any, **kw: Any) -> dict:
     return _entry(entry)
 
 
-def _check_image(data: bytes, mime: str) -> None:
+def _check_image(data: bytes | Path, mime: str) -> None:
     """Refuse a file that is not a readable image of a sane size; reads the header, decodes nothing."""
     if not mime.startswith("image/"):
         return
@@ -413,11 +418,22 @@ class _UploadTooLarge(MultiPartException):
     """The body went past the limit while being read."""
 
 
+class _UploadStalled(MultiPartException):
+    """No chunk arrived for `UPLOAD_IDLE_S` seconds."""
+
+
 def _bounded(stream: Any, limit: int) -> Any:
     """The request body with a running byte count; reading stops with `_UploadTooLarge` past `limit`."""
     async def chunks() -> Any:
         seen = 0
-        async for chunk in stream:
+        source = aiter(stream)
+        while True:
+            try:
+                chunk = await asyncio.wait_for(anext(source), UPLOAD_IDLE_S)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                raise _UploadStalled("The upload stalled.") from None
             seen += len(chunk)
             if seen > limit:
                 raise _UploadTooLarge("The file is larger than 64 MB.")
@@ -449,11 +465,34 @@ async def _read_upload(request: Request) -> FormData | Response:
         return await parser.parse()
     except _UploadTooLarge:
         return _fail(413, "The file is larger than 64 MB.")
+    except _UploadStalled:
+        return _fail(408, "The upload stalled and was dropped.")
     except MultiPartException as e:
         return _fail(422, f"The upload is not valid: {str(e.message).rstrip('.')}.")
 
 
 async def _save_upload(request: Request) -> Response:
+    try:
+        async with _ctx(request).gates.upload.enter():
+            return await _save_upload_gated(request)
+    except Busy as e:
+        return _translate(e)
+
+
+def _spool_to_file(upload: Any, target: Path) -> int:
+    """Copy the uploaded file (already spooled by the parser, on disk past 1 MB) to `target` in chunks."""
+    size = 0
+    upload.file.seek(0)
+    with target.open("wb") as out:
+        while chunk := upload.file.read(UPLOAD_CHUNK):
+            size += len(chunk)
+            if size > UPLOAD_LIMIT:
+                break
+            out.write(chunk)
+    return size
+
+
+async def _save_upload_gated(request: Request) -> Response:
     form = await _read_upload(request)
     if isinstance(form, Response):
         return form
@@ -478,26 +517,35 @@ async def _save_upload(request: Request) -> Response:
             return _fail(415, "That file type cannot be saved.")
         if upload.size is not None and upload.size > UPLOAD_LIMIT:
             return _fail(413, "The file is larger than 64 MB.")
-        data = await upload.read()    # shortcut: held in memory (64 MB at most); stream to disk if the limit grows
-        if len(data) > UPLOAD_LIMIT:
-            return _fail(413, "The file is larger than 64 MB.")
-        try:
-            await asyncio.to_thread(_check_image, data, mime)
-        except ValueError as e:
-            return _fail(422, str(e))
         cfg = request.app.state.media.cfg
-
-        def work(con: sqlite3.Connection) -> dict | None:
-            if item is not None and _item_label(con, item) is None:
-                return None
-            label = title or (_item_label(con, item) if item else None) or "Saved item"
-            return _save(con, cfg, kind=kind, title=label, item_id=item, params=params, data=data, mime=mime)
+        cfg.saved_dir.mkdir(parents=True, exist_ok=True)
+        pending = cfg.saved_dir / f".pending-upload-{uuid.uuid4().hex}"      # removed at start-up if a crash leaves it
         try:
-            entry = await _db(request, work)
-        except history.GalleryFull as e:
-            return _translate(e)
+            if await asyncio.to_thread(_spool_to_file, upload, pending) > UPLOAD_LIMIT:
+                return _fail(413, "The file is larger than 64 MB.")
+            async with _ctx(request).gates.decode.enter():
+                try:
+                    await asyncio.to_thread(_check_image, pending, mime)
+                except ValueError as e:
+                    return _fail(422, str(e))
+                return await _store_upload(request, cfg, pending, mime, kind, title, params, item)
+        finally:
+            pending.unlink(missing_ok=True)
     finally:
         await form.close()
+
+
+async def _store_upload(request: Request, cfg: Any, data: Path, mime: str, kind: Any, title: str, params: dict,
+                        item: int | None) -> Response:
+    def work(con: sqlite3.Connection) -> dict | None:
+        if item is not None and _item_label(con, item) is None:
+            return None
+        label = title or (_item_label(con, item) if item else None) or "Saved item"
+        return _save(con, cfg, kind=kind, title=label, item_id=item, params=params, data=data, mime=mime)
+    try:
+        entry = await _db(request, work)
+    except history.GalleryFull as e:
+        return _translate(e)
     if entry is None:
         return _fail(404, "There is no such item.")
     return JSONResponse(entry, status_code=201)
@@ -541,7 +589,8 @@ async def _save_render(request: Request, raw: dict) -> Response:
             label = (title or "").strip() or _item_label(con, item) or "Saved item"
             return _save(con, cfg, kind=source, title=label, item_id=item, params=params, data=data, mime=mime,
                          thumb=thumb)
-        return JSONResponse(await _db(request, store), status_code=201)
+        async with _ctx(request).gates.decode.enter():          # the thumbnail is decoded here
+            return JSONResponse(await _db(request, store), status_code=201)
     return await _serve(request, work)
 
 

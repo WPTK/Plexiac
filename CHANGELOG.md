@@ -19,6 +19,23 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- A request cancelled while it pinned a cached file no longer leaves the pin behind (the entry could never be evicted).
+  Pins are counted before the first await and undone on cancellation.
+- Releasing a pin no longer waits for an eviction: the pin table has its own lock, and eviction deletes files outside
+  it. Eviction no longer deletes a file that was just replaced, and runs once more after the last pin is released
+  when the cache is over its cap.
+- A bad stored media setting of any type (a list, a huge integer, NaN) falls back to its default instead of raising.
+- Concurrent `probe.facts` calls for one item share one ffprobe run.
+- `.pending-*` files left in the saved directory by a crash are removed at start-up.
+
+### Security (follow-up)
+
+- Uploads are copied to disk in chunks instead of being read into memory, at most two are handled at once, Pillow
+  decode work is limited to three at a time (429 with `Retry-After` past a short wait), and an upload body that
+  stalls for 20 s is dropped (408).
+- A WebP whose header claims a canvas above the caps is refused before Pillow opens it, and image opening no longer
+  uses the thread-unsafe `warnings.catch_warnings`.
+
 - Two identical clip or still requests at the same time no longer delete each other's scratch files (HTTP 500): the
   whole render now runs once per cache key, with one private scratch directory, and a request that goes away leaves
   the render running while another still waits.

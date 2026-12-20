@@ -72,13 +72,15 @@ fingerprint); concurrent probes share their runs inside `probe`.
 Every media setting is read through `knobs.get(con, name)`, which clamps to the bounds `settings.validate`
 enforces (`ffmpeg_workers` 1-8, `ffmpeg_threads` 1-16, `still_timeout_s` 5-120, `clip_timeout_s` 10-600,
 `cache_cap_mb` 100-200000, `still_height` 90-1080, `saved_cap_mb` 50-200000, `tonemap` one of `chains.CURVES`,
-`clip_max_s` exactly gif, webp and mp4 each 1-60, `auto_crop` a bool) and falls back to the default when the stored
+`clip_max_s` exactly gif, webp and mp4 each 1-60, `auto_crop` a bool) and falls back to the default (any exception while clamping, a wrong type or an integer too large for a float included) when the stored
 value is the wrong kind. A bad value left by an older database can therefore neither stop start-up nor lift a cap.
 
 ## `media/imagesafe.py` : images that did not come from our own FFmpeg run
 
 `open_image_safely(source)` reads the header first and refuses (`ImageTooLarge`, a `ValueError`) above 40 megapixels
-or 16384 pixels on a side before any pixel is decoded; Pillow's decompression-bomb warning is an error here.
+or 16384 pixels on a side before any pixel is decoded; no warning filter is touched (Pillow's own limit is set once at import). For WebP the size claimed by the
+RIFF header (VP8X canvas, VP8 or VP8L frame) is checked before `Image.open`, because Pillow builds the animation
+decoder at open.
 Uploads, saved thumbnails and every caption, meme and strip input go through it (`load_rgb` decodes at reduced size
 where the format allows, JPEG `draft`). A 13000 x 13000 PNG of 0.6 MB is refused with no measurable memory growth.
 
@@ -154,6 +156,14 @@ the flight, and retry the render (at most three times) if an eviction won the ra
 response is finished: `PinnedFileResponse` releases them after the file has been sent, byte responses release in a
 `finally`, and save-from-cache holds them across the copy. `evict` and `clear` catch `OSError` per file and carry on;
 a file that cannot be deleted keeps its row for the next try. Pins are in memory only.
+
+The pin table has its own small lock, never held across file or SQLite work. `Pins.add` counts the pin and records
+the key before its first await (`reserve`), then checks the file in a thread (`confirm`) and undoes the pin if that
+fails or the task is cancelled, so a cancelled request cannot leak a pin. `evict` and `clear` claim one victim at a
+time under that lock (skipping pinned, being-written and already-claimed keys), delete its row only if the row still
+has the tick and path that were chosen, then delete the file outside the lock; a `pin` of a key being deleted fails
+cleanly and a `put` of it waits for the deletion. The last `unpin` starts one background eviction pass when the cache
+is over its cap. Ticks come from a lock-guarded counter.
 
 The cap is the `cache_cap_mb` setting. `put` calls `evict` when the total passes the cap. Keys include the
 file fingerprint, so a replaced media file never serves stale frames.
@@ -300,6 +310,12 @@ that bounded stream (one file part, at most 8 small fields), so a chunked upload
 at 64 MB plus about 1 MB of framing (413) instead of being spooled to disk; a `Content-Length` that is not a plain
 number is a 400, and a second file part or too many fields is a 422. A full gallery is a 507. Saving from JSON renders
 (or reads the cache) on the server and stores the result, with the clip's poster frame as its thumbnail.
+
+Upload handling is limited to two at a time (`MediaContext.gates.upload`) and Pillow decode and compose work
+(memes, strips, thumbnails, upload checks) to three (`gates.decode`); a request that waits more than two seconds for
+a slot gets 429 with `Retry-After`. The multipart parser spools the file to disk; the handler copies it in chunks to a
+`.pending-upload-*` file in the saved directory, checks and thumbnails it from there, and removes it. A body that
+sends no chunk for 20 s is dropped (408). `.pending-*` files left by a crash are removed at start-up.
 Pillow composition and file writes run in worker threads; database access uses short per-call connections.
 
 ## `bench/media_bench.py`

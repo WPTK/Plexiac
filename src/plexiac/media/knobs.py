@@ -14,20 +14,32 @@ from plexiac.media.chains import CURVES
 
 
 def _number(value: Any, low: float, high: float, default: float, whole: bool) -> float:
-    if type(value) not in (int, float) or not math.isfinite(value):
+    if type(value) not in (int, float):
         return default
-    value = min(max(value, low), high)
-    return round(value) if whole else value
+    try:
+        if not math.isfinite(value):
+            return default
+        value = min(max(value, low), high)
+        return round(value) if whole else value
+    except (OverflowError, ValueError):     # an integer too large for a float
+        return default
 
 
 def clamp(name: str, value: Any) -> Any:
-    """`value` as a safe setting `name`; the default when it is not usable at all."""
+    """`value` as a safe setting `name`; the default when it is not usable at all. Never raises."""
+    try:
+        return _clamp(name, value)
+    except Exception:
+        return settings.DEFAULTS[name]
+
+
+def _clamp(name: str, value: Any) -> Any:
     default = settings.DEFAULTS[name]
     if name in settings.BOUNDS:
         low, high = settings.BOUNDS[name]
         return _number(value, low, high, default, name in settings.MEDIA_INTEGERS)
     if name == "tonemap":
-        return value if value in CURVES else default
+        return value if isinstance(value, str) and value in CURVES else default
     if name == "auto_crop":
         return value if isinstance(value, bool) else default
     if name == "clip_max_s":
