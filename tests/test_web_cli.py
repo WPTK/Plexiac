@@ -31,8 +31,6 @@ def test_index_status_prints_coverage_and_jobs(data_dir, capsys):
 
 
 def test_sync_without_plex_fails_with_a_message(data_dir, capsys, monkeypatch):
-    monkeypatch.delenv("PLEXIAC_PLEX_URL", raising=False)
-    monkeypatch.delenv("PLEXIAC_PLEX_TOKEN", raising=False)
     import sys
     import types
     stub = types.ModuleType("plexiac.plex.sync")

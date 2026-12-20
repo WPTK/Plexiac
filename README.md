@@ -54,7 +54,7 @@ The short version. [The install guide](docs/install.md) has every step explained
 
 Plexiac asks Plex for your libraries, then collects each title's subtitles: first the subtitle files and tracks
 Plex already holds, then the text subtitles stored inside the video files, which it reads in the background, one
-file at a time, and slows down or pauses while someone is watching. Each film or episode becomes one searchable
+file at a time, and slows down while someone is watching or the machine is busy. It never stops by itself. Each film or episode becomes one searchable
 document, so a phrase can run across neighbouring lines of dialogue but never across a scene break. Typing is
 forgiving: a word the library has never seen is corrected against the words it has, and a word it does know is never
 rewritten. Pictures and clips are not stored in advance: they are cut on demand from your original files with

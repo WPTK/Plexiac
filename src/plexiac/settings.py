@@ -40,9 +40,6 @@ DEFAULTS: dict[str, Any] = {
     "allowed_hosts": [],               # extra names the app answers to; numbers and private names always work
     "trusted_proxies": [],             # addresses or ranges whose forwarded headers are believed; empty = this machine only
     "root_path": "",                   # a sub-path a proxy serves the app under, like /plexiac
-    # time: the household's zone, an IANA name like America/New_York. Empty until the first visit to Settings fills it
-    # in from the browser; empty means the server's own clock (UTC in the image). "At night" is read in this zone.
-    "time_zone": "",
 }
 NETWORK_KEYS = ("allowed_hosts", "trusted_proxies", "root_path")
 
@@ -140,16 +137,7 @@ def validate(name: str, value: Any) -> Any:
             raise ValueError("Enter names separated by commas.")
         from plexiac import config
         parse = config.parse_allowed_hosts if name == "allowed_hosts" else config.parse_trusted_proxies
-        return list(parse(",".join(value)))
-    if name == "time_zone":
-        value = value.strip()
-        if value:
-            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
-            try:
-                ZoneInfo(value)
-            except (ZoneInfoNotFoundError, ValueError, OSError):
-                raise ValueError("That time zone is not known. Use a name like America/New_York.") from None
-        return value
+        return list(parse(",".join(value), strict=True))
     if name == "root_path":
         from plexiac import config
         return config.normalise_root_path(value)

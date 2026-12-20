@@ -87,10 +87,14 @@ async def test_listed_names_and_ip_hosts_pass(cfg):
         assert ok.status_code == 200
 
 
-async def test_star_turns_the_check_off(cfg):
+async def test_a_star_stored_by_an_earlier_release_still_turns_the_check_off(cfg):
+    """Saving a star is refused now; a value already stored is still read as it always was."""
     app, *_ = await build(cfg)
     async with app.router.lifespan_context(app):
-        set_network(app, allowed_hosts=["*"])
+        con = app.state.con
+        con.execute("INSERT OR REPLACE INTO meta (key, value) VALUES ('setting:allowed_hosts', ?)", (json.dumps(["*"]),))
+        con.commit()
+        app.state.network.load(con)
         assert (await request_as(app, "192.0.2.50", "GET", "/healthz", Host="anything.example")).status_code == 200
 
 
@@ -184,11 +188,11 @@ async def test_a_wrong_stored_value_cannot_lock_the_owner_out(cfg):
 
 
 async def test_a_tailscale_style_request_is_answered_and_a_foreign_post_is_not(cfg):
-    """Nothing is set: an https name under .ts.net, a peer that is not loopback, forwarded as https."""
+    """Nothing is set: an https name under .ts.net and a peer that is not loopback."""
     app, *_ = await build(cfg)
     async with app.router.lifespan_context(app):
         name = "box.tail1234.ts.net"
-        base = {"Host": name, "X-Forwarded-Proto": "https"}
+        base = {"Host": name}
         peer = "100.64.0.9"
         assert (await request_as(app, peer, "GET", "/healthz", **base)).status_code == 200
         same = await request_as(app, peer, "POST", "/api/crawler/pause", Origin=f"https://{name}", **base)

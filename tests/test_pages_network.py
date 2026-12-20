@@ -27,7 +27,7 @@ async def test_settings_has_one_row_that_opens_the_page(cfg):
     app, *_ = await build(cfg)
     async with app.router.lifespan_context(app), await client(app) as c:
         html = (await c.get("/settings")).text
-        assert re.search(r'<a href="/settings/web">Web address</a>', html)
+        assert re.search(r'<h2 id="h-web">Web address</h2>\s*<p class="row"><a href="/settings/web">Change address</a>', html)
         page = await c.get("/settings/web")
         assert page.status_code == 200
         assert len(re.findall(r"<h1[ >]", page.text)) == 1 and "Web address" in page.text
@@ -98,3 +98,15 @@ async def test_a_field_that_is_too_long_is_refused_next_to_its_field(cfg):
         r = await c.post("/settings/web", data={"hosts": "a.example," * 400, "proxies": "", "path": ""})
         assert r.status_code == 200 and re.search(r'id="w-hosts-err"[^>]*>.*?too long', r.text, re.S)
         assert settings.get(app.state.con, "allowed_hosts") == []
+
+
+@pytest.mark.parametrize(("field", "value", "stored"), [
+    ("hosts", "*", "allowed_hosts"), ("proxies", "0.0.0.0/0", "trusted_proxies"), ("proxies", "::/0", "trusted_proxies"),
+    ("proxies", "10.0.0.0/7", "trusted_proxies"), ("proxies", "2001::/15", "trusted_proxies")])
+async def test_a_star_or_a_range_that_covers_everything_is_refused_next_to_its_field(cfg, field, value, stored):
+    app, *_ = await build(cfg)
+    async with app.router.lifespan_context(app), await client(app, Origin="http://test") as c:
+        r = await c.post("/settings/web", data={"hosts": "", "proxies": "", "path": "", field: value})
+        assert r.status_code == 200 and re.search(rf'id="w-{field}-err"[^>]*>.*?</p>', r.text, re.S)
+        assert f'value="{value}"' in r.text and "Saved." not in r.text
+        assert settings.get(app.state.con, stored) == []

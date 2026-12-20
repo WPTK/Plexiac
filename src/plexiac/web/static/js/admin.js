@@ -104,14 +104,3 @@ if (savedNote) {
 }
 
 document.querySelector("form.find")?.addEventListener("submit", (event) => event.preventDefault());
-
-// The server has no time zone of its own. Once, when none is stored, Settings reports the reader's.
-(async () => {
-  if (!document.querySelector("[data-report-zone]")) return;
-  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  if (!zone) return;
-  const url = document.body.dataset.root.replace(/\/?$/, "/") + "api/settings";
-  try {
-    if (!(await fetchJSON(url)).time_zone) await fetchJSON(url, { method: "PUT", body: { time_zone: zone } });
-  } catch { /* the next visit tries again */ }
-})();

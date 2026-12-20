@@ -30,23 +30,32 @@ class Config:
         return self.data_dir / "saved"
 
 
-def parse_trusted_proxies(text: str | None) -> tuple[str, ...]:
-    """Comma-separated addresses or CIDR ranges, as typed on the Web address page. Empty means none were chosen."""
+MAX_PROXY_PREFIX = {4: 8, 6: 16}     # a range with a shorter prefix than this is wider than the app accepts
+
+
+def parse_trusted_proxies(text: str | None, *, strict: bool = False) -> tuple[str, ...]:
+    """Comma-separated addresses or CIDR ranges, as typed on the Web address page. Empty means none were chosen.
+    `strict` (used when a person saves) also refuses a range wider than a /8 (IPv4) or a /16 (IPv6)."""
     items = tuple(x.strip() for x in (text or "").split(",") if x.strip())
     for item in items:
         try:
-            ipaddress.ip_network(item, strict=False)
+            net = ipaddress.ip_network(item, strict=False)
         except ValueError:
             raise ValueError(f"'{item}' is not an address or a range like 10.0.0.0/8.") from None
+        if strict and net.prefixlen < MAX_PROXY_PREFIX[net.version]:
+            raise ValueError(f"'{item}' covers too many addresses. Use the range of your proxy, like 172.18.0.0/16.")
     return items
 
 
-def parse_allowed_hosts(text: str | None) -> tuple[str, ...]:
-    """Comma-separated exact names or `.suffix` entries (lower-cased, no port); a single `*` turns the check off."""
+def parse_allowed_hosts(text: str | None, *, strict: bool = False) -> tuple[str, ...]:
+    """Comma-separated exact names or `.suffix` entries (lower-cased, no port). `strict` (used when a person saves)
+    refuses `*`, which would turn the check off."""
     items = tuple(x.strip().lower().rstrip(".") for x in (text or "").split(",") if x.strip())
     for item in items:
         if item != "*" and not re.fullmatch(r"\.?[a-z0-9]([a-z0-9.\-]*[a-z0-9])?", item):
             raise ValueError(f"'{item}' is not a name. Use a name like app.example, without a port.")
+    if strict and "*" in items:
+        raise ValueError("Use the names people type, like plexiac.example. A star would let any name through.")
     if "*" in items and len(items) > 1:
         raise ValueError("Use * on its own, not with other names.")
     return items

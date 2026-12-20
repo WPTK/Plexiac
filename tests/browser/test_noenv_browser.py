@@ -1,5 +1,5 @@
 """Settings, Web address in a real browser: the counts and words, the keyboard, the error beside its field, that a save is
-announced, and the two small scripts that replace the server's missing time zone."""
+announced, and the small script that shows a saved date in the reader's own zone."""
 from __future__ import annotations
 
 import re
@@ -48,7 +48,7 @@ def test_the_page_has_one_filled_button_three_labelled_fields_and_few_words(page
 def test_settings_has_the_row_and_it_opens_the_page_with_back_returning(page_phone, app_url):
     page = page_phone
     page.goto(app_url + "/settings")
-    page.get_by_role("link", name="Web address").click()
+    page.get_by_role("link", name="Change address").click()
     expect(page.locator("h1")).to_have_text("Web address")
     page.get_by_role("link", name="Back").click()
     expect(page.locator("h1")).to_have_text("Settings")
@@ -84,23 +84,6 @@ def test_a_wrong_value_is_explained_beside_its_field_and_kept(page_phone, scratc
     expect(page.locator("#w-proxies")).to_have_value("nonsense")
     expect(page.locator("#w-path")).to_have_value("/ok")
     assert page.locator(".problem").count() == 1 and not BANNED.search(page.locator("main").inner_text())
-
-
-def test_the_first_visit_to_settings_tells_the_server_this_devices_time_zone(browser, scratch_app_url):
-    context = browser.new_context(timezone_id="America/New_York", locale="en-US")
-    page = context.new_page()
-    try:
-        page.goto(scratch_app_url + "/settings/web")          # an earlier test may have stored a zone already: clear it
-        page.evaluate("async () => { await fetch('/api/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, "
-                      "body: JSON.stringify({time_zone: ''})}); }")
-        with page.expect_response(lambda r: r.request.method == "PUT" and r.url.endswith("/api/settings")):
-            page.goto(scratch_app_url + "/settings")
-        zone = page.evaluate("async () => (await (await fetch('/api/settings')).json()).time_zone")
-        assert zone == "America/New_York"
-        page.evaluate("async () => { await fetch('/api/settings', {method: 'PUT', headers: {'Content-Type': 'application/json'}, "
-                      "body: JSON.stringify({time_zone: ''})}); }")
-    finally:
-        context.close()
 
 
 def test_a_time_element_is_shown_in_the_readers_own_zone_and_keeps_its_plain_text_without_script(browser, app_url):

@@ -39,8 +39,8 @@ async def web_address_page(request: Request) -> HTMLResponse:
 async def web_address_save(request: Request) -> Response:
     raw = await request.form()
     form = {key: (raw.get(key) if isinstance(raw.get(key), str) else "") for key in ("hosts", "proxies", "path")}
-    checks = {"hosts": lambda v: list(config.parse_allowed_hosts(v)),
-              "proxies": lambda v: list(config.parse_trusted_proxies(v)),
+    checks = {"hosts": lambda v: list(config.parse_allowed_hosts(v, strict=True)),
+              "proxies": lambda v: list(config.parse_trusted_proxies(v, strict=True)),
               "path": config.normalise_root_path}
     clean: dict[str, object] = {}
     errors: dict[str, str] = {}

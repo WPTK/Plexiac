@@ -3,10 +3,13 @@
 {% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/admin.css') }}">{% endblock %}
 {% block bar %}{{ page_bar("Settings", url('/')) }}{% endblock %}
 {% block main %}
-<div class="plain" data-report-zone>
+<div class="plain">
   {% if flash %}<p class="note" role="status" data-announce="{{ flash }}">{{ flash }}</p>{% endif %}
   {% for s in sections %}{% include "_settings_one.html" %}{% endfor %}
-  <section id="sec-web" aria-label="Web address"><p class="row"><a href="{{ url('/settings/web') }}">Web address</a></p></section>
+  <section id="sec-web" aria-labelledby="h-web">
+    <h2 id="h-web">Web address</h2>
+    <p class="row"><a href="{{ url('/settings/web') }}">Change address</a></p>
+  </section>
 </div>
 {% endblock %}
 {% block js %}<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/admin.js') }}"></script>{% endblock %}
