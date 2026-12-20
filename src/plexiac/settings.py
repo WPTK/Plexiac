@@ -39,7 +39,7 @@ def get(con: sqlite3.Connection, name: str) -> Any:
     return DEFAULTS[name]
 
 
-def set(con: sqlite3.Connection, name: str, value: Any) -> None:  # noqa: A001 - mirrors get()
+def set(con: sqlite3.Connection, name: str, value: Any) -> None:
     if name not in DEFAULTS:
         raise KeyError(name)
     if type(value) is not type(DEFAULTS[name]) and not (isinstance(value, int | float) and isinstance(DEFAULTS[name], int | float) and not isinstance(DEFAULTS[name], bool)):
@@ -48,7 +48,7 @@ def set(con: sqlite3.Connection, name: str, value: Any) -> None:  # noqa: A001 -
                 ("setting:" + name, json.dumps(value)))
 
 
-def all(con: sqlite3.Connection) -> dict[str, Any]:  # noqa: A001
+def all(con: sqlite3.Connection) -> dict[str, Any]:
     out = dict(DEFAULTS)
     for key, value in con.execute("SELECT key, value FROM meta WHERE key LIKE 'setting:%'"):
         out[key[len("setting:"):]] = json.loads(value)
