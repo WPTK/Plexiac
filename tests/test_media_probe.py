@@ -218,13 +218,15 @@ class FakeRunner:
 
     async def run(self, args, **_kwargs) -> bytes:
         self.commands.append(args)
+        # each call decodes its own frame, 10 s apart in file time (the filter reports time relative to the seek)
+        frame = f"frame:0    pts:0  pts_time:{len(self.commands) * 10 - float(args[args.index('-ss') + 1])}\n"
         answer = self.answers.pop(0)
         if isinstance(answer, Exception):
             raise answer
         if answer is None:
             return b""
         w, h, x, y = answer.split(":")
-        return f"lavfi.cropdetect.w={w}\nlavfi.cropdetect.h={h}\nlavfi.cropdetect.x={x}\nlavfi.cropdetect.y={y}\n".encode()
+        return frame.encode() + f"lavfi.cropdetect.w={w}\nlavfi.cropdetect.h={h}\nlavfi.cropdetect.x={x}\nlavfi.cropdetect.y={y}\n".encode()
 
 
 FILM = MediaFacts(path="p", duration_ms=100_000, width=1920, height=1080, fps=24.0, codec="h264",

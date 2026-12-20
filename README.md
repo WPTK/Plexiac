@@ -18,6 +18,25 @@ or a GIF. Like [Frinkiac](https://frinkiac.com/), but for the shows and films on
 It runs as a single Docker container on your own network. Media is mounted read-only, frames are cut on
 demand from the original files, and nothing leaves your network.
 
+## Reaching it
+
+There is no login: Plexiac is meant for a network you trust. It answers on `127.0.0.1`, on the address of the
+machine it runs on, and on single-word, `.local`, `.lan`, `.home.arpa` and `.internal` names. It refuses any other
+`Host` name with a page that says so (this stops a web page on the internet from steering your browser at it by
+pointing its own name at your network address).
+
+To reach it through an HTTPS front, such as a tailnet proxy, a reverse proxy or a tunnel, set these in the
+container's environment:
+
+- `PLEXIAC_ALLOWED_HOSTS`: the names people type, comma-separated. An exact name (`plexiac.example`) or a suffix
+  that starts with a dot (`.tail.example`). A lone `*` turns the check off; that is unsafe and only for a front that
+  already filters the `Host` header.
+- `PLEXIAC_TRUSTED_PROXIES`: the address or range of the proxy (default: loopback only). Only then are
+  `X-Forwarded-Host` and `X-Forwarded-Proto` believed, and the forwarded name must be allowed too.
+- `PLEXIAC_ROOT_PATH`: a sub-path the proxy serves it under, such as `/plexiac`.
+
+The container's own health check uses `127.0.0.1` and needs no setting.
+
 ## Versions
 
 Plexiac uses [HashVer](https://miniscruff.github.io/hashver/): a date and a commit, for example

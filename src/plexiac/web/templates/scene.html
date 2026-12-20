@@ -1,0 +1,77 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% from "_outputbar.html" import outputbar %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/search.css') }}">{% endblock %}
+{% macro scrub(label, unit, n) -%}
+<div class="scrub-group" role="group" aria-label="{{ label }}">
+  <button class="btn btn-icon" type="button" data-scrub="-{{ n }}" data-unit="{{ unit }}">{{ icon("back") }}<span class="visually-hidden">Back {{ label }}</span></button>
+  <span class="scrub-label" aria-hidden="true">{{ label }}</span>
+  <button class="btn btn-icon" type="button" data-scrub="{{ n }}" data-unit="{{ unit }}">{{ icon("forward") }}<span class="visually-hidden">Forward {{ label }}</span></button>
+</div>
+{%- endmacro %}
+{% block main %}
+{% set cur = cues|selectattr('current')|list|first %}
+{% set fr = url('/api/frame') ~ '?item=' ~ item.id ~ '&t=' ~ t %}
+<div class="page scene" id="scene" data-item="{{ item.id }}" data-t="{{ t }}" data-frame-url="{{ url('/api/frame') }}" data-cues-url="{{ url('/scene/' ~ item.id ~ '/cues') }}" data-duration="{{ item.duration_ms or 0 }}" data-name="{{ item.show_title or item.title }}" data-fps="24">
+  <div class="page-head">
+    <p><a class="btn btn-quiet btn-sm" href="{{ url('/search') }}" data-back>{{ icon("back", "icon-sm") }}Back to results</a></p>
+    <h1 dir="auto">{{ item.title }}</h1>
+    <p class="source">
+      {% if item.kind == "episode" and item.show_title %}<span class="source-title" dir="auto">{{ item.show_title }}</span>{% endif %}
+      {% if item.kind == "episode" and item.season is not none and item.episode is not none %}<span>S{{ "%02d"|format(item.season) }} E{{ "%02d"|format(item.episode) }}</span>{% elif item.year %}<span>{{ item.year }}</span>{% endif %}
+      <span class="tc" id="scene-tc">{{ t|tc }}</span>
+    </p>
+  </div>
+  <div class="two-col">
+    <div class="scene-media">
+      <div class="scene-pin">
+      <div class="scene-frame" id="frame-box">
+        <img id="frame" src="{{ fr }}&amp;h=720" width="1280" height="720" alt="The picture at {{ t|tc }}" decoding="async" fetchpriority="high">
+      </div>
+      <p class="field-error scene-error" id="frame-error" hidden role="alert">The picture could not be made. Check Status, or try another moment.</p>
+      <div class="scrub" role="group" aria-label="Move through the picture">
+        {{ scrub("1 frame", "frame", 1) }}
+        {{ scrub("1 second", "ms", 1000) }}
+        {{ scrub("10 seconds", "ms", 10000) }}
+        {{ scrub("30 seconds", "ms", 30000) }}
+      </div>
+      </div>
+      <div class="scene-tools">
+      <div class="cluster scene-actions">
+        <a class="btn btn-primary" id="act-meme" href="{{ url('/make/meme') }}?item={{ item.id }}&amp;t={{ t }}">{{ icon("image") }}Meme</a>
+        <a class="btn" id="act-strip" href="{{ url('/make/strip') }}?item={{ item.id }}&amp;t={{ t }}">{{ icon("strip") }}Strip</a>
+        <a class="btn" id="act-clip" href="{{ url('/make/clip') }}?item={{ item.id }}&amp;start={{ cur.start_ms if cur else t }}&amp;end={{ cur.end_ms if cur else t + 3000 }}">{{ icon("clip") }}Clip</a>
+      </div>
+      {% set secs = t // 1000 %}
+      {{ outputbar(fr, (item.show_title or item.title) ~ " " ~ ((secs // 3600 ~ "h") if secs >= 3600 else "") ~ (secs // 60 % 60) ~ "m" ~ "%02d"|format(secs % 60) ~ "s.jpg", keep=False) }}
+      </div>
+    </div>
+    <section class="scene-text" aria-labelledby="cues-title">
+      <div class="scene-text-head">
+        <h2 id="cues-title">What is said</h2>
+        <div class="cluster">
+          <button class="btn" type="button" data-line="-1">{{ icon("back") }}Previous line</button>
+          <button class="btn" type="button" data-line="1">Next line{{ icon("forward") }}</button>
+        </div>
+      </div>
+      <div id="cues">{% include "_cues.html" %}</div>
+      <details class="disclosure timing" id="timing" data-offset="{{ item.sub_offset_ms or 0 }}" data-url="{{ url('/api/items/' ~ item.id ~ '/offset') }}">
+        <summary>Subtitles early or late?<span class="timing-now" id="timing-now">{% if item.sub_offset_ms %} {{ item.sub_offset_ms|offset_words|replace("Subtitles shown", "Shown") }}{% endif %}</span>{{ icon("chevron", "icon-sm") }}</summary>
+        <div class="timing-body">
+          <p class="timing-state" id="timing-state"><strong>{{ (item.sub_offset_ms or 0)|offset_words }}</strong></p>
+          <div class="cluster" role="group" aria-label="Move the subtitles">
+            <button class="btn" type="button" data-shift="-100">100 ms earlier</button>
+            <button class="btn" type="button" data-shift="100">100 ms later</button>
+            <button class="btn" type="button" data-shift="-1000">1 s earlier</button>
+            <button class="btn" type="button" data-shift="1000">1 s later</button>
+            <button class="btn btn-quiet" type="button" data-shift="reset">Reset</button>
+          </div>
+          <p class="field-help">This applies to this {{ "episode" if item.kind == "episode" else "film" }} only and is remembered. <noscript> The buttons need scripts.</noscript></p>
+          <p class="notice-error" id="timing-error" role="alert" hidden></p>
+        </div>
+      </details>
+    </section>
+  </div>
+</div>
+{% endblock %}
+{% block js %}<script type="module" src="{{ static('js/scene.js') }}"></script>{% endblock %}

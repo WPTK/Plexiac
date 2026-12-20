@@ -1,12 +1,16 @@
 """From items to exact cues: find a query inside an item's normalised transcript and map it back to cues."""
 from __future__ import annotations
 
+import json
+import re
 import sqlite3
+from collections.abc import Iterator
 
 import numpy as np
 
 from .. import textnorm
-from ..models import Occurrence
+from ..models import CueText, Occurrence
+from . import timing
 
 
 class _Transcript:
@@ -18,15 +22,16 @@ class _Transcript:
         self.norm: str = row["norm"] if row else ""
         self.starts = np.frombuffer(row["starts"], "<i4") if row else np.empty(0, "<i4")
         self.seqs = np.frombuffer(row["seqs"], "<i4") if row else np.empty(0, "<i4")
-        off = con.execute("SELECT sub_offset_ms FROM item WHERE id = ?", (item_id,)).fetchone()
-        self.offset_ms = off[0] if off else 0
+        self.offset_ms = timing.item_offset(con, item_id)
 
     def cue_index(self, char_pos: np.ndarray) -> np.ndarray:
         """Index (into starts and seqs) of the cue each character position falls in."""
         return np.searchsorted(self.starts, char_pos, side="right") - 1
 
-    def occurrences(self, spans: list[tuple[int, int]]) -> list[Occurrence]:
-        """Build Occurrences for (first cue index, last cue index) pairs, reading the cue rows once."""
+    def occurrences(self, spans: list[tuple[int, int]], words: list[str], *, prefix: bool = False,
+                    near: bool = False) -> list[Occurrence]:
+        """Build Occurrences for (first cue index, last cue index) pairs, reading the cue rows once. `words` is
+        what was searched; it is used to mark the matched stretches in the cue text."""
         wanted = sorted({int(s) for a, b in spans for s in self.seqs[a:b + 1]})
         if not wanted:
             return []   # an item that vanished or was re-indexed since the caller looked: nothing to place
@@ -40,9 +45,17 @@ class _Transcript:
             if any(s not in rows for s in seqs):   # the item was re-indexed between reading its transcript and its cues
                 continue
             first, last = rows[seqs[0]], rows[seqs[-1]]
-            out.append(Occurrence(seq=seqs[0], seq_end=seqs[-1], start_ms=first["start_ms"] + self.offset_ms,
-                                  end_ms=last["end_ms"] + self.offset_ms,
-                                  text=" ".join(rows[s]["text"] for s in seqs)))
+            texts = [rows[s]["text"] for s in seqs]
+            per_cue = textnorm.find_marks(texts, words, prefix=prefix, near=near)
+            cues, joined, shift = [], [], 0
+            for s, text, marks in zip(seqs, texts, per_cue, strict=True):
+                cues.append(CueText(s, timing.shown(rows[s]["start_ms"], self.offset_ms),
+                                    timing.shown(rows[s]["end_ms"], self.offset_ms), text, tuple(marks)))
+                joined += [(a + shift, b + shift) for a, b in marks]
+                shift += textnorm.utf16_offset(text, len(text)) + 1      # the joining space
+            out.append(Occurrence(seq=seqs[0], seq_end=seqs[-1], start_ms=timing.shown(first["start_ms"], self.offset_ms),
+                                  end_ms=timing.shown(last["end_ms"], self.offset_ms), text=" ".join(texts),
+                                  marks=tuple(joined), cues=tuple(cues)))
         return out
 
 
@@ -65,45 +78,60 @@ def locate(con: sqlite3.Connection, item_id: int, words: list[str], *, prefix: b
     first = t.cue_index(np.array([f[0] for f in found]))
     last = t.cue_index(np.array([f[1] for f in found]))
     spans = [(int(a), int(b)) for a, b in zip(first, last, strict=True) if max_span is None or b - a + 1 <= max_span]
-    return len(spans), t.occurrences(spans[:limit])
+    return len(spans), t.occurrences(spans[:limit], words, prefix=prefix)
+
+
+def _near_windows(norm: str, words: list[str], distance: int) -> Iterator[tuple[int, int]]:
+    """The (first character, last character) of each near window in a normalised transcript, in order. Only the query
+    words and GAP tokens are visited (one regex scan), and windows are produced as they are found, so a caller that
+    needs just one stops reading there."""
+    wanted = set(words)       # a repeated query word is needed only once, as in the engine's NEAR query
+    pattern = re.compile(" (" + "|".join(map(re.escape, sorted(wanted))) + "|" + re.escape(textnorm.GAP) + ")(?= )")
+    max_tokens = distance + 2               # the near rule, FTS5's NEAR: first to last word at most distance + 2 tokens
+    hits: list[tuple[int, str, int]] = []   # in the current scene: (token index, word, first character) of each hit
+    have: dict[str, int] = {}
+    left = 0
+    token, counted = -1, 0                  # index of the token at `counted`, kept by counting the spaces before it
+    for m in pattern.finditer(norm):
+        token += norm.count(" ", counted, m.start() + 1)
+        counted = m.start() + 1
+        word = m.group(1)
+        if word == textnorm.GAP:
+            hits, have, left = [], {}, 0     # a window never spans a scene gap
+            continue
+        hits.append((token, word, counted))
+        have[word] = have.get(word, 0) + 1
+        while len(have) == len(wanted):
+            while have[hits[left][1]] > 1:       # drop a repeat at the left edge so the window is the tightest
+                have[hits[left][1]] -= 1
+                left += 1
+            if token - hits[left][0] + 1 <= max_tokens:
+                yield hits[left][2], counted + len(word) - 1
+                have, left = {}, len(hits)       # the next window starts after this one
+                break
+            del have[hits[left][1]]
+            left += 1
+
+
+def items_without_near_window(con: sqlite3.Connection, item_ids: list[int], words: list[str],
+                              distance: int) -> set[int]:
+    """Of `item_ids`, those whose stored transcript has no gap-free near window, read in one query. An item with no
+    transcript row is not returned."""
+    rows = con.execute("SELECT item_id, norm FROM transcript WHERE item_id IN (SELECT value FROM json_each(?))",
+                       (json.dumps(item_ids),))
+    return {r[0] for r in rows if next(_near_windows(r[1], words, distance), None) is None}
 
 
 def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distance: int,
                 limit: int = 50) -> tuple[int, list[Occurrence]]:
-    """Windows where all the words occur within `distance` tokens of each other, in any order. Windows do not
-    overlap and never span a scene gap; each is the shortest stretch from one wanted word to another that
-    holds every word."""
+    """Windows where every distinct word occurs, in any order, in a stretch of at most `distance` + 2 tokens (the rule
+    SqliteTextIndex.match_near matches items by). Windows do not overlap and never span a scene gap; each is the
+    shortest stretch from one wanted word to another that holds every word."""
     t = _Transcript(con, item_id)
-    wanted = set(words)       # shortcut: a repeated query word is needed only once, when to match FTS5's NEAR
-    tokens = t.norm.split(" ")[1:-1]
-    char = 1
-    scenes: list[list[tuple[int, str, int]]] = [[]]   # per scene: (token index, word, first character) of each hit
-    for i, token in enumerate(tokens):
-        if token == textnorm.GAP:
-            scenes.append([])      # a window never spans a scene gap
-        elif token in wanted:
-            scenes[-1].append((i, token, char))
-        char += len(token) + 1
-    max_tokens = len(wanted) + distance     # FTS5: at most `distance` other tokens between the words
-    windows: list[tuple[int, int]] = []
-    for hits in scenes:
-        left = 0
-        have: dict[str, int] = {}
-        for right, (pos, word, _) in enumerate(hits):
-            have[word] = have.get(word, 0) + 1
-            while len(have) == len(wanted):
-                while have[hits[left][1]] > 1:       # drop a repeat at the left edge so the window is the tightest
-                    have[hits[left][1]] -= 1
-                    left += 1
-                if pos - hits[left][0] + 1 <= max_tokens:
-                    windows.append((hits[left][2], hits[right][2] + len(hits[right][1]) - 1))
-                    have, left = {}, right + 1       # the next window starts after this one
-                    break
-                del have[hits[left][1]]
-                left += 1
+    windows = list(_near_windows(t.norm, words, distance))
     if not windows:
         return 0, []
     first = t.cue_index(np.array([w[0] for w in windows]))
     last = t.cue_index(np.array([w[1] for w in windows]))
     spans = [(int(a), int(b)) for a, b in zip(first, last, strict=True)]
-    return len(spans), t.occurrences(spans[:limit])
+    return len(spans), t.occurrences(spans[:limit], words, near=True)

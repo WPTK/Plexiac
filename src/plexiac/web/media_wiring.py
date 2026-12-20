@@ -68,16 +68,31 @@ async def start_media(app: Any, cfg: Config) -> None:
     cache = DiskCache(connect, cfg.cache_dir, cap_bytes)
     await asyncio.to_thread(cache.reconcile)
     app.state.media = MediaContext(cfg, connect, runner, cache, paths.resolver(cfg, connect))
+    app.state.media.crops.reopen()                                    # a reused object must accept requests again
     app.state.media_tasks = set()
+    app.state.media_closing = False
     app.state.media_selftest = asyncio.create_task(_probe_vulkan(app, runner))
 
 
-async def stop_media(app: Any) -> None:
-    """Cancel running requests and the self-test, and wait until every FFmpeg process they started is gone."""
-    await app.state.media.crops.close()
-    tasks = [app.state.media_selftest, *app.state.media_tasks]
+async def cancel_media_work(app: Any) -> None:
+    """Cancel every running and queued render, the self-test and the background crop detection at once, and wait until
+    each FFmpeg process they started is gone. Safe to call before the media pipeline exists, and more than once.
+
+    The server calls this when a stop signal arrives, before it waits for open requests; the requests that were
+    waiting for a render then end (the server answers them with 503)."""
+    media = getattr(app.state, "media", None)
+    if media is None:
+        return
+    app.state.media_closing = True               # from here _serve starts no new work, so the list below is complete
+    await media.crops.close()
+    tasks = [t for t in (getattr(app.state, "media_selftest", None), *getattr(app.state, "media_tasks", ())) if t]
     for task in tasks:
         task.cancel()
     for task in tasks:
         with contextlib.suppress(asyncio.CancelledError, Exception):
             await task
+
+
+async def stop_media(app: Any) -> None:
+    """Cancel running requests and the self-test, and wait until every FFmpeg process they started is gone."""
+    await cancel_media_work(app)

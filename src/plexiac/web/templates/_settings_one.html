@@ -1,0 +1,3 @@
+{% if s.id == "plex" %}{% include "_settings_plex.html" %}
+{% elif s.id == "libraries" %}{% include "_settings_libraries.html" %}
+{% else %}{% include "_settings_form.html" %}{% endif %}

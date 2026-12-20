@@ -80,10 +80,10 @@ async def test_a_preview_of_an_unprobed_item_returns_before_any_sample_runs(tmp_
     assert (again.width, again.height) == (200, 100) and again.path != preview.path   # a preview now uses the stored crop
 
 
-async def test_an_accurate_still_waits_for_detection(tmp_path, letterbox) -> None:
+async def test_a_still_that_asks_to_wait_waits_for_detection(tmp_path, letterbox) -> None:
     runner = Counting()
     ctx, item = make_ctx(tmp_path, letterbox, auto_crop=True, runner=runner)
-    result = await frames.still(ctx, item, 4000, height=100)
+    result = await frames.still(ctx, item, 4000, height=100, wait_for_crop=True)
     assert (result.width, result.height) == (200, 100) and runner.samples == probe.CROP_SAMPLES
 
 

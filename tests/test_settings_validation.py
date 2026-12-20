@@ -20,6 +20,7 @@ def cfg(tmp_path) -> Config:
     ("index_refresh_s", -1), ("pause_at_streams", 0), ("slow_readrate", 0), ("sessions_poll_s", 0),
     ("path_mappings", [["x"]]), ("path_mappings", [["a", ""]]), ("path_mappings", "x"), ("path_mappings", [[1, 2]]),
     ("quiet_hours", ["late"]),
+    ("idle_workers", 1.5), ("near_distance", 12.25), ("slow_at_streams", 0.5),
 ])
 def test_invalid_values_are_refused_before_storage(con, name, value):
     before = settings.get(con, name)
@@ -57,3 +58,30 @@ async def test_put_settings_is_all_or_nothing(env):  # noqa: F811
     r = await client.put("/api/settings", json={"idle_workers": 4, "near_distance": -1})
     assert r.status_code == 422
     assert (await client.get("/api/settings")).json()["idle_workers"] == 2
+
+
+def test_a_whole_float_is_stored_as_an_integer(con):
+    settings.set(con, "idle_workers", 3.0)
+    assert settings.get(con, "idle_workers") == 3 and isinstance(settings.get(con, "idle_workers"), int)
+
+
+@pytest.mark.parametrize(("body", "field"), [
+    ({"slow_at_streams": 5}, "slow_at_streams"),                      # above the stored pause_at_streams (3)
+    ({"pause_at_streams": 1, "slow_at_streams": 2}, "slow_at_streams"),
+    ({"pause_at_streams": 1}, "pause_at_streams"),                    # below the stored slow value once it is raised
+])
+async def test_put_refuses_slow_above_pause(env, body, field):  # noqa: F811
+    client, *_ = env
+    if field == "pause_at_streams":
+        assert (await client.put("/api/settings", json={"slow_at_streams": 2, "pause_at_streams": 2})).status_code == 200
+    r = await client.put("/api/settings", json=body)
+    assert r.status_code == 422, r.text
+    assert r.json()["field"] == field and "pause_at_streams" in r.json()["error"]
+    after = (await client.get("/api/settings")).json()
+    assert after["slow_at_streams"] <= after["pause_at_streams"]
+
+
+async def test_put_accepts_both_values_together_when_they_fit(env):  # noqa: F811
+    client, *_ = env
+    r = await client.put("/api/settings", json={"slow_at_streams": 4, "pause_at_streams": 6})
+    assert r.status_code == 200 and (r.json()["slow_at_streams"], r.json()["pause_at_streams"]) == (4, 6)

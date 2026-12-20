@@ -7,13 +7,16 @@ from pathlib import Path
 
 from PIL import Image
 
-from plexiac.media import chains, knobs, probe
+from plexiac.media import admission, chains, knobs, probe
 from plexiac.media.cache import Pins
 from plexiac.media.context import MediaContext
+from plexiac.media.flight import together
 from plexiac.media.runner import FFmpegError
 from plexiac.models import MediaFacts
 
 APPROX_SUFFIX = ".approx.jpg"       # the cached file's name records that the colours are approximate
+THUMBNAIL_MAX_HEIGHT = 240          # a still this small or smaller never waits for black-bar detection (search page 180,
+                                    # strip builder list 240); it keeps its exact frame
 PLACEBO_TIMEOUT_FACTOR = 3          # the software Vulkan path is slow; give it longer before falling back
 
 
@@ -40,16 +43,17 @@ def _read_plan(ctx: MediaContext, f: MediaFacts, crop: str | None) -> _Plan:
     con = ctx.connect()
     try:
         return _Plan(f, crop, knobs.get(con, "still_height"), knobs.get(con, "tonemap"),
-                     knobs.get(con, "ffmpeg_threads"), knobs.get(con, "still_timeout_s"))
+                     admission.decoder_threads(f, knobs.get(con, "ffmpeg_threads")), knobs.get(con, "still_timeout_s"))
     finally:
         con.close()
 
 
-async def _plan(ctx: MediaContext, item_id: int, accurate: bool = True) -> _Plan:
-    """Accurate output waits for black-bar detection. A preview never does: it uses the stored answer, or no crop and
-    starts detection in the background, so a first thumbnail is not held up for seconds."""
+async def _plan(ctx: MediaContext, item_id: int, wait_for_crop: bool = True) -> _Plan:
+    """Full-size output waits for black-bar detection. A small picture or a preview never does: it uses the stored
+    answer, or no crop and starts detection in the background, so a first thumbnail is not held up for seconds
+    (detection is eight decodes per item; a page of cold thumbnails would fill the whole queue with them)."""
     f = await probe.facts(ctx, item_id)
-    crop = await (probe.crop if accurate else probe.stored_crop)(ctx, item_id)
+    crop = await (probe.crop if wait_for_crop else probe.stored_crop)(ctx, item_id)
     return await asyncio.to_thread(_read_plan, ctx, f, crop)
 
 
@@ -81,7 +85,8 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                                     no_tonemap=mode == "none")
             timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
             try:
-                await ctx.runner.run(args, timeout_s=timeout)
+                weight = admission.estimate_mb(f, kind="still", threads=plan.threads)
+                await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout)
             except FFmpegError:
                 if i < len(modes) - 1:
                     continue            # any failure of a special path: retry with the next, plainer chain
@@ -115,12 +120,20 @@ async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, 
 
 
 async def still(ctx: MediaContext, item_id: int, t_ms: int, *, height: int | None = None, accurate: bool = True,
-                cancel: asyncio.Event | None = None, hold: Pins | None = None) -> FrameResult:
+                wait_for_crop: bool | None = None, cancel: asyncio.Event | None = None, hold: Pins | None = None) -> FrameResult:
     """One JPEG at `t_ms` (real file time), `height` high (default `still_height`), never scaled up.
+
+    Exact seeking (`accurate`) and waiting for black-bar detection are separate: an accurate still of
+    `THUMBNAIL_MAX_HEIGHT` or less keeps its exact frame but uses the stored crop (or none) and asks for detection in
+    the background. The crop is part of the cache key, so once it is known the next request renders and is served
+    a new file with a new ETag; a browser keeps the earlier uncropped thumbnail up to the 24 h `max-age`, which is
+    acceptable for a list picture. Pass `wait_for_crop` to override (memes and clips never pass a small height).
 
     With `hold`, the cached file is pinned (kept from eviction) until the caller releases the holder.
     """
-    return await _still(ctx, await _plan(ctx, item_id, accurate), t_ms, height, accurate, cancel, hold)
+    if wait_for_crop is None:
+        wait_for_crop = accurate and (height is None or height > THUMBNAIL_MAX_HEIGHT)
+    return await _still(ctx, await _plan(ctx, item_id, wait_for_crop), t_ms, height, accurate, cancel, hold)
 
 
 def strip_times(f: MediaFacts, center_ms: int, span_ms: int, count: int) -> list[int]:
@@ -145,11 +158,9 @@ async def strip(ctx: MediaContext, item_id: int, center_ms: int, *, span_ms: int
 
     The window slides rather than shrinks when it would pass either end of the file.
     """
-    plan = await _plan(ctx, item_id, accurate=False)
+    plan = await _plan(ctx, item_id, wait_for_crop=False)
     times = strip_times(plan.facts, center_ms, span_ms, count)
-    async with asyncio.TaskGroup() as group:       # one failure or cancellation stops the rest
-        tasks = [group.create_task(_still(ctx, plan, t, height, False, cancel, hold)) for t in times]
-    return [task.result() for task in tasks]
+    return await together(_still(ctx, plan, t, height, False, cancel, hold) for t in times)
 
 
 async def step(ctx: MediaContext, item_id: int, t_ms: int, frames: int) -> int:

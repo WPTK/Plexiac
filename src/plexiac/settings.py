@@ -27,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "idle_workers": 2,
     "quiet_hours": [],                 # ["18:00-23:30", ...]: the embedded lane does not run in these ranges
     "sessions_poll_s": 20,
+    "embedded_lane_enabled": True,     # false: the crawler never reads subtitles inside video files (needs FFmpeg runs)
     # media
     "ffmpeg_workers": 3,               # FFmpeg processes allowed to run at once
     "ffmpeg_threads": 4,               # decoder threads per process
@@ -38,6 +39,9 @@ DEFAULTS: dict[str, Any] = {
     "still_height": 720,
     "clip_max_s": {"gif": 8, "webp": 10, "mp4": 20},
     "saved_cap_mb": 2000,              # the saved gallery in total; saving is refused beyond it
+    # web ui: the look every device starts with (a device can override it in its own browser)
+    "default_theme": "amber",
+    "default_layout": "rows",
 }
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
@@ -88,6 +92,10 @@ def validate(name: str, value: Any) -> Any:
     if type(value) is not type(default) and not (isinstance(value, int | float) and isinstance(default, int | float)
                                                  and not isinstance(default, bool) and not isinstance(value, bool)):
         raise TypeError(f"{name} expects {type(default).__name__}")
+    if isinstance(default, int) and not isinstance(default, bool):
+        if isinstance(value, float) and not value.is_integer():
+            raise ValueError(f"{name} must be a whole number.")
+        value = int(value)
     if name in BOUNDS:
         low, high = BOUNDS[name]
         if not low <= value <= high:
@@ -110,6 +118,21 @@ def validate(name: str, value: Any) -> Any:
         from plexiac.crawler.throttle import parse_range
         for text in value:
             parse_range(text)      # ValueError with a plain message
+    if name in ("default_theme", "default_layout"):
+        from plexiac.web import themes
+        allowed = themes.THEME_IDS if name == "default_theme" else themes.LAYOUT_IDS
+        if value not in allowed:
+            raise ValueError(f"{name} must be one of: {', '.join(sorted(allowed))}.")
+    if name == "tonemap":
+        from plexiac.media.chains import CURVES
+        if value not in CURVES:
+            raise ValueError(f"tonemap must be one of: {', '.join(sorted(CURVES))}.")
+    if name == "clip_max_s":
+        low, high = CLIP_MAX_S
+        if builtins.set(value) != builtins.set(CLIP_FORMATS) or not builtins.all(
+                isinstance(v, int | float) and not isinstance(v, bool) and low <= v <= high for v in value.values()):
+            raise ValueError(f"clip_max_s needs a number of seconds from {low} to {high} for each of "
+                             f"{', '.join(CLIP_FORMATS)}.")
     if name == "path_mappings":
         ok = isinstance(value, list) and builtins.all(
             isinstance(m, list | tuple) and len(m) == 2 and builtins.all(isinstance(x, str) and x.strip() for x in m)
@@ -118,6 +141,16 @@ def validate(name: str, value: Any) -> Any:
             raise ValueError("path_mappings expects a list of [Plex folder, folder here] pairs, both filled in.")
         return [[a.strip(), b.strip()] for a, b in value]
     return value
+
+
+def cross_check(values: dict[str, Any], changed: builtins.set[str] | frozenset[str] = frozenset()) -> tuple[str, str] | None:
+    """Rules that involve more than one setting, on the full set of values as they would be stored. Returns
+    (the field to blame, a plain message) or None. The field is a changed one when there is one to choose."""
+    if values["slow_at_streams"] > values["pause_at_streams"]:
+        field = "slow_at_streams" if "slow_at_streams" in changed or "pause_at_streams" not in changed else "pause_at_streams"
+        return field, ("slow_at_streams must not be more than pause_at_streams: "
+                       "file reading cannot be slowed after indexing has already paused.")
+    return None
 
 
 def set(con: sqlite3.Connection, name: str, value: Any) -> None:

@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/admin.css') }}">{% endblock %}
+{% block main %}
+<div class="page status-page">
+  <div class="page-head">
+    <h1>Status</h1>
+    <p>What Plexiac is doing, how much of your library is searchable, and how the app is running.</p>
+    <div class="cluster"><a class="btn" href="{{ url('/settings') }}">{{ icon("settings") }}Settings</a></div>
+  </div>
+  <div id="status-live" class="stack" hx-get="{{ url('/status/live') }}" hx-trigger="every 5s" hx-swap="innerHTML" hx-target="this" data-status-live>
+    {% include "_status_live.html" %}
+  </div>
+  <section class="section" aria-labelledby="h-ver">
+    <h2 id="h-ver">Versions</h2>
+    <dl class="keys">
+      <dt>Plexiac</dt><dd class="tc">{{ version.app }}</dd>
+      <dt>Python</dt><dd class="tc">{{ version.python }}</dd>
+      <dt>SQLite</dt><dd class="tc">{{ version.sqlite }}</dd>
+      <dt>FFmpeg</dt><dd class="tc">{% if version.ffmpeg and version.ffmpeg.available %}{{ version.ffmpeg.version or "found" }}{% else %}Not found. Pictures and clips cannot be made.{% endif %}</dd>
+    </dl>
+  </section>
+</div>
+{% endblock %}
+{% block dialogs %}
+<dialog id="clear-cache" class="modal" aria-labelledby="clear-cache-title" closedby="any">
+  <div class="dialog-head"><h2 id="clear-cache-title">Clear the picture cache?</h2></div>
+  <form method="post" action="{{ url('/status/cache/clear') }}" hx-post="{{ url('/status/cache/clear') }}" hx-target="#status-live" hx-swap="innerHTML">
+    <div class="dialog-body"><p>Stills and renders that were made for previews are deleted. They are made again when needed. Saved items, your search index and your media are not touched.</p></div>
+    <div class="dialog-foot">
+      <button class="btn" type="button" data-close-dialog autofocus>Keep it</button>
+      <button class="btn btn-danger btn-solid" type="submit">Clear cache</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
+{% block js %}<script type="module" src="{{ static('js/admin.js') }}"></script>{% endblock %}

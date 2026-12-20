@@ -18,7 +18,7 @@ class FakeSearcher:
         self.item_ids = item_ids
         self.calls: list[tuple] = []
 
-    def search(self, text, filters, *, prefix=False, page=1, page_size=20, more_per_item=10):
+    def search(self, text, filters, *, prefix=False, page=1, page_size=20, more_per_item=10, exact=False):
         self.calls.append((text, filters, prefix, page, page_size))
         occ = Occurrence(3, 3, 1000, 2000, "hello there")
         hits = [Hit(i, 2, occ, [occ]) for i in self.item_ids]
@@ -141,6 +141,19 @@ async def test_item_and_cues(env):
     assert cues[1]["start_ms"] == 5500
     assert (await client.get("/api/items/9999")).status_code == 404
     assert (await client.get(f"/api/items/{item}/cues", params={"radius": 500})).status_code == 400
+
+
+async def test_offset_is_written_and_checked(env):
+    client, app, *_ = env
+    con = app.state.con
+    item = add_item(con, add_library(con), "A Film", lane=None, state="indexed", source="plex")
+    r = await client.put(f"/api/items/{item}/offset", json={"sub_offset_ms": -1200})
+    assert r.status_code == 200 and r.json() == {"id": item, "sub_offset_ms": -1200}
+    assert (await client.get(f"/api/items/{item}")).json()["sub_offset_ms"] == -1200
+    for bad in ({"sub_offset_ms": "5"}, {"sub_offset_ms": 1.5}, {"sub_offset_ms": True}, {"sub_offset_ms": 10**7}, {}):
+        r = await client.put(f"/api/items/{item}/offset", json=bad)
+        assert r.status_code == 422 and r.json()["field"] == "sub_offset_ms"
+    assert (await client.put("/api/items/9999/offset", json={"sub_offset_ms": 1})).status_code == 404
 
 
 async def test_status_pause_resume(env):

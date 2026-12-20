@@ -104,6 +104,16 @@ async def test_frame_etag_and_304(env):
     assert other.status_code == 200 and other.headers["etag"] != etag
 
 
+async def test_item_media_facts_give_the_frame_rate(env):
+    client, _, ids = env
+    r = await client.get(f"/api/items/{ids['ok']}/media")
+    assert r.status_code == 200
+    body = r.json()
+    assert body["item_id"] == ids["ok"] and body["fps"] > 0 and body["duration_ms"] > 0
+    assert abs(body["frame_ms"] * body["fps"] - 1000) < 1
+    assert (await client.get("/api/items/9999/media")).status_code == 404
+
+
 async def test_frame_validation_and_unknown_item(env):
     client, _, ids = env
     r = await client.get("/api/frame", params={"item": ids["ok"], "t": 0, "h": 50})
@@ -151,6 +161,16 @@ async def test_strip_image(env):
         assert r.status_code == 422 and "panels" in r.json()["error"]
 
 
+async def test_a_strip_panel_that_fails_answers_like_a_single_picture_would(env):
+    """One panel's failure is the answer for the whole strip, as its own error, never a 500."""
+    client, _, ids = env
+    panels = [{"item": ids["ok"], "t": 1000, "boxes": []}, {"item": 987654, "t": 1000, "boxes": []}]
+    r = await client.post("/api/strip", json={"panels": panels})
+    assert (r.status_code, r.json()) == (404, {"error": "There is no such item."})
+    r = await client.get("/api/strip", params={"item": 987654, "t": 0})
+    assert r.status_code == 404
+
+
 @pytest.mark.parametrize("fmt,mime", [("mp4", "video/mp4"), ("webp", "image/webp"), ("gif", "image/gif")])
 async def test_clip_in_each_format(env, fmt, mime):
     client, _, ids = env
@@ -192,11 +212,11 @@ async def test_saved_from_json_and_multipart(env):
     png = io.BytesIO()
     Image.new("RGB", (40, 30), "#336699").save(png, "PNG")
     r = await client.post("/api/saved", data={"kind": "strip", "title": "Upload", "item": str(ids["ok"]),
-                                              "params": json.dumps({"width": 40})},
+                                              "params": json.dumps({"t": 40})},
                           files={"file": ("x.png", png.getvalue(), "image/png")})
     assert r.status_code == 201, r.text
     upload = r.json()
-    assert upload["params"] == {"width": 40} and upload["item"] == ids["ok"]
+    assert upload["params"] == {"t": 40} and upload["item"] == ids["ok"]
 
     listing = (await client.get("/api/saved", params={"limit": 2})).json()
     assert [e["id"] for e in listing["items"]] == [upload["id"], clip["id"]]
@@ -318,7 +338,8 @@ async def test_disconnect_mid_clip_stops_ffmpeg_and_leaves_no_scratch(env):
 
     scope = {"type": "http", "asgi": {"version": "3.0"}, "http_version": "1.1", "method": "POST",
              "path": "/api/clip", "raw_path": b"/api/clip", "query_string": b"", "scheme": "http",
-             "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode())],
+             "headers": [(b"host", b"test"), (b"content-type", b"application/json"),
+                             (b"content-length", str(len(body)).encode())],
              "server": ("test", 80), "client": ("test", 1)}
     call = asyncio.create_task(app(scope, receive, send))
     deadline = time.monotonic() + 30

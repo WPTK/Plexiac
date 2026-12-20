@@ -70,6 +70,16 @@ class PlexItem:
 
 
 @dataclass(frozen=True)
+class CueText:
+    """One cue of an occurrence with the matched stretches marked as [start, end) offsets into `text`."""
+    seq: int
+    start_ms: int
+    end_ms: int
+    text: str
+    marks: tuple[tuple[int, int], ...] = ()   # UTF-16 code units, what JavaScript string indexes use
+
+
+@dataclass(frozen=True)
 class Occurrence:
     """One place in an item where the query matches."""
     seq: int            # cue where the match starts
@@ -77,6 +87,8 @@ class Occurrence:
     start_ms: int
     end_ms: int
     text: str           # display text of the cues involved, joined with a space
+    marks: tuple[tuple[int, int], ...] = ()   # matched stretches as [start, end) offsets into `text`
+    cues: tuple[CueText, ...] = ()            # the same, per cue; offsets there are into each cue's own text
 
 
 @dataclass
@@ -97,6 +109,8 @@ class SearchResult:
     facets: dict[str, list[tuple[str, int]]]
     timings_ms: dict[str, float]     # match, rank, facets, locate, total
     truncated: bool = False          # the query was cut to its first words (too long)
+    corrected: list[dict[str, str]] = field(default_factory=list)   # [{"from": typed word, "to": word searched}]
+    suggestion: dict | None = None       # "did you mean": {"text", "changes": [{"from","to"}], "total_items"}
 
 
 @dataclass(frozen=True)

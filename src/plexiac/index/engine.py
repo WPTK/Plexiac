@@ -24,11 +24,19 @@ class TextIndex(Protocol):
         Returns (item ids, int64) and (occurrences of the phrase in each item, int32), same length, any order."""
 
     def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
-        """Items where all the words occur within `distance` tokens of each other, in any order.
-        Returns (item ids) and (a relevance score per item, float32, larger is better)."""
+        """Items where every distinct word occurs inside one scene, in any order, in a stretch of at most `distance` + 2
+        tokens (at most `distance` tokens between the first and the last word, the other query words included).
+        Returns (item ids) and (a relevance score per item, float32, larger is better): every such item."""
 
     def has_term(self, term: str) -> bool:
         """True when the exact term occurs anywhere in the index."""
+
+    def has_prefix(self, stem: str) -> bool:
+        """True when some indexed term starts with `stem` (the GAP token excluded). A vocabulary lookup, not a
+        document match."""
+
+    def term_docs(self, term: str) -> int:
+        """The number of items the exact term occurs in (0 when it is not in the index)."""
 
     def terms(self, min_docs: int = 1) -> Iterable[tuple[str, int]]:
         """Every indexed term with the number of items it occurs in (the GAP token excluded)."""

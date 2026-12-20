@@ -74,7 +74,7 @@ class FakeDeps:
         self.vocab_calls += 1
         return 0
 
-    def local_path(self, cfg, mappings, plex_path):
+    def local_path(self, cfg, mappings, plex_path, library_locations=()):
         from pathlib import Path
         return Path(plex_path)
 

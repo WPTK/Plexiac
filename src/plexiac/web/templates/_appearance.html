@@ -1,0 +1,49 @@
+{% from "_ui.html" import icon %}
+<dialog id="appearance" class="sheet" aria-labelledby="appearance-title" closedby="any">
+  <div class="dialog-head">
+    <h2 id="appearance-title">Appearance</h2>
+    <button class="btn btn-quiet btn-icon" type="button" data-close-dialog>{{ icon("close") }}<span class="visually-hidden">Close</span></button>
+  </div>
+  <form class="dialog-body" method="dialog" id="appearance-form">
+    <fieldset>
+      <legend>Mode</legend>
+      <div class="seg" role="presentation">
+        <label><input type="radio" name="mode" value="system" checked><span>{{ icon("monitor", "icon-sm") }}System</span></label>
+        <label><input type="radio" name="mode" value="light"><span>{{ icon("sun", "icon-sm") }}Light</span></label>
+        <label><input type="radio" name="mode" value="dark"><span>{{ icon("moon", "icon-sm") }}Dark</span></label>
+      </div>
+      <p class="field-help" data-system-help>System follows this device and changes with it.</p>
+    </fieldset>
+    <fieldset>
+      <legend>Theme</legend>
+      <div class="theme-grid">
+        {% for t in themes %}
+        <label class="theme-swatch" data-theme="{{ t.id }}">
+          <input type="radio" name="theme" value="{{ t.id }}"{% if t.id == default_theme %} checked{% endif %}>
+          <span class="bands" aria-hidden="true"><i></i><i></i><i></i></span>
+          <span class="name"><span>{{ t.name }}</span>{{ icon("check", "icon-sm") }}</span>
+        </label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Results layout</legend>
+      <div class="seg" role="presentation">
+        {% for l in layouts %}
+        <label><input type="radio" name="layout" value="{{ l.id }}"{% if l.id == default_layout %} checked{% endif %}><span>{{ l.name }}</span></label>
+        {% endfor %}
+      </div>
+    </fieldset>
+    <div class="stack">
+      <label class="switch"><span>Keyboard shortcuts</span><input type="checkbox" role="switch" name="shortcuts" checked></label>
+      <p class="field-help">Single keys such as j, k, m and ? act on the page. Turn them off if they get in the way of voice control or an assistive tool. This applies to this device only.</p>
+    </div>
+    <div class="stack">
+      <label class="switch"><span>Make this the default for all devices</span><input type="checkbox" role="switch" name="make-default"></label>
+      <p class="field-help" data-default-help>Devices that have chosen their own look keep it. Everyone else gets this one.</p>
+    </div>
+  </form>
+  <div class="dialog-foot">
+    <button class="btn btn-primary" type="button" data-close-dialog>Done</button>
+  </div>
+</dialog>

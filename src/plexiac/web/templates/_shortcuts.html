@@ -1,0 +1,11 @@
+{% from "_ui.html" import icon %}
+<dialog id="shortcuts" class="modal" aria-labelledby="shortcuts-title" closedby="any">
+  <div class="dialog-head">
+    <h2 id="shortcuts-title">Keyboard shortcuts</h2>
+    <button class="btn btn-quiet btn-icon" type="button" data-close-dialog>{{ icon("close") }}<span class="visually-hidden">Close</span></button>
+  </div>
+  <div class="dialog-body">
+    {% include "_shortcut_list.html" %}
+    <p class="field-help">Shortcuts do not run while you are typing in a field. To turn the single-key shortcuts off, open Appearance (the settings button at the top) and switch off Keyboard shortcuts.</p>
+  </div>
+</dialog>

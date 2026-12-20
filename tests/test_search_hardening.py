@@ -50,3 +50,14 @@ def test_total_and_per_item_occurrences_use_one_rule(con, engine, lib):
     hit = r.hits[0]
     assert r.total_occurrences == 2 and hit.occurrences == 2
     assert 1 + len(hit.more) <= hit.occurrences          # `more` lists placements within the span only
+
+
+def test_the_query_cap_cuts_at_whitespace_not_inside_a_word():
+    from plexiac.index.search import cap_query
+    text = "alpha " * 60
+    cut = cap_query(text)
+    assert len(cut) <= MAX_QUERY_CHARS and cut.split() == ["alpha"] * len(cut.split())
+    assert cap_query("x" * 300) == "x" * MAX_QUERY_CHARS                  # one long word: nothing to cut at
+    assert cap_query("short query") == "short query"
+    edge = "b" * 199 + " " + "wordafter"
+    assert cap_query(edge) == "b" * 199

@@ -1,8 +1,10 @@
 # Plexiac project state
 
-Last updated: 2026-12-19, night. **Gate 1 is approved. The search bake-off is done and the owner has approved
-the architecture. Phase 2 build work is under way.** The repository has baseline files only: no application code, no
-running service. Host-specific facts and raw benchmark data stay in the untracked `.local/` folder.
+Last updated: 2026-12-20. **Gate 1 is approved, the architecture is approved, and Phase 2 is built**: M1 (index
+and search) and M2 (media pipeline) are merged; M3 (web interface), memory-weighted FFmpeg admission and the 2 GB
+container gate are on one pull request with CI green; M4 (compose file, release workflow, install guide) follows it.
+The owner approved deployment in advance on the condition of green CI and no open review blocker. Host-specific
+facts and raw benchmark data stay in the untracked `.local/` folder.
 
 ## Decisions
 
@@ -25,12 +27,15 @@ running service. Host-specific facts and raw benchmark data stay in the untracke
 | Subtitles | Sidecar and Plex-downloaded tracks through the Plex API; embedded text tracks read with FFmpeg in a throttled background pass; bitmap tracks skipped and reported | Verified against the live API |
 | Frames | FFmpeg, CPU only. Fast input seek, with hybrid seek (coarse seek before the input, exact seek after it) for interlaced and MPEG-2 sources where input seek alone lands on the wrong frame | M2 |
 | Colour | Tone mapping for HDR10 and HLG. Dolby Vision profile 5 gets a best-effort conversion with a plain fallback and a label, never a failed render | M2 |
-| FFmpeg safety | A worker semaphore bounds concurrent FFmpeg processes; the browser cancels stale requests with `AbortController` and the server stops the matching process | M2 / M3 |
+| FFmpeg safety | One runner starts every FFmpeg and ffprobe process. Jobs are admitted by estimated memory against a 1.1 GB budget (and at most three at once), wait in a bounded queue, and a full queue answers "busy". Every input is limited to local files and pipes and to a list of single-file container formats. The browser cancels stale requests and the server stops the matching process | M2 / M3 |
+| Black bars | Detected from eight single keyframes, one vote per distinct frame, stored per file version. Small pictures (thumbnails) never wait for detection: they use the stored answer or none, and detection runs in the background | M2 / M3 |
+| Stop and start | A stop cancels FFmpeg work at once, answers waiting requests 503 with `Retry-After` and exits 0. A data folder that cannot be used ends start-up with one sentence and exit code 78 | M3 |
 | GIF | Two passes with the palette written to a temporary file. No single-pass `split` filter, which buffers frames in memory and can spike past the 2 GB limit | M2 |
 | Cache | Bounded least-recently-used cache on disk for frames and renders; saved history sits outside the cap | M2 |
 | Captions | One text renderer for stills, strips and clip overlays, so all outputs look the same | M2 |
 | Clips | MP4 and animated WebP first, GIF last. Size presets with a check-and-retry loop | M2 |
-| Frontend | Server-rendered HTML, htmx (pinned), a few small ES modules, no build step. Theme follows the device, with a manual switch | Owner decision on theme |
+| Frontend | Server-rendered HTML, htmx (pinned, vendored), a few small ES modules, no build step, no web fonts | M3 |
+| Look | Plain standard media-library look, no signature styling. Mode follows the device with an override. Many colour themes to choose from (24 or more, each light and dark, contrast-tested) and three result layouts: rows, cards, panels | Owner decision, from mockups |
 | Sharing | Plain HTTP on the LAN with honest fallbacks (save, long-press, drag out, copy link); full copy and share over HTTPS | M3 |
 | Attribution | Four layers: local tool settings with empty attribution, the written rule (public in `CONTRIBUTING.md`, plus a local rules file), commits under the local git identity only, and a CI check on files, commits and pull request text | In place |
 | Development runs | The unfinished app may run as a plain process on the Plex host, loopback only, media read-only, for timings and screenshots | Owner approved |
@@ -113,7 +118,78 @@ how many episodes match, not how many lines. Result ranking is M1 work.
 5. **Vocabulary size.** The benchmark corpus repeats transcripts, so a real library's vocabulary will be two
    to three times larger. The typo lookup is sized and tested for that.
 
-## Phase 2 plan
+## M1 as built (2026-12-19)
+
+Measured through the real code path on the benchmark corpus (about 27,000 items, about 17 million lines),
+warm, milliseconds, median / 95th percentile. "Locate" is the cue-locator stage on the visible page.
+
+| Query class | Match | Rank | Facets | Locate | Total |
+|---|---|---|---|---|---|
+| Common word | 134 / 147 | 4 / 4 | 16 / 20 | 19 / 28 | 173 / 192 |
+| Ordinary word | 3 / 11 | 0.3 / 0.7 | 11 / 18 | 5 / 8 | 19 / 33 |
+| Common phrase | 135 / 162 | 2 / 3 | 15 / 17 | 7 / 8 | 160 / 186 |
+| Sampled phrase | 9 / 70 | 0.2 / 0.4 | 9 / 11 | 2 / 4 | 20 / 87 |
+| Phrase across lines | 8 / 68 | 0.2 / 0.4 | 9 / 13 | 2 / 4 | 20 / 78 |
+| Typo | 21 / 69 | 0.3 / 0.8 | 15 / 22 | 2 / 6 | 40 / 97 |
+| Search as you type | 18 / 89 | 0.2 / 0.8 | 10 / 14 | 3 / 6 | 31 / 108 |
+
+Index build about 295 s (about 93 items a second), database about 2.2 GB including every subtitle line,
+search memory about 460 MB, vocabulary about 162,000 words. Known costs: the very commonest words and phrases
+take about 135 ms to match, because per-item occurrence counts (needed for ranking) are recovered from the
+engine's scores; a repeat of the same query with different filters is served from a cache in about 1 ms.
+Filtered facet counts have a slow tail (about 100 to 150 ms at the 95th percentile). The first query after a
+start was 1.8 s before warm-up at start was added. The bake-off table above measured matching only, which is
+why its numbers are lower.
+
+## M2 as built (2026-12-20)
+
+Timings on real library files (14 files: H.264, HEVC, AV1, VP9, VC-1, MPEG-2, MPEG-4, HDR10, Dolby Vision, interlaced,
+240p to 2160p; a busy machine, so upper figures):
+
+| | 480p to 1080p | 2160p |
+|---|---|---|
+| Accurate still, cold | 0.3 to 2.9 s | 1.6 to 2.7 s |
+| Any still, cached | about 40 ms | about 45 ms |
+| Thumbnail, cold | 0.2 to 0.9 s | 0.5 to 1.3 s |
+| 6 s MP4 / WebP / GIF | 1.1 to 7.3 s / 1.3 to 4.1 s / 2.0 to 5.7 s (interlaced GIF 10 to 16 s) | 7.5 s / 5 to 6.4 s / 12 to 15 s |
+| FFmpeg peak memory, longest GIF | 57 to 214 MB | 230 to 420 MB with two decoder threads |
+
+Generated test media hid faults that real files and the shipped FFmpeg version showed: a GIF palette pass that read
+to the end of the file, black-bar detection in front of the first thumbnail, three 2160p renders not fitting 2 GB, a
+one-frame difference between FFmpeg versions. Each has a root fix and a test; the tests now run inside the base
+image that ships, and no media change counts as done until the real-file run has been repeated.
+
+## M3 as built (2026-12-20)
+
+Search page (as-you-type, typo correction, filters as a rail or a sheet, three layouts, 24 themes in light and dark),
+scene page (transcript stepping, frame scrubbing, per-item subtitle timing), meme, strip and clip builders, saved
+gallery, status, settings and the setup wizard. Server-rendered pages with htmx, no build step. History: every
+settled search is one entry. Security: a Host allowlist (DNS rebinding), a same-origin guard, a strict
+Content-Security-Policy with a per-request nonce, bounded integers on every route.
+
+Five review rounds were run on this milestone under the project's review protocol (no cap on serious findings, full
+files for delta reviews, a failing test before each fix). The last full browser pass ran 11 of 11 flows at phone
+and wide sizes.
+
+## Quality gates in CI
+
+| Job | What it proves |
+|---|---|
+| guards | no AI attribution, no secrets, the Actions lockfile is current |
+| lint and tests | Ruff and about 1,400 tests inside the pinned base image (the shipped FFmpeg and SQLite) |
+| browser tests | about 100 Playwright tests on Chromium against the real app on generated media, with a strict console guard |
+| container build | the image builds and holds the filters the pipeline needs |
+| container gate (2 GB) | the built image under a 2 GB limit, read-only root, non-root: memory, first-thumbnail and render-time budgets, cancel and stop behaviour, with proofs that the load was really concurrent |
+
+First gate results on the CI runner: container peak 0.70 GiB (budget 1.6), FFmpeg total 697 MiB (budget 1024),
+first 4K thumbnail 0.34 s, stop in 0.9 s with exit code 0. Time budgets were tightened after calibration to about
+twice the slowest measured value.
+
+Still to build from the hardening plan: threat model and invariants with executable checks, WebKit and axe in CI,
+property tests and a nightly fuzz and soak run, database upgrade and crash tests, type checking and dependency and
+image scanning, a local real-media gate, and a machine-verified release gate report.
+
+## Phase 2 plan (done)
 
 1. Baseline pull request: contribution files, CI with attribution and secret guards, Actions lockfile.
 2. M1 Core Index & Search. 3. M2 Media Pipeline & Meme/GIF Engine. 4. M3 Web UI & Mobile Polish.

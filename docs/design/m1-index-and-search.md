@@ -28,7 +28,13 @@ Plex HTTP API ──> plex/sync ──> item rows ──> crawler ──> subtit
 ## `settings.py` (shared, small)
 
 `get(con, name)`, `set(con, name, value)`, `all(con)`, backed by `meta` rows with JSON values and a `DEFAULTS`
-dict. Each module adds its defaults there. Names used below are settings.
+dict. Each module adds its defaults there. Names used below are settings. `validate(name, value)` checks every
+setting (kind, bounds and shape) and `set` calls it, so nothing out of range reaches the database. `PUT /api/settings`
+checks every value first and answers 422 with the setting's name in `field`, changing nothing. Besides the
+crawler and search numbers: `default_theme` and `default_layout` must be ids from `web/themes.py`;
+`ffmpeg_workers` 1 to 8, `ffmpeg_threads` 1 to 16, `still_timeout_s` 5 to 120, `clip_timeout_s` 10 to 600,
+`cache_cap_mb` 100 to 200000, `still_height` 90 to 1080, `tonemap` one of `hable`, `mobius`, `reinhard`,
+`clip_max_s` a number from 1 to 60 for each of `gif`, `webp` and `mp4`, `auto_crop` true or false.
 
 ## `index/` : store, engine, ranking, facets, typo correction, cue locator
 
@@ -71,9 +77,31 @@ def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the
 - `match_phrase` reads the hits and the statistics record inside one savepoint (one read snapshot), so a crawler commit
   between the two cannot skew the recovered counts; the idf is floored when stale statistics would put a non-positive
   number under the log.
-- `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`. FTS5 counts the gap token as an ordinary token, so
-  each candidate is checked with `locator.locate_near` and kept only when a gap-free window exists (items without a
-  stored transcript row are kept: nothing to check against).
+- `match_near`: the near rule is FTS5's own `NEAR(p1 ... pm, distance)`: every distinct query word occurs inside one
+  scene, in a stretch of at most `distance + 2` tokens (at most `distance` tokens between the first and the last word,
+  the other query words included), whatever the number of words `m`; a repeated word counts once.
+  `locator.locate_near` uses the same rule. So two words may have `distance` other tokens between them, and three
+  words `distance - 1`; with more than `distance + 2` distinct words nothing can match. The candidates are
+  `NEAR(w1 ... wm, distance)` over the distinct words, with the score from `bm25`. FTS5 counts the gap token as an
+  ordinary token, so a candidate may match only across a scene gap. A clump of the words within `k` that holds a gap is
+  also a clump of the words and a GAP within `k`, so a candidate in `NEAR(words, k)` and not in `NEAR(words "_", k)`,
+  for any `k` up to `distance`, has a gap-free match. The engine tries `k = distance`, then `k = m - 2 + e` for the
+  slack `e` (other tokens among the words) in the order 4, 2, 0, 7 (`SLACK_ORDER`; values of `k` not below `distance`
+  are skipped), one FTS5 statement per value: at `distance` only the gap query is needed, at `e = 0` only
+  `NEAR(words, m - 2)` (words side by side leave no room for a gap). It stops as soon as at most 500 candidates
+  are undecided (`READ_BATCH`; one statement on common words costs about as much as reading that many transcripts).
+  The undecided ones have their stored normalised transcript read, all in one query. Some candidates no step can
+  settle: when each of a candidate's clumps, at every `k`, has a gap inside or right beside it, only positions tell a
+  match from a non-match, so those are always read. Work per query: at most 6 FTS5 statements; at most 500 transcript
+  reads unless every step was tried, and in the worst case (words that meet only across scene gaps, or long items
+  dense with both the words and gaps) every candidate is read. The cost of one read grows with how often the query
+  words and gaps occur in the transcript: about 0.2 to 0.5 ms on ordinary dialogue, but about 3.5 ms on dense
+  6,000-token items, where 5,000 such items whose words meet only across scene gaps took about 17.8 s for one query.
+  There is no ceiling on this adversarial case (issue #61 tracks a time or read budget); real dialogue does not
+  look like it. Every candidate is decided, all inside one savepoint, so the result never depends on how many there
+  are or which ones a filter keeps.
+  `match_near` returns `(ids, scores)` for every match; there is no cap and no lower-bound flag.
+- `term_docs(term)`: the number of items containing the term (0 when absent), from the same `fts5vocab` table.
 - `has_term`, `terms`: through an `fts5vocab` table (`row` type). Exclude `textnorm.GAP`.
 
 ### `index/facets.py` : `ItemFacets`
@@ -101,7 +129,8 @@ count is outside the top N.
 class Speller:
     @classmethod
     def load(cls, con, min_docs: int = 2) -> "Speller"       # from the vocab table, lazily, on first use
-    def suggest(self, word: str, limit: int = 3) -> list[str]
+    def suggest(self, word: str, limit: int = 3, min_docs: int = 0) -> list[str]
+def did_you_mean(words: list[str], engine: TextIndex, speller: Speller) -> tuple[list[str], list[dict]] | None
 def candidates(words: list[str], engine: TextIndex, speller: Speller, cap: int = 10) -> Iterator[list[str]]
 ```
 
@@ -111,6 +140,12 @@ def candidates(words: list[str], engine: TextIndex, speller: Speller, cap: int =
 - Suggestions come from terms found in at least `min_docs` items, so a typo in one subtitle file is not offered.
 - Words under 3 letters are never corrected (nearly any short string is one edit from many words). In prefix
   mode the last word is a stem and is not corrected; the words before it are.
+- **Suggestion, never applied.** The rule above stays: a word the index knows is not rewritten. A misspelling that
+  exists in one subtitle file ("definately") would otherwise block correction, so `did_you_mean` offers it instead.
+  A word of the typed query is *rare* when it is in at most `RARE_DOCS = 3` items (`engine.term_docs`). For each rare
+  word the speller is asked for its closest neighbour (the usual edit distance) found in at least
+  `max(20, 50 * its own count)` items. Every word with such a neighbour is swapped to build the suggested query. In
+  prefix mode the last, unfinished word is never doubted.
 - The speller reloads when the `vocab_generation` meta key changes (bumped by `refresh_vocab`).
 - Memory: test with a synthetic vocabulary of 1.5 million terms (three times the benchmark's) and record the
   resident memory and the lookup time in the pull request.
@@ -129,6 +164,14 @@ spaces), maps each to its cue with a binary search on `starts`, and rejects a ma
 `Occurrence` carries the start cue, the end cue, the start and end times (with the item's `sub_offset_ms`
 applied) and the display text of the cues involved. `locate_near` works one scene at a time: its window resets at a
 GAP token, so no near match spans a gap.
+
+Each `Occurrence` also says which characters matched, so a page can mark them without parsing HTML. `marks` is a list
+of `[start, end)` offsets into `text`; `cues` lists the cues involved, each with its own `seq`, `start_ms`, `end_ms`,
+`text` and `marks` (offsets into that cue's own text). A phrase that runs across cues gets one stretch per cue. A near
+match marks every wanted word. Offsets count UTF-16 code units, which is what JavaScript string indexes use
+(`textnorm.find_marks`, which re-reads the display text with the same folding as `norm_text`). When the words cannot
+be placed in the display text (for example, a line the indexer changed) the marks are empty and the text is shown
+unmarked.
 
 It has its own benchmark (`bench/`): time per item and per 20-item page.
 
@@ -266,7 +309,11 @@ class Crawler:
 - Lane `api` (small downloads) drains first, then lane `embedded` (reads whole files).
 - Throttle settings and defaults: `slow_at_streams` 1, `pause_at_streams` 3, `pause_on_transcode` true,
   `slow_readrate` 16 (times real time), `idle_workers` 2, `quiet_hours` (a list of `HH:MM-HH:MM` ranges in
-  which the embedded lane does not run; empty by default), `sessions_poll_s` 20.
+  which the embedded lane does not run; empty by default), `sessions_poll_s` 20, `embedded_lane_enabled` true.
+- `embedded_lane_enabled` false: the crawler never claims embedded-lane jobs (reading subtitles inside video files),
+  and `GET /api/status` reports `crawler.embedded_lane_enabled` false and `crawler.embedded_lane_note`
+  "Reading subtitles inside video files is switched off." (null while on). The jobs stay pending and run when the
+  setting is turned back on; the api lane is not affected.
 - Sessions are polled on their own timer (`sessions_poll_s`) while a batch runs, not only when it starts. When the
   verdict gets stricter (run to slow, or to pause) the embedded extractions are cancelled (the FFmpeg process dies
   with the cancellation) and their jobs go back to `pending` without a failed attempt; api downloads already in
@@ -295,6 +342,49 @@ class Crawler:
   `GET /api/items/{id}/cues?around=<seq>`, `GET /api/status`, `GET /api/coverage`, `GET/PUT /api/settings`,
   `GET/POST/DELETE /api/presets`, `POST /api/crawler/pause|resume`, `POST /api/sync`.
 - Filters arrive as repeated query parameters: `f.show=A&f.show=B&f.genre=Comedy`.
+
+### `GET /api/search` response
+
+Query: `q`, `prefix` (true while typing), `page` (from 1), `page_size` (1 to 100), and `f.<facet>` filters. One
+call carries everything the search page draws; the page never makes a second call per hit.
+
+```jsonc
+{
+  "mode": "exact",              // exact | corrected | near | none
+  "used_text": "dont know",     // the words that were searched (after correction)
+  "corrected": [],              // [{"from": "typed", "to": "searched"}] when mode is "corrected"
+  "truncated": false,           // the query was longer than 200 characters or 32 words and was cut (at a space)
+  "suggestion": null,           // or {"text": "definitely not", "changes": [{"from": "definately", "to": "definitely"}],
+                                //     "total_items": 60}: a query that finds more items than the typed one (same
+                                //     filters); the typed query's results above are never changed by it
+  "total_items": 2,
+  "total_occurrences": 3,       // null in "near" mode
+  "hits": [
+    {
+      "item_id": 7,
+      "occurrences": 2,         // how many times the query occurs in this item
+      "item": {"id": 7, "kind": "episode", "title": "Storm", "show_title": "Harbor Lights",
+               "season": 1, "episode": 3, "year": 2001},
+      "best": {                 // the first occurrence; null only if it could not be placed
+        "seq": 1, "seq_end": 1, "start_ms": 3000, "end_ms": 4500,
+        "text": "I don't know. I don't know at all.",
+        "marks": [[2, 12]],     // text[2:12] is "don't know"; offsets in UTF-16 code units
+        "cues": [{"seq": 1, "start_ms": 3000, "end_ms": 4500, "text": "I don't know. I don't know at all.",
+                  "marks": [[2, 12]]}]
+      },
+      "more": [                 // further occurrences, capped at 10; the page shows "+N more"
+        {"seq": 1, "seq_end": 1, "start_ms": 3000, "end_ms": 4500, "text": "...", "marks": [[16, 26]], "cues": ["..."]}
+      ]
+    }
+  ],
+  "facets": {"show": [["Harbor Lights", 2]], "genre": [["Drama", 2]]},   // [value, count] pairs per facet
+  "timings_ms": {"match": 1.2, "rank": 0.4, "facets": 0.3, "locate": 0.6, "total": 2.5}
+}
+```
+
+A match that runs across cues has `seq_end` greater than `seq`, `text` is the cue texts joined with one space, and
+each entry of `cues` has its own `marks`. `marks` on the occurrence itself are the same stretches as offsets into the
+joined `text`. Times include the item's subtitle offset.
 - `cli.py`: `plexiac serve`, `plexiac sync`, `plexiac index-status`.
 
 ## `bench/` : measurements that go in pull requests

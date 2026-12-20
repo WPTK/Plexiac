@@ -6,6 +6,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import ntpath
+import os
+import posixpath
 import re
 import sqlite3
 import time
@@ -103,8 +106,10 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
                 con.execute("UPDATE item SET " + ", ".join(f"{c} = ?" for c in _META) + " WHERE id = ?", (*values, item_id))
                 stats.changed += 1
             if redecide:
-                if row is not None and row["indexed_at"] is not None:
+                if row is not None:
                     # The old text belongs to a track that is gone or changed: out of search in this transaction.
+                    # Unconditional, not decided from the snapshot taken at the start of the sync: the crawler may
+                    # have indexed the item since, and removing is idempotent.
                     engine = engine if engine is not None else _default_engine(con)
                     remove(con, engine, item_id)
                 _decide(con, item_id, item, choice, fingerprint)
@@ -177,40 +182,85 @@ def check_paths(con: sqlite3.Connection, cfg) -> dict[int, bool]:
     for lib in con.execute("SELECT id, locations, path_ok FROM library").fetchall():
         rows = con.execute("SELECT json_extract(media, '$.file') AS f FROM item WHERE library_id = ? AND gone = 0 "
                            "AND f IS NOT NULL LIMIT ?", (lib["id"], SAMPLE_FILES)).fetchall()
+        locations = json.loads(lib["locations"])
         samples, want_dir = [r["f"] for r in rows], False
         if not samples:
-            samples, want_dir = json.loads(lib["locations"]), True
-        ok = any((path := local_path(cfg, mappings, p)) is not None and _readable(path, want_dir) for p in samples)
+            samples, want_dir = locations, True
+        ok = any((path := local_path(cfg, mappings, p, locations)) is not None and _readable(path, want_dir)
+                 for p in samples)
         result[lib["id"]] = ok
         if lib["path_ok"] != int(ok):
             con.execute("UPDATE library SET path_ok = ? WHERE id = ?", (int(ok), lib["id"]))
     return result
 
 
-def local_path(cfg, mappings: list[tuple[str, str]], plex_path: str) -> Path | None:
+def _flavour():
+    """The path module of this machine: ntpath on Windows, posixpath elsewhere. Containment is decided lexically with
+    its normpath and normcase, never by asking the file system (symlinks are not followed)."""
+    return ntpath if os.name == "nt" else posixpath
+
+
+def _lexical(m, text: str) -> str | None:
+    """`text` normalised for this machine's flavour, or None for a form that cannot be placed safely: a `..`
+    component (either separator), a component that Windows would strip to `.` or `..` ("..." or ".. "), a stream
+    suffix ("a.mkv:x") or a drive-relative path ("Z:foo", relative to a directory this program does not know)."""
+    if ".." in re.split(r"[\\/]", text):
+        return None
+    drive, rest = m.splitdrive(text)
+    if m is ntpath:
+        if drive and rest[:1] not in ("\\", "/") and not drive.startswith(("\\\\", "//")):
+            return None
+        if ":" in rest:
+            return None
+        for part in re.split(r"[\\/]", rest):
+            if part not in ("", ".") and not part.strip(" ."):
+                return None
+    return m.normpath(text)
+
+
+def _within(m, path: str, root: str) -> bool:
+    path, root = m.normcase(path), m.normcase(root)
+    return path == root or path.startswith(root if root.endswith(m.sep) else root + m.sep)
+
+
+def path_failure_reason(cfg, mappings: list[tuple[str, str]], library_locations=()) -> str:
+    """The plain-words reason for a None from local_path. It names where it looked, never the file's own path."""
+    places = ["the media folder", "the path mappings"] + (["the library folders"] if library_locations else [])
+    return f"This file is outside {', '.join(places[:-1])} and {places[-1]}."
+
+
+def local_path(cfg, mappings: list[tuple[str, str]], plex_path: str, library_locations=()) -> Path | None:
     """The one translation from a Plex path to a file on this machine, shared by the crawler and the coverage page.
 
     The mapped path when a mapping matches, else the Plex path as given (Plex and Plexiac may share paths). A relative
-    result lives under the media root. The answer is None for a path with `..` components and for anything that
-    resolves outside the allowed roots: the media root (when set) and every mapping target.
+    result lives under the media root. The answer is None for a path with `..` components and for anything outside the
+    allowed roots: the media root (when set), every mapping target and, when no mapping matched, the library's own
+    folders as Plex reports them (`library_locations`). The check is lexical on the normalised path: a symlinked
+    folder under a root is inside it, and nothing is looked up on disk.
     """
-    if ".." in re.split(r"[\/]", plex_path):
-        return None
+    m = _flavour()
     root = getattr(cfg, "media_root", None)
-    root_path = Path(root) if root else None
+    root_text = str(root) if root else None
 
-    def anchored(p: Path) -> Path:
-        return p if p.anchor or root_path is None else root_path / p
+    def prepare(text: str) -> str | None:
+        norm = _lexical(m, text)
+        if norm is None:
+            return None
+        drive, rest = m.splitdrive(norm)
+        if drive or rest[:1] in ("\\", "/") or root_text is None:
+            return norm
+        return m.normpath(m.join(root_text, norm))
 
-    path = anchored(map_path(plex_path, mappings) or Path(plex_path))
-    roots = [root_path] if root_path else []
-    roots += [anchored(Path(target)) for _, target in mappings]
-    try:
-        resolved = path.resolve()
-        allowed = [r.resolve() for r in roots]
-    except (OSError, RuntimeError):
+    mapped = map_path(plex_path, mappings)
+    path = prepare(str(mapped) if mapped is not None else plex_path)
+    if path is None:
         return None
-    return resolved if any(resolved.is_relative_to(r) for r in allowed) else None
+    candidates = [root_text] if root_text else []
+    candidates += [target for _, target in mappings]
+    if mapped is None:
+        candidates += [str(loc) for loc in library_locations]
+    allowed = [r for c in candidates if (r := prepare(c)) is not None]
+    return Path(path) if any(_within(m, path, r) for r in allowed) else None
 
 
 def _readable(path: Path, directory: bool) -> bool:

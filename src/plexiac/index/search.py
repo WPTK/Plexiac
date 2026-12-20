@@ -1,6 +1,7 @@
 """The public search entry point: exact, then typo-corrected, then near matches, ranked, filtered and located."""
 from __future__ import annotations
 
+import re
 import sqlite3
 import threading
 import time
@@ -15,13 +16,25 @@ from ..models import Hit, SearchResult
 from . import locator
 from .engine import TextIndex
 from .facets import ItemFacets
-from .speller import Speller, candidates
+from .speller import Speller, candidates, did_you_mean
 from .store import vocab_generation
 
 K1 = 1.2
 CACHE_SIZE = 64
 MAX_QUERY_CHARS = 200     # a longer query is cut; the result says so (`truncated`)
 MAX_QUERY_WORDS = 32
+
+
+def cap_query(text: str) -> str:
+    """The query cut to MAX_QUERY_CHARS at the last whitespace before the limit, so no word is cut in half. A single
+    word longer than the limit has no whitespace to cut at and is cut where it is."""
+    if len(text) <= MAX_QUERY_CHARS:
+        return text
+    cut = text[:MAX_QUERY_CHARS]
+    if text[MAX_QUERY_CHARS].isspace():
+        return cut
+    m = re.search(r"\s\S*$", cut)
+    return cut[:m.start()] if m else cut
 
 
 @dataclass(frozen=True)
@@ -31,6 +44,7 @@ class _Match:
     words: list[str]               # the words that produced the match (differs from the query when corrected)
     ids: np.ndarray
     values: np.ndarray             # occurrences (exact, corrected) or relevance score (near)
+    prefix: bool = False           # the last word was matched as a stem; the locator must find it the same way
 
 
 _NO_MATCH = _Match("none", [], np.empty(0, np.int64), np.empty(0, np.int32))
@@ -98,32 +112,41 @@ class Searcher:
                 self._speller_generation = generation
             return self._speller
 
-    def _resolve(self, words: list[str], prefix: bool, near_distance: int) -> _Match:
-        """Exact, then corrected, then near. The outcome is cached whole, so a repeat costs no engine call."""
+    def _resolve(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False) -> _Match:
+        """Exact, then corrected (unless `exact`), then near. The outcome is cached whole, so a repeat costs no
+        engine call."""
         # The vocabulary generation is part of the key: a "no correction found" outcome must not outlive a refresh.
-        key = (tuple(words), prefix, near_distance, vocab_generation(self.con))
+        key = (tuple(words), prefix, near_distance, vocab_generation(self.con), exact)
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
                 return self._cache[key]
-        match = self._match(words, prefix, near_distance)
+        match = self._match(words, prefix, near_distance, exact)
         with self._lock:
             self._cache[key] = match
             if len(self._cache) > CACHE_SIZE:
                 self._cache.popitem(last=False)
         return match
 
-    def _match(self, words: list[str], prefix: bool, near_distance: int) -> _Match:
+    def _match(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False) -> _Match:
         ids, counts = self.engine.match_phrase(words, prefix)
         if len(ids):
-            return _Match("exact", words, ids, counts)
+            return _Match("exact", words, ids, counts, prefix)
         # With prefix on, the last word is only a stem, so only the words before it can be corrected.
         fixable = words[:-1] if prefix else words
-        for fixed in candidates(fixable, self.engine, self._get_speller()):
+        for fixed in ([] if exact else candidates(fixable, self.engine, self._get_speller())):
             fixed = fixed + words[len(fixable):]
             ids, counts = self.engine.match_phrase(fixed, prefix)
             if len(ids):
-                return _Match("corrected", fixed, ids, counts)
+                return _Match("corrected", fixed, ids, counts, prefix)
+        # While typing, a misspelled last word matches nothing as a stem, so the submitted search would find what the
+        # live one does not. Only when the stem starts no vocabulary word at all is it a typo; then try the whole text
+        # as complete words. This runs on the zero-result path only, and asks the vocabulary, not the documents.
+        if prefix and not exact and words and not self.engine.has_prefix(words[-1]):
+            for fixed in candidates(words, self.engine, self._get_speller()):
+                ids, counts = self.engine.match_phrase(fixed, False)
+                if len(ids):
+                    return _Match("corrected", fixed, ids, counts, False)
         if len(words) >= 2:
             ids, scores = self.engine.match_near(words, near_distance)
             if len(ids):
@@ -131,14 +154,14 @@ class Searcher:
         return _NO_MATCH
 
     def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False, page: int = 1,
-               page_size: int = 20, more_per_item: int = 10) -> SearchResult:
+               page_size: int = 20, more_per_item: int = 10, exact: bool = False) -> SearchResult:
         t0 = time.perf_counter()
         facets = self._refresh()
         b = settings.get(self.con, "rank_length_normalisation")
         near_distance = settings.get(self.con, "near_distance")
         max_span = settings.get(self.con, "max_cue_span")
         truncated = len(text) > MAX_QUERY_CHARS
-        words = textnorm.words(text[:MAX_QUERY_CHARS])
+        words = textnorm.words(cap_query(text))
         if len(words) > MAX_QUERY_WORDS:
             words, truncated = words[:MAX_QUERY_WORDS], True
         n = len(facets)
@@ -147,7 +170,7 @@ class Searcher:
         score = np.zeros(n)                     # relevance per row; only meaningful where `matched`
         occurrences = np.zeros(n, np.int64)     # engine's phrase count per row
         if words:
-            match = self._resolve(words, prefix, near_distance)
+            match = self._resolve(words, prefix, near_distance, exact)
             rows = facets.rows(match.ids)
             known = rows >= 0
             rows = rows[known]
@@ -186,10 +209,11 @@ class Searcher:
         # locate, for the requested page only
         page_rows = rows[(page - 1) * page_size: page * page_size]
         counted = match.mode in ("exact", "corrected")
-        located = (self._hit(int(facets.ids[r]), match, prefix, max_span, near_distance, more_per_item,
+        located = (self._hit(int(facets.ids[r]), match, max_span, near_distance, more_per_item,
                              int(occurrences[r]) if counted else None)
                    for r in page_rows)
         hits = [h for h in located if h is not None]
+        suggestion = self._suggest(words, prefix, facets, mask, len(rows)) if words and not exact else None
         t_locate = time.perf_counter()
 
         total_occurrences = (int(occurrences[rows].sum())
@@ -200,9 +224,40 @@ class Searcher:
             total_occurrences=total_occurrences, hits=hits, facets=facet_counts,
             timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
                         "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,
-                        "total": (t_locate - t0) * ms}, truncated=truncated)
+                        "total": (t_locate - t0) * ms}, truncated=truncated,
+            suggestion=suggestion,
+            corrected=[{"from": a, "to": b} for a, b in zip(words, match.words, strict=False) if a != b]
+            if match.mode == "corrected" else [])
 
-    def _hit(self, item_id: int, match: _Match, prefix: bool, max_span: int, near_distance: int,
+    def _suggest(self, words: list[str], prefix: bool, facets: ItemFacets, mask: np.ndarray | None,
+                 typed_items: int) -> dict | None:
+        """"Did you mean": the typed query with its rare, known words swapped for common neighbours (see
+        speller.did_you_mean), offered only when that query finds more items than the typed one. In prefix mode the
+        last word is unfinished and is never doubted. The typed query's own results are not touched."""
+        doubted = words[:-1] if prefix else words
+        found = did_you_mean(doubted, self.engine, self._get_speller())
+        if found is None:
+            return None
+        fixed, changes = found
+        fixed = fixed + words[len(doubted):]
+        key = ("suggest", tuple(fixed), prefix, vocab_generation(self.con))
+        with self._lock:
+            cached = self._cache.get(key)
+        if cached is None:
+            ids, counts = self.engine.match_phrase(fixed, prefix)
+            cached = _Match("exact", fixed, ids, counts, prefix)
+            with self._lock:
+                self._cache[key] = cached
+                if len(self._cache) > CACHE_SIZE:
+                    self._cache.popitem(last=False)
+        rows = facets.rows(cached.ids)
+        rows = rows[rows >= 0]
+        n = int(np.count_nonzero(mask[rows])) if mask is not None else len(rows)
+        if n <= typed_items:
+            return None
+        return {"text": " ".join(fixed), "changes": changes, "total_items": n}
+
+    def _hit(self, item_id: int, match: _Match, max_span: int, near_distance: int,
              more_per_item: int, engine_count: int | None = None) -> Hit | None:
         """None when the engine matched the item but its transcript is gone (it vanished since the last refresh).
 
@@ -215,10 +270,10 @@ class Searcher:
         if match.mode == "near":
             total, found = locator.locate_near(self.con, item_id, match.words, near_distance, limit=more_per_item + 1)
         else:
-            total, found = locator.locate(self.con, item_id, match.words, prefix=prefix, max_span=max_span,
+            total, found = locator.locate(self.con, item_id, match.words, prefix=match.prefix, max_span=max_span,
                                           limit=more_per_item + 1)
             if not found:   # only wide placements: retry with no span limit so the hit still has a timestamp
-                total, found = locator.locate(self.con, item_id, match.words, prefix=prefix, max_span=None,
+                total, found = locator.locate(self.con, item_id, match.words, prefix=match.prefix, max_span=None,
                                               limit=more_per_item + 1)
         if not found:
             return None

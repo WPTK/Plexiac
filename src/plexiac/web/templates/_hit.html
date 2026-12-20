@@ -1,0 +1,46 @@
+{#- One result. `h` comes from pages_search._hit. Match highlights are built from offsets: plain text pieces, <mark> around matches. -#}
+{% from "_ui.html" import icon with context %}
+{% macro line(text, marks) -%}
+{%- for piece, on in text|segs(marks) -%}{%- if on -%}<mark>{{ piece }}</mark>{%- else -%}{{ piece }}{%- endif -%}{%- endfor -%}
+{%- endmacro %}
+{% macro source(h, tc) -%}
+<p class="source">
+  <span class="source-title" dir="auto">{{ h.show_title if h.kind == "episode" and h.show_title else h.title }}</span>
+  {% if h.kind == "episode" and h.season is not none and h.episode is not none %}<span>S{{ "%02d"|format(h.season) }} E{{ "%02d"|format(h.episode) }}</span>
+  {% elif h.kind == "movie" and h.year %}<span>{{ h.year }}</span>{% endif %}
+  <span class="tc">{{ tc|tc }}</span>
+</p>
+{%- endmacro %}
+{% macro hit(h, open_first=false) -%}
+{% set b = h.best %}
+<li class="hit" data-hit>
+  <div class="hit-frame">
+    <div class="thumb">
+      <img width="320" height="180" alt="" decoding="async" loading="lazy" data-src="{{ url('/api/frame') }}?item={{ h.id }}&amp;t={{ b.mid }}&amp;h=180">
+      <noscript><img width="320" height="180" alt="" decoding="async" loading="lazy" src="{{ url('/api/frame') }}?item={{ h.id }}&amp;t={{ b.mid }}&amp;h=180"></noscript>
+    </div>
+  </div>
+  <div class="hit-body">
+    <p class="hit-line" dir="auto"><a href="{{ url('/scene/' ~ h.id) }}?t={{ b.mid }}" data-hit-link>{{ line(b.text, b.marks) }}</a></p>
+    {{ source(h, b.start) }}
+    <div class="hit-actions">
+      <a class="btn btn-primary btn-sm" data-act="meme" href="{{ url('/make/meme') }}?item={{ h.id }}&amp;t={{ b.mid }}">Meme</a>
+      <a class="btn btn-sm" data-act="strip" href="{{ url('/make/strip') }}?item={{ h.id }}&amp;t={{ b.mid }}">Strip</a>
+      <a class="btn btn-sm" data-act="clip" href="{{ url('/make/clip') }}?item={{ h.id }}&amp;start={{ b.start }}&amp;end={{ b.end }}">Clip</a>
+    </div>
+  </div>
+  {% if h.more %}
+  <details class="hit-more disclosure">
+    <summary>+{{ h.n_more }} more in this {{ "episode" if h.kind == "episode" else "film" }} {{ icon("chevron", "icon-sm") }}</summary>
+    <ul>
+      {% for m in h.more %}
+      <li><a href="{{ url('/scene/' ~ h.id) }}?t={{ m.mid }}"><span class="tc">{{ m.start|tc }}</span><span dir="auto">{{ line(m.text, m.marks) }}</span></a></li>
+      {% endfor %}
+      {% if h.n_more > h.more|length %}
+      <li><a href="{{ url('/scene/' ~ h.id) }}?t={{ b.mid }}"><span class="tc"></span><span class="muted">Open the scene to read the rest.</span></a></li>
+      {% endif %}
+    </ul>
+  </details>
+  {% endif %}
+</li>
+{%- endmacro %}

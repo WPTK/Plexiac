@@ -66,6 +66,23 @@ jobs:
       - run: ruff check .
       - run: pytest -q
 
+  browser:
+    name: browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pip install -e ".[dev,browser]"
+      - run: python -m playwright install --with-deps chromium
+      - run: pytest -m browser -q
+
   image:
     name: container build
     runs-on: ubuntu-latest
@@ -77,3 +94,38 @@ jobs:
           docker build --build-arg PLEXIAC_VERSION="$(sh scripts/hashver.sh)" -t plexiac:ci .
           docker run --rm --entrypoint python plexiac:ci -c "from plexiac import db, version; db.self_test(); print('plexiac', version())"
           docker run --rm --entrypoint ffmpeg plexiac:ci -hide_banner -filters | grep -E " (zscale|tonemap|bwdif|palettegen|paletteuse|libplacebo) "
+
+  gate:
+    name: container gate (2 GB)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Build the image
+        run: docker build --build-arg PLEXIAC_VERSION="$(sh scripts/hashver.sh)" -t plexiac:gate .
+      - name: Fixture cache key (script text and the image's FFmpeg version)
+        id: key
+        run: |
+          key=$(docker run --rm -v "$PWD/scripts:/s:ro" --entrypoint python plexiac:gate /s/build_ci_fixtures.py --key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6.1.0
+        id: fixtures
+        with:
+          path: ${{ runner.temp }}/fixtures
+          key: gate-fixtures-${{ steps.key.outputs.key }}
+      - name: Build the fixtures with the image's own FFmpeg
+        if: steps.fixtures.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          docker run --rm -u 0:0 -v "$PWD/scripts:/s:ro" -v "$RUNNER_TEMP/fixtures:/out" --entrypoint python plexiac:gate /s/build_ci_fixtures.py /out
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/fixtures"
+      - name: Boot the image with a 2 GB limit and a read-only root, and enforce the budgets
+        run: |
+          python3 scripts/container_gate.py plexiac:gate "$RUNNER_TEMP/fixtures" gate-out --calibrate \
+            --name "plexiac-gate-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: container-gate
+          path: gate-out/
+          if-no-files-found: warn

@@ -229,7 +229,8 @@ def make_ctx(tmp_path: Path, source: Path, *, runner: Runner | None = None, dv5_
 
 def set_setting(ctx: MediaContext, name: str, value) -> None:
     con = ctx.connect()
-    settings.set(con, name, value)
+    # written as stored, so a test can use a value below what the settings page allows (a very short timeout)
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:" + name, json.dumps(value)))
     con.close()
 
 
@@ -242,7 +243,11 @@ def ffmpeg_children() -> list[psutil.Process]:
 
 
 async def streams(ctx: MediaContext, path: Path) -> dict:
-    return await ctx.runner.probe_json(["-show_streams", "-show_format", "-i", str(path)])
+    """Facts about an output file. Outputs are never inputs of the app, so the app's own ffprobe (which only reads
+    the containers of a media library) is not used for them."""
+    out = await asyncio.to_thread(subprocess.run, ["ffprobe", "-v", "error", "-of", "json", "-show_streams",
+                                                   "-show_format", str(path)], capture_output=True, check=True)
+    return json.loads(out.stdout)
 
 
 def webp_durations(path: Path) -> list[int]:
@@ -321,7 +326,7 @@ class TestRender:
         frames = []
         for name, r in (("a", plain), ("b", words)):
             png = tmp_path / f"{name}.png"
-            await ctx.runner.run(["-i", str(r.path), "-frames:v", "1", "-y", str(png)], timeout_s=20)
+            await ctx.runner.run(["-i", str(r.path), "-frames:v", "1", "-y", str(png)], weight_mb=10, timeout_s=20)
             with Image.open(png) as image:
                 frames.append(np.asarray(image.convert("RGB"), dtype=np.int16))
         assert (np.abs(frames[0] - frames[1]).sum(axis=2) > 150).mean() > 0.01

@@ -1,0 +1,80 @@
+{% from "_ui.html" import icon %}
+{% if flash %}<div class="notice notice-{{ flash_tone }}" role="status" data-announce="{{ flash }}">{{ icon("check" if flash_tone == "ok" else "alert") }}<div class="notice-body"><span>{{ flash }}</span></div></div>{% endif %}
+
+<section class="section" aria-labelledby="h-indexer">
+  <h2 id="h-indexer">Indexer</h2>
+  <div class="notice notice-{{ indexer.tone }}">{{ icon("check" if indexer.tone == "ok" else "status") }}
+    <div class="notice-body"><span class="notice-title" data-state="{{ indexer.state }}">{{ indexer.title }}</span>{% if indexer.reason %}<span>{{ indexer.reason }}</span>{% endif %}</div></div>
+  <dl class="keys">
+    <dt>Reading now</dt><dd>{% if current %}{{ current }}{% else %}Nothing at the moment{% endif %}</dd>
+    {% if rate is not none %}<dt>Speed</dt><dd class="tc">{{ rate }} titles a minute</dd>{% endif %}
+    {% if sync.running %}<dt>Check of Plex</dt><dd>Running now</dd>
+    {% elif sync.error %}<dt>Check of Plex</dt><dd>{{ sync.error }}</dd>
+    {% elif synced_libraries %}<dt>Last check of Plex</dt><dd>{{ synced_libraries }} {{ "library" if synced_libraries == 1 else "libraries" }} read</dd>{% endif %}
+  </dl>
+  <div class="cluster">
+    {% if indexer.state == "paused" and indexer.paused %}
+    <form method="post" action="{{ url('/status/resume') }}" hx-post="{{ url('/status/resume') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn btn-primary" id="btn-resume" type="submit">{{ icon("play") }}Resume</button></form>
+    {% else %}
+    <form method="post" action="{{ url('/status/pause') }}" hx-post="{{ url('/status/pause') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-pause" type="submit">{{ icon("pause") }}Pause</button></form>
+    {% endif %}
+    <form method="post" action="{{ url('/status/sync') }}" hx-post="{{ url('/status/sync') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-sync" type="submit"{% if sync.running %} disabled{% endif %}>Sync now</button></form>
+  </div>
+  <p class="field-help">Sync now asks Plex for new and changed titles. Pausing stops reading until you resume.</p>
+</section>
+
+<section class="section" aria-labelledby="h-cov">
+  <h2 id="h-cov">Library coverage</h2>
+  {% if not libraries %}
+  <div class="empty">{{ icon("search", "icon-lg") }}<h3>No libraries yet</h3><p>Connect Plex to see how much of it is searchable.</p><a class="btn btn-primary" href="{{ url('/setup') }}">Set up Plexiac</a></div>
+  {% endif %}
+  {% for lib in libraries %}
+  <div class="cov">
+    <h3>{{ lib.title }}{% if not lib.enabled %} <span class="badge">Turned off</span>{% endif %}{% if lib.path_ok is false %} <span class="badge badge-danger">Files cannot be opened</span>{% endif %}</h3>
+    {% if lib.total %}
+    <div class="progress-row"><div class="row"><span>Searchable</span><span class="tc">{{ lib.indexed }} of {{ lib.total_text }}</span></div>
+      <progress value="{{ lib.indexed }}" max="{{ lib.total }}" aria-label="{{ lib.title }} indexed">{{ lib.rows[0].pct }}</progress></div>
+    <div class="table-wrap"><table class="table">
+      <caption class="visually-hidden">{{ lib.title }} by subtitle state</caption>
+      <thead><tr><th scope="col">State</th><th scope="col" class="num">Titles</th><th scope="col" class="num">Share</th></tr></thead>
+      <tbody>
+      {% for r in lib.rows %}
+      <tr><th scope="row">{{ r.label }}<span class="row-help">{{ r.help }}</span></th>
+        <td class="num">{% if r.href %}<a href="{{ r.href }}">{{ r.count }}<span class="visually-hidden"> titles: {{ r.label }}, see the list</span></a>{% else %}{{ r.count }}{% endif %}</td>
+        <td class="num">{{ r.pct }}</td></tr>
+      {% endfor %}
+      </tbody></table></div>
+    {% else %}<p class="muted">No titles read yet.</p>{% endif %}
+  </div>
+  {% endfor %}
+</section>
+
+<section class="section" aria-labelledby="h-search">
+  <h2 id="h-search">Search and pictures</h2>
+  <dl class="keys">
+    <dt>Search</dt><dd>{% if search_ready %}Ready{% else %}Warming up. The first searches may be slow.{% endif %}</dd>
+    <dt>Pictures and clips</dt><dd>{% if media_ready %}Ready{% else %}Starting{% endif %}</dd>
+    {% if encoder %}<dt>Encoder queue</dt><dd class="tc">{{ encoder.running }} running, {{ encoder.waiting }} waiting</dd>{% endif %}
+  </dl>
+  {% if cache %}
+  <div class="progress-row"><div class="row"><span>Picture cache</span><span class="tc">{{ cache.used }} of {{ cache.cap }}</span></div>
+    <progress value="{{ cache.bytes }}" max="{{ cache.cap_bytes }}" aria-label="Picture cache use">{{ cache.pct }}%</progress></div>
+  <div class="cluster"><button class="btn" id="btn-clear" type="button" data-open-dialog="#clear-cache">{{ icon("trash") }}Clear cache</button>
+    <span class="muted">{{ cache.entries }} {{ "picture" if cache.entries == "1" else "pictures" }} kept</span></div>
+  {% endif %}
+</section>
+
+<section class="section" aria-labelledby="h-err">
+  <h2 id="h-err">Recent problems</h2>
+  {% if not failed and not sync.error and not error_count %}
+  <p class="muted">Nothing has gone wrong.</p>
+  {% else %}
+  {% if sync.error %}<div class="notice notice-danger">{{ icon("alert") }}<div class="notice-body"><span>{{ sync.error }}</span></div></div>{% endif %}
+  {% if error_count %}<p>The indexer has hit {{ error_count }} unexpected {{ "problem" if error_count == 1 else "problems" }} since Plexiac started. The log has the details.</p>{% endif %}
+  {% if failed %}
+  <ul class="plain" role="list">
+    {% for f in failed %}<li><strong>{{ f.name }}</strong>{% if f.episode %} <span class="tc">{{ f.episode }}</span>{% endif %}{% if f.sub %} {{ f.sub }}{% endif %}<span class="muted"> in {{ f.library }}{% if f.reason %}: {{ f.reason }}{% endif %}</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% endif %}
+</section>

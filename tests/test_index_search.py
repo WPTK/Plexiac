@@ -106,6 +106,17 @@ def test_mistyped_word_is_corrected(con, engine, lib):
     assert (r.mode, r.used_text) == ("corrected", "because of") and ids(r) == [two]
 
 
+def test_exact_search_never_corrects(con, engine, lib):
+    film(con, engine, lib, "One", "I did it because I could")
+    film(con, engine, lib, "Two", "this is because of you")
+    store.refresh_vocab(con, engine)
+    searcher = Searcher(con, engine)
+    assert searcher.search("becuase of", {}).mode == "corrected"
+    r = searcher.search("becuase of", {}, exact=True)          # the cached corrected answer must not leak in
+    assert r.mode != "corrected" and r.corrected == []
+    assert searcher.search("becuase of", {}).mode == "corrected"
+
+
 def test_a_rare_real_word_is_left_alone(con, engine, lib):
     film(con, engine, lib, "Rare", "kenobi is here")
     film(con, engine, lib, "Common one", "kenobe wars begin")
@@ -216,3 +227,121 @@ def test_cache_holds_at_most_64_matches(con, engine, lib):
     for i in range(80):
         s.search(f"word{i}", {})
     assert len(s._cache) == 64
+
+
+# ---- D1: typing a misspelled last word --------------------------------------------------------------------------
+
+def _typing_library(con, engine, lib):
+    film(con, engine, lib, "B Film", "Stop kidding around")       # the speller only offers words found in two items
+    a = film(con, engine, lib, "A Film", "Are you kidding me?", "No, I am not kidding.", "Anybody home")
+    store.refresh_vocab(con, engine)
+    return a
+
+
+def test_typing_a_misspelled_last_word_is_corrected_like_a_submitted_search(con, engine, lib):
+    a = _typing_library(con, engine, lib)
+    live = Searcher(con, engine).search("are you kiding", {}, prefix=True)
+    sent = Searcher(con, engine).search("are you kiding", {})
+    assert (live.mode, live.used_text, ids(live)) == ("corrected", "are you kidding", [a])
+    assert live.corrected == [{"from": "kiding", "to": "kidding"}] == sent.corrected
+    assert (sent.mode, ids(sent)) == ("corrected", [a])
+
+
+def test_a_single_misspelled_word_while_typing_is_corrected(con, engine, lib):
+    a = _typing_library(con, engine, lib)
+    live = Searcher(con, engine).search("kiding", {}, prefix=True)
+    assert live.mode == "corrected" and a in ids(live) and len(ids(live)) == 2
+
+
+def test_a_last_word_that_starts_a_vocabulary_word_is_never_rewritten(con, engine, lib):
+    a = _typing_library(con, engine, lib)
+    for typed in ("are you kidd", "are you kid", "are you k"):
+        live = Searcher(con, engine).search(typed, {}, prefix=True)
+        assert (live.mode, ids(live)) == ("exact", [a]), typed
+    stays = Searcher(con, engine).search("zebra kidd", {}, prefix=True)
+    assert stays.corrected == [] or all(c["from"] != "kidd" for c in stays.corrected)
+
+
+def test_exact_turns_the_typing_correction_off(con, engine, lib):
+    _typing_library(con, engine, lib)
+    live = Searcher(con, engine).search("are you kiding", {}, prefix=True, exact=True)
+    assert live.mode == "none" and live.hits == []
+
+
+def test_a_word_in_the_vocabulary_is_not_rewritten_by_the_typing_retry(con, engine, lib):
+    _typing_library(con, engine, lib)
+    live = Searcher(con, engine).search("anybody kiding", {}, prefix=True)
+    assert all(c["from"] != "anybody" for c in live.corrected)
+
+
+def test_the_typing_correction_places_the_hit_on_the_whole_corrected_word(con, engine, lib):
+    film(con, engine, lib, "B Film", "stop kidding around")
+    a = film(con, engine, lib, "A Film", "kiddingly said", "are you kidding")
+    film(con, engine, lib, "C Film", "kiddingly so")
+    store.refresh_vocab(con, engine)
+    live = Searcher(con, engine).search("kiding", {}, prefix=True)
+    sent = Searcher(con, engine).search("kiding", {})
+    assert (live.mode, live.used_text) == ("corrected", "kidding")
+    hit = next(h for h in live.hits if h.item_id == a)
+    assert (hit.occurrences, hit.best.text, hit.best.marks, hit.more) == (1, "are you kidding", ((8, 15),), [])
+    placed = {h.item_id: (h.best.text, h.best.marks, len(h.more)) for h in live.hits}
+    assert placed == {h.item_id: (h.best.text, h.best.marks, len(h.more)) for h in sent.hits}
+
+
+class RecordingEngine:
+    """The public TextIndex interface over the real engine, recording every call by name and arguments."""
+
+    def __init__(self, inner: SqliteTextIndex):
+        self.inner, self.calls = inner, []
+
+    def _call(self, name, *args):
+        self.calls.append((name, *args))
+        return getattr(self.inner, name)(*args)
+
+    def replace(self, item_id, text):
+        return self._call("replace", item_id, text)
+
+    def delete(self, item_id):
+        return self._call("delete", item_id)
+
+    def match_phrase(self, words, prefix=False):
+        return self._call("match_phrase", list(words), prefix)
+
+    def match_near(self, words, distance):
+        return self._call("match_near", list(words), distance)
+
+    def has_term(self, term):
+        return self._call("has_term", term)
+
+    def has_prefix(self, stem):
+        return self._call("has_prefix", stem)
+
+    def term_docs(self, term):
+        return self._call("term_docs", term)
+
+    def terms(self, min_docs=1):
+        return self._call("terms", min_docs)
+
+    def doc_count(self):
+        return self._call("doc_count")
+
+
+def test_deciding_whether_the_typed_stem_is_a_typo_runs_no_document_match(con, engine, lib):
+    _typing_library(con, engine, lib)
+    for typed, stem in (("zzqx a", "a"), ("zzqx kid", "kid"), ("are you kidx", "kidx")):
+        recording = RecordingEngine(engine)
+        Searcher(con, recording).search(typed, {}, prefix=True)
+        phrase_calls = [c[1:] for c in recording.calls if c[0] == "match_phrase"]
+        assert ([stem], True) not in phrase_calls, (typed, phrase_calls)
+    assert Searcher(con, engine).search("are you kidx", {}, prefix=True).mode == "none"
+    assert Searcher(con, engine).search("are you kiding", {}, prefix=True).mode == "corrected"
+
+
+def test_the_extra_attempt_costs_nothing_when_something_matches(con, engine, lib):
+    _typing_library(con, engine, lib)
+    counting = CountingEngine(engine)
+    Searcher(con, counting).search("are you kidd", {}, prefix=True)
+    hit_calls, counting.calls = counting.calls, 0
+    Searcher(con, counting).search("are you kidx", {}, prefix=True)
+    assert hit_calls == 1                         # one phrase match, no retry
+    assert counting.calls > hit_calls             # only the zero-result path pays for the retry

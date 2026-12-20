@@ -1,0 +1,69 @@
+{% from "_ui.html" import icon %}
+{% from "_hit.html" import hit with context %}
+{% if append %}
+<div class="more" id="more">
+  {% if view.has_more %}<a class="btn" href="{{ view.next_url }}" hx-get="{{ view.next_url }}" hx-target="#more" hx-swap="outerHTML">More results</a>{% endif %}
+</div>
+<ol hx-swap-oob="beforeend:#hit-list">{% for h in view.hits %}{{ hit(h) }}{% endfor %}</ol>
+{% else %}
+{% set st = view.state %}
+{% if st == "results" or (st == "none" and (view.notices or view.suggestion)) %}
+<div class="results-head">
+  {% if st == "results" %}<p id="summary" class="count" data-announce>{{ view.count_line }}</p>{% endif %}
+  {% if view.suggestion %}
+  <div class="notice notice-info" id="suggestion" data-announce>{{ icon("search") }}<div class="notice-body"><span>Did you mean <a href="{{ view.suggestion.url }}">{{ view.suggestion.text }}</a>? ({{ view.suggestion.count }})</span></div></div>
+  {% endif %}
+  {% for n in view.notices %}
+  <div class="notice notice-{{ n.kind }}">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">{{ n.title }}</span><span>{{ n.text }}{% if n.link %} <a href="{{ n.link }}">{{ n.link_text }}</a>{% endif %}</span></div></div>
+  {% endfor %}
+</div>
+{% endif %}
+{% if view.chips %}
+<div class="chips active-filters" aria-label="Active filters" role="group">
+  {% for c in view.chips %}<a class="chip is-selected" href="{{ c.remove }}" hx-get="{{ c.remove }}" hx-target="#results" hx-push-url="true">{{ c.label }}{{ icon("close", "icon-sm") }}<span class="visually-hidden">Remove this filter</span></a>{% endfor %}
+  <a class="btn btn-quiet btn-sm" href="{{ view.clear_filters_url }}" hx-get="{{ view.clear_filters_url }}" hx-target="#results" hx-push-url="true">Clear all</a>
+</div>
+{% endif %}
+
+{% if st == "results" %}
+  <ol class="results" id="hit-list" role="list">
+    {% for h in view.hits %}{{ hit(h) }}{% endfor %}
+  </ol>
+  <div class="more" id="more">
+    {% if view.has_more %}<a class="btn" href="{{ view.next_url }}" hx-get="{{ view.next_url }}" hx-target="#more" hx-swap="outerHTML">More results</a>{% endif %}
+  </div>
+{% elif st == "none" %}
+  <div class="empty">{{ icon("search", "icon-lg") }}<h2>Nothing found</h2>
+    {% if view.exact_miss %}<p>No line has exactly "{{ view.q }}".</p>
+    <a class="btn" href="{{ view.corrected_url }}" hx-get="{{ view.corrected_url }}" hx-target="#results" hx-push-url="true">Show close matches instead</a>
+    {% else %}<p>{% if view.q %}No line matches "{{ view.q }}".{% else %}No line matches these filters.{% endif %} Try fewer words or check the spelling. Words near each other also match.</p>{% endif %}
+    {% if view.active %}<a class="btn" href="{{ view.clear_filters_url }}" hx-get="{{ view.clear_filters_url }}" hx-target="#results" hx-push-url="true">Remove all filters</a>{% endif %}
+  </div>
+{% elif st == "invite" %}
+  <div class="empty">{{ icon("search", "icon-lg") }}<h2>Find a line, send the picture</h2>
+    <p>Type a few words someone said. Matching moments appear as you type.</p>
+    <p class="muted" id="summary" data-facts>{{ "{:,}".format(view.index.episodes) }} episodes{% if view.index.films %} and {{ "{:,}".format(view.index.films) }} films{% endif %} indexed.</p>
+  </div>
+{% elif st == "building" %}
+  <div class="empty">{{ icon("status", "icon-lg") }}<h2>Still indexing</h2>
+    <p>{{ "{:,}".format(view.index.indexed) }} of {{ "{:,}".format(view.index.indexed + view.index.pending) }} items are ready. Results appear as they are indexed.</p>
+    <progress value="{{ view.index.indexed }}" max="{{ view.index.indexed + view.index.pending }}" aria-label="Indexing progress"></progress>
+    <a class="btn" href="{{ url('/status') }}">Open Status</a></div>
+{% elif st == "empty" %}
+  <div class="empty">{{ icon("status", "icon-lg") }}<h2>Nothing to search yet</h2>
+    <p>No episodes or films have been read from Plex yet. Start a sync and the dialogue will appear here.</p>
+    <a class="btn" href="{{ url('/status') }}">Open Status</a></div>
+{% elif st == "warming" %}
+  <div class="state" role="status" hx-get="{{ view.self_url }}" hx-trigger="load delay:2s" hx-target="#results">
+    <span class="skeleton skeleton-line"></span><h2>Search is warming up</h2>
+    <p>Plexiac is loading its index. This page tries again by itself.</p></div>
+{% else %}
+  <div class="state state-error" role="alert">{{ icon("alert", "icon-lg") }}<h2>Search did not work</h2>
+    <p>{{ view.message }}</p>
+    <a class="btn" href="{{ view.self_url }}" hx-get="{{ view.self_url }}" hx-target="#results">Try again</a></div>
+{% endif %}
+{% if oob %}
+{% include "_facets.html" %}
+<em id="filter-count" class="chip-count" hx-swap-oob="true"{% if not view.active %} hidden{% endif %}>{{ view.active }}</em>
+{% endif %}
+{% endif %}

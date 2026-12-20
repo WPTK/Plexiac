@@ -1,0 +1,48 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+
+{% macro source_line(e) -%}
+{% if e.source %}<span class="saved-source">{% if e.source.se %}<span>{{ e.source.se }}</span>{% elif e.source.year %}<span>{{ e.source.year }}</span>{% endif %}<span class="tc">{{ e.source.tc }}</span></span>{% endif %}
+{%- endmacro %}
+{% macro card(e) %}
+<li class="saved-card">
+  <a class="saved-link" href="{{ url('/saved/' ~ e.id) }}">
+    <span class="thumb">{% if e.thumb_url %}<img src="{{ url(e.thumb_url) }}" alt="" width="320" height="180" loading="lazy" decoding="async">{% endif %}{% if e.animated %}<span class="thumb-badge">{{ e.kind_label }}</span>{% endif %}</span>
+    <span class="saved-title" dir="auto" data-title>{{ e.source.title if e.source else e.title }}</span>
+    {{ source_line(e) }}
+    <span class="saved-meta"><span data-kind>{{ e.kind_label }}</span> <span aria-hidden="true">·</span> <time datetime="{{ e.iso }}" data-when>{{ e.when }}</time></span>
+  </a>
+</li>
+{% endmacro %}
+
+{% block css %}<link rel="stylesheet" href="{{ static('css/make.css') }}">{% endblock %}
+{% block main %}
+<div class="page saved" data-saved-grid>
+  <div class="page-head">
+    <h1>Saved</h1>
+    <p>The memes, strips and clips you kept. They stay here until you delete them.</p>
+  </div>
+
+  {% if deleted %}
+  <div class="notice notice-ok" id="deleted-note">{{ icon("check") }}<div class="notice-body"><span class="notice-title">Deleted</span><span>That item is gone from Saved. Your library is not changed.</span></div></div>
+  {% endif %}
+
+  {% if entries %}
+  <ul class="saved-grid" id="saved-grid" role="list">
+    {% for e in entries %}{{ card(e) }}{% endfor %}
+  </ul>
+  <div id="saved-more-wrap" class="saved-more">
+    {% if more %}<a class="btn" id="saved-more" href="{{ url('/saved') }}?before={{ more }}" data-before="{{ more }}" data-limit="{{ page_size }}">More</a>{% endif %}
+  </div>
+  <p class="notice notice-danger" id="saved-error" role="alert" hidden></p>
+  {% else %}
+  <div class="empty">
+    {{ icon("saved", "icon-lg") }}
+    <h2>Nothing kept yet</h2>
+    <p>When you make a meme, strip or clip you like, press Keep and it shows up here. Find a line to start.</p>
+    <a class="btn btn-primary" href="{{ url('/') }}">{{ icon("search") }}<span>Find a line</span></a>
+  </div>
+  {% endif %}
+</div>
+{% endblock %}
+{% block js %}<script type="module" src="{{ static('js/saved.js') }}"></script>{% endblock %}

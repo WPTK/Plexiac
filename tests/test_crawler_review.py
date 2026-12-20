@@ -150,7 +150,7 @@ async def test_embedded_job_with_no_mappings_reads_the_plex_path(path, con, tmp_
                       tick_s=0.01)
     async with running(crawler):
         await until(lambda: len(fake.extract_calls) == 1)
-    assert fake.extract_calls[0][0] == f.resolve()
+    assert fake.extract_calls[0][0] == f
 
 
 async def test_embedded_job_outside_the_allowed_roots_fails_with_a_reason(path, con, tmp_path):

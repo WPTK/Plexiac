@@ -32,12 +32,13 @@ def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True) -> tuple[list[
 
 
 def render_modes(hdr: str, placebo: bool) -> list[str]:
-    """The attempts for one render, in order. A Dolby Vision profile 5 file may fail the Vulkan path, and its plain
-    tone-map chain needs a signalled transfer that such files can lack; the last resort is no tone mapping at all.
+    """The attempts for one render, in order. A Dolby Vision profile 5 file may fail the Vulkan path; the plain
+    tone-map chain is not tried for it, because profile 5 signals no transfer and zscale then fails after a full
+    decode ("no path between colorspaces") every time. The last resort is no tone mapping at all.
     Anything else gets one plain attempt."""
     if hdr != "DV5":
         return ["plain"]
-    return [*(["placebo"] if placebo else []), "plain", "none"]
+    return [*(["placebo"] if placebo else []), "none"]
 
 
 def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonemap: str = "hable",
