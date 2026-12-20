@@ -96,3 +96,4 @@ class SearchResult:
     hits: list[Hit]
     facets: dict[str, list[tuple[str, int]]]
     timings_ms: dict[str, float]     # match, rank, facets, locate, total
+    truncated: bool = False          # the query was cut to its first words (too long)

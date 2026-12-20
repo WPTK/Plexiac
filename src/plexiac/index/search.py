@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import sqlite3
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
@@ -19,6 +20,8 @@ from .store import vocab_generation
 
 K1 = 1.2
 CACHE_SIZE = 64
+MAX_QUERY_CHARS = 200     # a longer query is cut; the result says so (`truncated`)
+MAX_QUERY_WORDS = 32
 
 
 @dataclass(frozen=True)
@@ -34,8 +37,17 @@ _NO_MATCH = _Match("none", [], np.empty(0, np.int64), np.empty(0, np.int32))
 
 
 class Searcher:
-    def __init__(self, con: sqlite3.Connection, engine: TextIndex, *, clock: Callable[[], float] = time.monotonic):
-        self.con, self.engine = con, engine
+    """Safe to share between threads. With `connections` (returns the calling thread's own read connection) and
+    `engine_factory` (builds an engine on a connection), searches run concurrently on per-thread connections; one
+    lock guards the shared state (facets, speller, match cache) and is never held while the engine is queried."""
+
+    def __init__(self, con: sqlite3.Connection, engine: TextIndex, *, clock: Callable[[], float] = time.monotonic,
+                 connections: Callable[[], sqlite3.Connection] | None = None,
+                 engine_factory: Callable[[sqlite3.Connection], TextIndex] | None = None):
+        self._con, self._engine = con, engine
+        self._connections, self._engine_factory = connections, engine_factory
+        self._local = threading.local()
+        self._lock = threading.RLock()
         self._clock = clock
         self._checked_at = float("-inf")
         self._generation = -1
@@ -44,37 +56,61 @@ class Searcher:
         self._speller: Speller | None = None
         self._speller_generation = -1
 
+    @property
+    def con(self) -> sqlite3.Connection:
+        return self._connections() if self._connections else self._con
+
+    @property
+    def engine(self) -> TextIndex:
+        if self._connections is None or self._engine_factory is None:
+            return self._engine
+        engine = getattr(self._local, "engine", None)
+        if engine is None:
+            engine = self._local.engine = self._engine_factory(self.con)
+        return engine
+
+    def warm(self) -> None:
+        """Load facets and the speller and touch the index, so the first real search is not the slow one."""
+        self._refresh()
+        self._get_speller()
+        self.engine.match_phrase(["a"], False)
+
     def _refresh(self) -> ItemFacets:
         """Reload facets and drop cached matches when sync or indexing changed anything. The generation is read at
         most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search."""
-        now = self._clock()
-        if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
+        with self._lock:
+            now = self._clock()
+            if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
+                return self._facets
+            self._checked_at = now
+            generation = settings.generation(self.con)
+            if self._facets is None or generation != self._generation:
+                self._facets = ItemFacets.load(self.con)
+                self._cache.clear()
+                self._generation = generation
             return self._facets
-        self._checked_at = now
-        generation = settings.generation(self.con)
-        if self._facets is None or generation != self._generation:
-            self._facets = ItemFacets.load(self.con)
-            self._cache.clear()
-            self._generation = generation
-        return self._facets
 
     def _get_speller(self) -> Speller:
-        generation = vocab_generation(self.con)
-        if self._speller is None or generation != self._speller_generation:
-            self._speller = Speller.load(self.con)
-            self._speller_generation = generation
-        return self._speller
+        with self._lock:
+            generation = vocab_generation(self.con)
+            if self._speller is None or generation != self._speller_generation:
+                self._speller = Speller.load(self.con)
+                self._speller_generation = generation
+            return self._speller
 
     def _resolve(self, words: list[str], prefix: bool, near_distance: int) -> _Match:
         """Exact, then corrected, then near. The outcome is cached whole, so a repeat costs no engine call."""
-        key = (tuple(words), prefix, near_distance)
-        if key in self._cache:
-            self._cache.move_to_end(key)
-            return self._cache[key]
+        # The vocabulary generation is part of the key: a "no correction found" outcome must not outlive a refresh.
+        key = (tuple(words), prefix, near_distance, vocab_generation(self.con))
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
         match = self._match(words, prefix, near_distance)
-        self._cache[key] = match
-        if len(self._cache) > CACHE_SIZE:
-            self._cache.popitem(last=False)
+        with self._lock:
+            self._cache[key] = match
+            if len(self._cache) > CACHE_SIZE:
+                self._cache.popitem(last=False)
         return match
 
     def _match(self, words: list[str], prefix: bool, near_distance: int) -> _Match:
@@ -101,7 +137,10 @@ class Searcher:
         b = settings.get(self.con, "rank_length_normalisation")
         near_distance = settings.get(self.con, "near_distance")
         max_span = settings.get(self.con, "max_cue_span")
-        words = textnorm.words(text)
+        truncated = len(text) > MAX_QUERY_CHARS
+        words = textnorm.words(text[:MAX_QUERY_CHARS])
+        if len(words) > MAX_QUERY_WORDS:
+            words, truncated = words[:MAX_QUERY_WORDS], True
         n = len(facets)
 
         # match
@@ -146,7 +185,9 @@ class Searcher:
 
         # locate, for the requested page only
         page_rows = rows[(page - 1) * page_size: page * page_size]
-        located = (self._hit(int(facets.ids[r]), match, prefix, max_span, near_distance, more_per_item)
+        counted = match.mode in ("exact", "corrected")
+        located = (self._hit(int(facets.ids[r]), match, prefix, max_span, near_distance, more_per_item,
+                             int(occurrences[r]) if counted else None)
                    for r in page_rows)
         hits = [h for h in located if h is not None]
         t_locate = time.perf_counter()
@@ -159,11 +200,16 @@ class Searcher:
             total_occurrences=total_occurrences, hits=hits, facets=facet_counts,
             timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
                         "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,
-                        "total": (t_locate - t0) * ms})
+                        "total": (t_locate - t0) * ms}, truncated=truncated)
 
     def _hit(self, item_id: int, match: _Match, prefix: bool, max_span: int, near_distance: int,
-             more_per_item: int) -> Hit | None:
-        """None when the engine matched the item but its transcript is gone (it vanished since the last refresh)."""
+             more_per_item: int, engine_count: int | None = None) -> Hit | None:
+        """None when the engine matched the item but its transcript is gone (it vanished since the last refresh).
+
+        One counting rule for the whole result: an occurrence is every match of the phrase the engine counts,
+        however many cues it runs across. `total_occurrences` sums those counts and so does `Hit.occurrences`
+        (`engine_count`), so "+N more" and the total agree. `best` and `more` are placements within `max_cue_span`
+        cues (every placement when none is that narrow), so `more` can be shorter than N."""
         if match.mode == "none":
             return Hit(item_id, 0, None, [])
         if match.mode == "near":
@@ -176,4 +222,4 @@ class Searcher:
                                               limit=more_per_item + 1)
         if not found:
             return None
-        return Hit(item_id, total, found[0] if found else None, found[1:])
+        return Hit(item_id, engine_count if engine_count is not None else total, found[0], found[1:])
