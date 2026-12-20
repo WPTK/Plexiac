@@ -207,7 +207,8 @@ def test_evict_and_clear_skip_pinned_entries(cache) -> None:
         cache.evict()
         assert keep.is_file() and not other.is_file()
         assert cache.clear() == 0 and keep.is_file()
-    assert cache.clear() == 1 and not keep.is_file()
+    cache._sweep.join(5)                      # the last unpin ran one eviction pass: the cache was over its cap
+    assert not keep.is_file() and cache.clear() == 0
 
 
 def test_pinning_a_missing_entry_fails(cache) -> None:
