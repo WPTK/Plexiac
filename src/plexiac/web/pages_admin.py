@@ -447,25 +447,16 @@ def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
     """Plain words for what the indexer is doing: a short title, and the reason when there is one."""
     state, reason = crawler.get("state", "unknown"), crawler.get("reason") or ""
     low = reason.lower()
-    tone, until = "ok", ""
+    tone, slow = "ok", ""
     if state == "running":
         title = "Reading subtitles"
     elif state == "slowed":
         tone = "warn"
-        title = ("Slowed down: cannot see Plex playback" if ("could not" in low or "cannot" in low)
-                 else "Slowed down: someone is watching")
+        slow = reason                      # a plain sentence from the crawler, e.g. "Reading slowly while Plex is playing."
+        title, reason = reason.rstrip("."), ""
     elif state == "paused":
         tone = "warn"
-        if "transcod" in low:
-            title = "Paused for a transcode"
-        elif low.startswith("quiet hours"):
-            m = re.search(r"\(\d{2}:\d{2}-(\d{2}:\d{2})\)", reason)
-            until = m.group(1) if m else ""
-            title = f"Reading starts again at {until}" if until else "Paused for now"
-            reason = ""            # the raw "Quiet hours (...) are on" text says nothing a reader can use
-        elif "playing" in low:
-            title = "Paused: someone is watching"
-        elif "turned off" in low:
+        if "turned off" in low:
             title = "Switched off"
         elif "from the status page" in low:
             title, reason = "Paused by you", ""
@@ -478,7 +469,7 @@ def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
     else:
         title, tone = "Starting", "info"
     return {"title": title, "reason": reason, "tone": tone, "paused": state == "paused" and "status page" in low,
-            "state": state, "until": until}
+            "state": state, "slow": slow}
 
 
 def _counts(con: Any) -> dict[str, int]:
@@ -517,8 +508,8 @@ def _lead(counts: dict[str, int], indexer: dict[str, Any]) -> str:
     ratio = f"{_number(done)} of {_number(total)} titles are searchable."
     if not waiting:
         return ratio[0].upper() + ratio[1:]
-    if indexer.get("until"):
-        return f"Reading starts again at {indexer['until']}. {ratio}"
+    if indexer["slow"]:
+        return f"{indexer['slow']} {ratio}"
     return f"{'Paused' if indexer['paused'] else 'Still reading subtitles'}. {ratio}"
 
 
@@ -698,20 +689,16 @@ async def coverage_page(request: Request, library: Whole | None = None, state: s
 # POST answers with a redirect. Every other stored setting keeps its value and leaves this page; the API still takes
 # all of them.
 
-NIGHT = "07:00-23:00"                  # "At night": the crawler's quiet hours are the day, so reading runs from 23:00 to 07:00
+PACES = (("gentle", "Gentle"), ("normal", "Normal"), ("fast", "Fast"))   # the numbers are in crawler/throttle.py
 STORAGE_MB = (5000, 10000, 20000)      # 5, 10 and 20 GB for the saved store
 SECTIONS = ("plex", "libraries", "reading", "storage", "look")
-SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading times saved.", "storage": "Storage saved.",
+SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading pace saved.", "storage": "Storage saved.",
               "look": "Look saved."}
 BAD_CHOICE = "That choice is not available. Choose one of the buttons."
 
 
 def _gb(mb: int) -> str:
     return f"{mb / 1000:g} GB" if mb >= 1000 else f"{mb} MB"
-
-
-def _hours(ranges: list[str]) -> str:
-    return ", ".join(r.replace("-", " to ") for r in ranges)
 
 
 async def _section_ctx(request: Request, sid: str, *, saved: str | None = None, error: str | None = None,
@@ -729,10 +716,9 @@ async def _section_ctx(request: Request, sid: str, *, saved: str | None = None, 
                 lib["enabled"] = f"lib_{lib['id']}" in form
         ctx["libraries"] = libs
     elif sid == "reading":
-        quiet = stored["quiet_hours"]
         counts = await run_in_threadpool(lambda: _counts(api._read(request)))
-        ctx["choice"] = "any" if not quiet else "night" if quiet == [NIGHT] else "other"
-        ctx["other"] = _hours(quiet) if ctx["choice"] == "other" else ""
+        ctx["pace"] = stored["reading_pace"]
+        ctx["paces"] = [{"id": i, "label": label} for i, label in PACES]
         ctx["count"] = f"{_number(counts.get('indexed', 0))} of {_number(sum(counts.values()))} titles searchable"
     elif sid == "storage":
         cap = stored["saved_cap_mb"]
@@ -802,12 +788,10 @@ async def settings_save(request: Request, section: str) -> Response:
             await api.update_library(_as_json(request, {"enabled": f"lib_{lib['id']}" in form}), lib["id"])
         return await _done(request, section)
     if section == "reading":
-        choice = form.get("when", "")
-        if choice not in ("any", "night", "other"):
+        pace = form.get("pace", "")
+        if pace not in {i for i, _ in PACES}:
             return await _done(request, section, BAD_CHOICE)
-        if choice != "other":                                  # "other" is the stored value shown as it is: no change
-            return await _done(request, section, await _put(request, {"quiet_hours": [NIGHT] if choice == "night" else []}))
-        return await _done(request, section)
+        return await _done(request, section, await _put(request, {"reading_pace": pace}))
     if section == "storage":
         raw = form.get("size", "")
         if raw == "other":

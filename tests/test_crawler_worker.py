@@ -42,6 +42,12 @@ def states(path, table="job", col="state"):
         c.close()
 
 
+@pytest.fixture(autouse=True)
+def no_pressure_file(monkeypatch):
+    """The machine running the tests is not the one being measured: the pressure file reads as absent unless a test sets it."""
+    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: None)
+
+
 @pytest.fixture
 def path(tmp_path, con):
     return tmp_path / "plexiac.db"
@@ -141,19 +147,20 @@ async def test_status_follows_pause_and_resume_at_once(path, con):
     assert crawler.status()["state"] != "paused"
 
 
-async def test_three_streams_pause_everything(path, con):
-    add_item(con, add_library(con), "A")
+async def test_three_streams_never_stop_reading_but_read_one_file_slowly(path, con):
+    lib = add_library(con)
+    for t in "AB":
+        add_item(con, lib, t, lane="embedded")
     fake = FakeDeps()
     client = FakeClient([{"rating_key": "1", "state": "playing", "transcode": False, "video_decision": "directplay"}] * 3)
     crawler = make(path, fake, client)
     async with running(crawler):
-        await until(lambda: crawler.status()["state"] == "paused")
-        await asyncio.sleep(0.1)
-        assert "3 streams" in crawler.status()["reason"]
-    assert fake.indexed == []
+        await until(lambda: len(fake.indexed) == 2)
+        assert crawler.status()["state"] in ("slowed", "idle")
+    assert {c[2] for c in fake.extract_calls} == {4.0}
 
 
-async def test_one_stream_slows_embedded_to_one_worker_with_readrate(path, con):
+async def test_one_stream_slows_embedded_to_one_file_with_the_slowed_readrate(path, con):
     lib = add_library(con)
     for t in "ABC":
         add_item(con, lib, t, lane="embedded")
@@ -196,19 +203,243 @@ async def test_embedded_runs_idle_workers_at_once(path, con):
     assert max(seen) == 2
 
 
-async def test_quiet_hours_stop_embedded_but_not_api(path, con):
-    from datetime import datetime
+@pytest.mark.parametrize(("pace", "files"), [("gentle", 1), ("normal", 2), ("fast", 4)])
+async def test_files_at_once_come_from_the_pace_table(path, con, pace, files):
     lib = add_library(con)
-    emb = add_item(con, lib, "Emb", lane="embedded")
-    api = add_item(con, lib, "Api", lane="api")
-    settings.set(con, "quiet_hours", ["22:00-06:00"])
+    for t in "ABCDEF":
+        add_item(con, lib, t, lane="embedded")
+    settings.set(con, "reading_pace", pace)
     fake = FakeDeps()
-    crawler = make(path, fake, now=lambda: datetime(2026, 1, 5, 23, 0))
+    seen: list[int] = []
+    inflight = 0
+
+    async def slow_extract(p, i, *, readrate, timeout_s):
+        nonlocal inflight
+        inflight += 1
+        seen.append(inflight)
+        await asyncio.sleep(0.05)
+        inflight -= 1
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = slow_extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(), deps=deps, tick_s=0.01)
     async with running(crawler):
+        await until(lambda: len(fake.indexed) == 6)
+    assert max(seen) == files
+
+
+@pytest.mark.parametrize(("pace", "cpu", "rate", "state"), [("normal", 75, 16.0, "slowed"), ("normal", 90, 4.0, "slowed"),
+                                                              ("gentle", 55, 8.0, "slowed"), ("fast", 96, 8.0, "slowed")])
+async def test_machine_load_slows_reading_but_never_stops_it(path, con, pace, cpu, rate, state):
+    add_item(con, add_library(con), "A", lane="embedded")
+    settings.set(con, "reading_pace", pace)
+    fake, client = FakeDeps(), FakeClient()
+    client.cpu = cpu
+    crawler = make(path, fake, client)
+    seen: list[dict] = []
+    real = fake.extract_embedded
+
+    async def extract(*a, **kw):
+        seen.append(crawler.status())            # what the status page shows while the file is being read
+        return await real(*a, **kw)
+
+    fake.extract_embedded = extract
+    crawler._deps = fake.deps()
+    async with running(crawler):
+        await until(lambda: seen)
+    assert (seen[0]["why"], seen[0]["state"]) == ("machine", state)
+    assert seen[0]["state"] != "paused" and all(r["state"] != "paused" for r in seen)
+    assert seen[0]["reason"] == "Reading slowly while the machine is busy."
+    assert fake.extract_calls[0][2] == rate
+
+
+async def test_unreadable_load_leaves_only_streams_counting(path, con):
+    add_item(con, add_library(con), "A", lane="embedded")
+
+    class Client(FakeClient):
+        async def host_cpu(self):
+            raise ConnectionError("down")
+
+    fake = FakeDeps()
+    async with running(make(path, fake, Client())):
+        await until(lambda: len(fake.extract_calls) == 1)
+    assert fake.extract_calls[0][2] is None
+
+
+async def test_a_busy_machine_still_runs_the_small_downloads(path, con):
+    api = add_item(con, add_library(con), "Api", lane="api")
+    fake, client = FakeDeps(), FakeClient()
+    client.cpu = 100
+    async with running(make(path, fake, client)):
         await until(lambda: fake.indexed == [api])
-        await asyncio.sleep(0.1)
-    assert fake.indexed == [api]
-    assert states(path)[emb] == "pending"
+
+
+async def test_slow_reading_waits_three_polls_to_speed_up(path, con):
+    lib = add_library(con)
+    for t in range(40):
+        add_item(con, lib, f"T{t}", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    fake = FakeDeps()
+    polls_after_clear: list[int] = []
+
+    class Client(FakeClient):
+        async def host_cpu(self):
+            if self.cpu is None:
+                polls_after_clear.append(1)
+            return self.cpu
+
+    client = Client()
+    client.cpu = 90
+    seen_at: list[int] = []
+    real = fake.extract_embedded
+
+    async def extract(*a, **kw):
+        if kw["readrate"] is None:
+            seen_at.append(len(polls_after_clear))
+        return await real(*a, **kw)
+
+    fake.extract_embedded = extract
+    crawler = make(path, fake, client)
+    async with running(crawler):
+        await until(lambda: len(fake.extract_calls) >= 1)
+        client.cpu = None
+        await until(lambda: seen_at, timeout=10)
+    rates = [c[2] for c in fake.extract_calls]
+    assert rates[0] == 4.0 and rates[-1] is None
+    assert seen_at[0] >= 3          # three polls in a row that all found the machine free
+
+
+async def test_busy_pressure_file_slows_reading_when_plex_gives_no_figure(path, con, monkeypatch):
+    add_item(con, add_library(con), "A", lane="embedded")
+    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: 90.0)
+    fake = FakeDeps()
+    async with running(make(path, fake, FakeClient())):      # host_cpu returns None: the pressure file is next
+        await until(lambda: len(fake.extract_calls) == 1)
+    assert fake.extract_calls[0][2] == 4.0
+
+
+def streams(n):
+    return [{"rating_key": "1", "state": "playing", "transcode": False, "video_decision": "directplay"}] * n
+
+
+def counting_deps(fake, seen):
+    """Deps whose extraction counts the files in flight at once and records each call's read rate."""
+    inflight = 0
+
+    async def extract(p, i, *, readrate, timeout_s):
+        nonlocal inflight
+        inflight += 1
+        seen.append((inflight, readrate))
+        await asyncio.sleep(0.05)
+        inflight -= 1
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    return deps
+
+
+@pytest.mark.parametrize(("pace", "n_streams", "files", "rate"),
+                         [("normal", 3, 1, 4.0), ("normal", 1, 1, 16.0), ("fast", 3, 2, 32.0), ("fast", 5, 1, 8.0),
+                          ("gentle", 2, 1, 2.0)])
+async def test_the_worker_reads_the_files_and_rate_of_the_level(path, con, pace, n_streams, files, rate):
+    lib = add_library(con)
+    for t in "ABCDEF":
+        add_item(con, lib, t, lane="embedded")
+    settings.set(con, "reading_pace", pace)
+    fake, seen = FakeDeps(), []
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(streams(n_streams)),
+                      deps=counting_deps(fake, seen), tick_s=0.01)
+    async with running(crawler):
+        await until(lambda: len(fake.indexed) == 6)
+    assert max(n for n, _ in seen) == files
+    assert {r for _, r in seen} == {rate}
+
+
+async def test_a_new_pace_applies_at_once_without_waiting_three_polls(path, con):
+    lib = add_library(con)
+    for t in range(40):
+        add_item(con, lib, f"T{t}", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.1"))
+    settings.set(con, "reading_pace", "gentle")        # one stream slows gentle; fast does not
+    fake, polls = FakeDeps(), []
+
+    class Client(FakeClient):
+        async def host_cpu(self):
+            polls.append(1)
+            return None
+
+    seen_at: list[int] = []
+    real = fake.extract_embedded
+
+    async def extract(*a, **kw):
+        if kw["readrate"] is None:
+            seen_at.append(len(polls))
+        return await real(*a, **kw)
+
+    fake.extract_embedded = extract
+    crawler = make(path, fake, Client(streams(1)))
+    async with running(crawler):
+        await until(lambda: len(fake.extract_calls) >= 1)
+        assert fake.extract_calls[0][2] == 8.0
+        settings.set(con, "reading_pace", "fast")
+        before = len(polls)
+        await until(lambda: seen_at, timeout=10)
+    assert seen_at[0] - before <= 2         # not the three polls a step up needs
+
+
+async def test_status_follows_the_level_while_a_batch_is_running(path, con):
+    add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    fake, client, release = FakeDeps(), FakeClient(), asyncio.Event()
+    client.cpu = 75                                      # normal pace: slowed because the machine is busy
+    started = asyncio.Event()
+
+    async def extract(p, i, *, readrate, timeout_s):
+        started.set()
+        await release.wait()
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: client, deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await asyncio.wait_for(started.wait(), 3)
+        assert crawler.status()["reason"] == "Reading slowly while the machine is busy."
+        client.cpu = None
+        await until(lambda: crawler.status()["state"] == "running")        # the one long file is still being read
+        assert crawler.status()["why"] == ""
+        client.sessions_list = streams(3)
+        await until(lambda: crawler.status()["reason"] == "Reading slowly while Plex is playing.")
+        assert crawler.status()["state"] == "slowed"
+        release.set()
+        await until(lambda: len(fake.indexed) == 1)
+
+
+async def test_a_step_from_slowed_to_slowest_restarts_the_reads_in_flight(path, con):
+    lib = add_library(con)
+    for t in "AB":
+        add_item(con, lib, t, lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    settings.set(con, "reading_pace", "fast")
+    fake, client = FakeDeps(), FakeClient(streams(3))     # fast: slowed at 3 streams, two files at 32x
+    rates: list[float | None] = []
+
+    async def extract(p, i, *, readrate, timeout_s):
+        rates.append(readrate)
+        if readrate == 32.0:
+            await asyncio.sleep(60)
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: client, deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await until(lambda: rates.count(32.0) == 2)
+        client.sessions_list = streams(5)                 # slowest: one file at 8x
+        await until(lambda: len(fake.indexed) == 2)
+    assert rates[2:] == [8.0, 8.0]
 
 
 async def test_cancellation_leaves_the_job_pending(path, con):
@@ -273,3 +504,72 @@ async def test_a_library_switched_off_is_never_read_even_with_jobs_waiting(path,
     con.execute("UPDATE library SET enabled = 1 WHERE id = ?", (off,))  # switched on again: its jobs are still there
     async with running(crawler):
         await until(lambda: len(fake.indexed) == 3)
+
+
+async def test_a_stricter_pace_set_mid_batch_restarts_the_reads_in_flight(path, con):
+    lib = add_library(con)
+    for t in "AB":
+        add_item(con, lib, t, lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    settings.set(con, "reading_pace", "fast")
+    fake, client = FakeDeps(), FakeClient(streams(3))     # fast: slowed at 3 streams, two files at 32x
+    rates: list[float | None] = []
+
+    async def extract(p, i, *, readrate, timeout_s):
+        rates.append(readrate)
+        if readrate == 32.0:
+            await asyncio.sleep(60)
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: client, deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await until(lambda: rates.count(32.0) == 2)
+        settings.set(con, "reading_pace", "gentle")       # the setting changes while the batch runs
+        await until(lambda: len(fake.indexed) == 2)
+    assert rates[2:] == [2.0] * (len(rates) - 2) and 2.0 in rates
+
+
+class RaisingStats(FakeClient):
+    def __init__(self, *a):
+        super().__init__(*a)
+        self.fail = True
+        self.calls = 0
+
+    async def host_cpu(self):
+        self.calls += 1
+        if self.fail:
+            raise RuntimeError("statistics unavailable")
+        return self.cpu
+
+
+async def test_a_raising_statistics_call_falls_back_to_the_pressure_file(path, con, monkeypatch):
+    add_item(con, add_library(con), "A", lane="embedded")
+    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: 90.0)
+    fake = FakeDeps()
+    async with running(make(path, fake, RaisingStats())):
+        await until(lambda: len(fake.extract_calls) == 1)
+    assert fake.extract_calls[0][2] == 4.0          # normal pace at 90 percent load reads slowly
+
+
+async def test_a_failing_statistics_call_is_logged_once_per_failure_run(path, con, caplog):
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.01"))
+    client = RaisingStats()
+    crawler = make(path, FakeDeps(), client)
+    caplog.set_level("WARNING", logger="plexiac.crawler.worker")
+
+    def warnings():
+        return [r for r in caplog.records if "resource statistics" in r.getMessage()]
+
+    async with running(crawler):
+        await until(lambda: client.calls >= 4)
+        assert len(warnings()) == 1
+        client.fail = False
+        mark = client.calls
+        await until(lambda: client.calls >= mark + 3)
+        assert len(warnings()) == 1
+        client.fail = True
+        mark = client.calls
+        await until(lambda: client.calls >= mark + 4)
+    assert len(warnings()) == 2

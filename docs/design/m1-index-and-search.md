@@ -291,25 +291,33 @@ def check_paths(con, cfg) -> dict[int, bool]                                    
 
 ```python
 # throttle.py : pure functions, fully unit tested
-def decide(sessions: list[dict], now: datetime, s: ThrottleSettings) -> Decision   # run | slow | pause, with a reason
+def decide(sessions: list[dict], load: float | None, pace: str) -> Decision   # full | slowed | slowest, never a stop
 # worker.py
 class Crawler:
-    def __init__(self, cfg, con_factory, client_factory, *, deps: Deps | None = None, now=datetime.now,
+    def __init__(self, cfg, con_factory, client_factory, *, deps: Deps | None = None,
                  backoff=(30.0, 120.0), tick_s=2.0): ...
     async def run(self) -> None        # until cancelled; resumes interrupted jobs at start
     def status(self) -> dict           # state, reason, current item, counts per lane, rate
     def pause(self) / resume(self)     # manual switch from the status page
 ```
 
-- `decide` reads the `rating_key`, `state`, `transcode` and `video_decision` keys of `PlexClient.sessions()`; paused
-  sessions are ignored. A transcode or `pause_at_streams` playing streams pauses both lanes (`Decision.api` is
-  false); quiet hours pause only the embedded lane.
+- `decide` reads the `state` and `transcode` keys of `PlexClient.sessions()`; paused sessions are ignored. It also
+  takes the machine's processor load in percent (None when unknown, then only streams count). The result is one of
+  three levels and is never a stop: `full`, `slowed`, `slowest`. `slowest` still reads one file at a time at a low
+  read rate. Reading stops only for the owner's Pause, a switched-off crawler or nothing left to read. The small
+  downloads lane (`Decision.api`) always runs.
+- One table, `PACES` in `throttle.py`, holds every number per pace (`gentle`, `normal`, `fast`): the streams, the
+  transcode rule and the load percentages at which reading drops a level, and the files read at once and the read
+  rate at each level. The one setting `reading_pace` picks the row; the default is `normal`.
+- Machine load comes from `GET /statistics/resources?timespan=6` on the Plex server (mean of the last three
+  `hostCpuUtilization` samples), else from `/proc/pressure/cpu` ("some avg10"), else it is unknown. It is read in the
+  same poll as the sessions; a failure of either never stops the crawler.
+- No flapping: a step toward slower reading applies at once; a step toward faster needs three polls in a row that all
+  ask for it (`Smoother`).
 - `Deps` bundles the functions the crawler takes from the other modules (`parse`, `extract_embedded`, `index_item`,
   `refresh_vocab`, `engine_factory`, `local_path`); `Deps.default()` imports the real ones. Tests pass fakes.
 - Lane `api` (small downloads) drains first, then lane `embedded` (reads whole files).
-- Throttle settings and defaults: `slow_at_streams` 1, `pause_at_streams` 3, `pause_on_transcode` true,
-  `slow_readrate` 16 (times real time), `idle_workers` 2, `quiet_hours` (a list of `HH:MM-HH:MM` ranges in
-  which the embedded lane does not run; empty by default), `sessions_poll_s` 20, `embedded_lane_enabled` true.
+- Throttle settings and defaults: `reading_pace` "normal", `sessions_poll_s` 20, `embedded_lane_enabled` true.
 - `embedded_lane_enabled` false: the crawler never claims embedded-lane jobs (reading subtitles inside video files),
   and `GET /api/status` reports `crawler.embedded_lane_enabled` false and `crawler.embedded_lane_note`
   "Reading subtitles inside video files is switched off." (null while on). The jobs stay pending and run when the

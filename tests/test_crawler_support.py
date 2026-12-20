@@ -32,9 +32,13 @@ class FakeClient:
     def __init__(self, sessions: list[dict] | None = None):
         self.sessions_list = sessions or []
         self.fetched: list[str] = []
+        self.cpu: float | None = None
 
     async def sessions(self) -> list[dict]:
         return self.sessions_list
+
+    async def host_cpu(self) -> float | None:
+        return self.cpu
 
     async def subtitle_bytes(self, stream_key: str) -> bytes:
         self.fetched.append(stream_key)
