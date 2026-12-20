@@ -23,6 +23,7 @@ class BackgroundCrops:
         self._wanted: dict[int, None] = {}
         self._current: int | None = None
         self._task: asyncio.Task | None = None
+        self._finished = 0
 
     def request(self, ctx: MediaContext, item_id: int, detect: Callable[[MediaContext, int], Awaitable]) -> None:
         if item_id == self._current or item_id in self._wanted or len(self._wanted) >= QUEUE_LIMIT:
@@ -46,6 +47,10 @@ class BackgroundCrops:
                 pass                                    # best effort: the item is asked for again by the next preview
             finally:
                 self._current = None
+                self._finished += 1
+
+    def stats(self) -> dict:
+        return {"queued": len(self._wanted) + (self._current is not None), "finished": self._finished}
 
     async def close(self) -> None:
         self._wanted.clear()

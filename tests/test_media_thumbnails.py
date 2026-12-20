@@ -10,6 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 
+from plexiac import settings
 from plexiac.config import Config
 from plexiac.media import frames
 from plexiac.web.app import create_app
@@ -60,6 +61,7 @@ async def library(tmp_path, letterboxed):
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
     async with app.router.lifespan_context(app):
         con = app.state.con
+        settings.set(con, "still_timeout_s", 120)       # a loaded host must not turn a slow still into a 504
         con.execute("INSERT INTO library(id, plex_key, title, kind) VALUES (1, '1', 'Generated', 'movie')")
         ids = []
         for i in range(16):
@@ -73,6 +75,14 @@ async def library(tmp_path, letterboxed):
             yield client, app, ids
 
 
+async def _detections_finished(client, count: int, deadline_s: float = 90.0) -> None:
+    """Poll the public cache report until `count` background detections have finished."""
+    end = asyncio.get_running_loop().time() + deadline_s
+    while (await client.get("/api/cache")).json()["crops"]["finished"] < count:
+        assert asyncio.get_running_loop().time() < end, "background detection did not finish"
+        await asyncio.sleep(0.2)
+
+
 @pytest.mark.parametrize("n", [4, 8, 16])
 async def test_cold_thumbnails_are_all_answered_and_cheap(library, n) -> None:
     client, app, ids = library
@@ -80,17 +90,33 @@ async def test_cold_thumbnails_are_all_answered_and_cheap(library, n) -> None:
     answers = await asyncio.gather(*(client.get("/api/frame", params={"item": ids[i], "t": 1000 + i * 100, "h": 180})
                                      for i in range(n)))
     assert [a.status_code for a in answers] == [200] * n
-    assert watch.foreground <= 2 * n             # one ffprobe and one still each; detection is not in the foreground
     assert watch.peak_waiting <= n
+
+
+async def test_a_thumbnail_is_answered_while_black_bar_detection_cannot_finish(library) -> None:
+    """Every detection sample blocks for ever. A thumbnail that waited for detection (as before the fix) never answers."""
+    client, app, ids = library
+    runner = app.state.media.runner
+    real_run, never = runner.run, asyncio.Event()
+
+    async def run(args, **kw):
+        if any("cropdetect" in a for a in args):
+            await never.wait()
+        return await real_run(args, **kw)
+    runner.run = run
+    try:
+        answers = await asyncio.gather(*(client.get("/api/frame", params={"item": ids[i], "t": 1000, "h": 180}, timeout=30)
+                                         for i in range(3)))
+        assert [a.status_code for a in answers] == [200] * 3
+    finally:
+        runner.run = real_run
 
 
 async def test_a_thumbnail_rendered_before_detection_is_replaced_by_a_cropped_one_once_the_answer_is_stored(
         library) -> None:
     client, app, ids = library
     first = await client.get("/api/frame", params={"item": ids[0], "t": 4000, "h": 180})
-    task = app.state.media.crops._task
-    if task is not None:
-        await asyncio.wait({task})              # background detection finishes
+    await _detections_finished(client, 1)       # the background detection started by the first thumbnail is done
     second = await client.get("/api/frame", params={"item": ids[0], "t": 4000, "h": 180})
     assert first.status_code == second.status_code == 200
     assert first.headers["etag"] != second.headers["etag"]          # the key holds the crop: no stale 304

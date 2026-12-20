@@ -696,7 +696,8 @@ async def cache_info(request: Request) -> Response:
     ctx = _ctx(request)
     usage, entries, saved = await asyncio.gather(asyncio.to_thread(ctx.cache.usage), asyncio.to_thread(ctx.cache.entries),
                                                  _db(request, history.usage))
-    return JSONResponse({"usage": usage, "entries": entries, "runner": ctx.runner.stats(), "saved": saved})
+    return JSONResponse({"usage": usage, "entries": entries, "runner": ctx.runner.stats(), "crops": ctx.crops.stats(),
+                         "saved": saved})
 
 
 @router.post("/api/cache/clear")
