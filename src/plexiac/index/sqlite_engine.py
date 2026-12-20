@@ -134,6 +134,12 @@ class SqliteTextIndex:
             return False
         return self.con.execute("SELECT 1 FROM temp.doc_terms WHERE term = ?", (term,)).fetchone() is not None
 
+    def term_docs(self, term: str) -> int:
+        if term == textnorm.GAP:
+            return 0
+        row = self.con.execute("SELECT doc FROM temp.doc_terms WHERE term = ?", (term,)).fetchone()
+        return row[0] if row else 0
+
     def terms(self, min_docs: int = 1) -> Iterator[tuple[str, int]]:
         cur = self.con.execute("SELECT term, doc FROM temp.doc_terms WHERE doc >= ? AND term != ?",
                                (min_docs, textnorm.GAP))

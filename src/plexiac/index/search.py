@@ -16,7 +16,7 @@ from ..models import Hit, SearchResult
 from . import locator
 from .engine import TextIndex
 from .facets import ItemFacets
-from .speller import Speller, candidates
+from .speller import Speller, candidates, did_you_mean
 from .store import vocab_generation
 
 K1 = 1.2
@@ -204,6 +204,7 @@ class Searcher:
                              int(occurrences[r]) if counted else None)
                    for r in page_rows)
         hits = [h for h in located if h is not None]
+        suggestion = self._suggest(words, prefix, facets, mask, len(rows)) if words else None
         t_locate = time.perf_counter()
 
         total_occurrences = (int(occurrences[rows].sum())
@@ -215,9 +216,37 @@ class Searcher:
             timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
                         "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,
                         "total": (t_locate - t0) * ms}, truncated=truncated,
-            total_is_lower_bound=match.lower_bound,
+            total_is_lower_bound=match.lower_bound, suggestion=suggestion,
             corrected=[{"from": a, "to": b} for a, b in zip(words, match.words, strict=False) if a != b]
             if match.mode == "corrected" else [])
+
+    def _suggest(self, words: list[str], prefix: bool, facets: ItemFacets, mask: np.ndarray | None,
+                 typed_items: int) -> dict | None:
+        """"Did you mean": the typed query with its rare, known words swapped for common neighbours (see
+        speller.did_you_mean), offered only when that query finds more items than the typed one. In prefix mode the
+        last word is unfinished and is never doubted. The typed query's own results are not touched."""
+        doubted = words[:-1] if prefix else words
+        found = did_you_mean(doubted, self.engine, self._get_speller())
+        if found is None:
+            return None
+        fixed, changes = found
+        fixed = fixed + words[len(doubted):]
+        key = ("suggest", tuple(fixed), prefix, vocab_generation(self.con))
+        with self._lock:
+            cached = self._cache.get(key)
+        if cached is None:
+            ids, counts = self.engine.match_phrase(fixed, prefix)
+            cached = _Match("exact", fixed, ids, counts)
+            with self._lock:
+                self._cache[key] = cached
+                if len(self._cache) > CACHE_SIZE:
+                    self._cache.popitem(last=False)
+        rows = facets.rows(cached.ids)
+        rows = rows[rows >= 0]
+        n = int(np.count_nonzero(mask[rows])) if mask is not None else len(rows)
+        if n <= typed_items:
+            return None
+        return {"text": " ".join(fixed), "changes": changes, "total_items": n}
 
     def _hit(self, item_id: int, match: _Match, prefix: bool, max_span: int, near_distance: int,
              more_per_item: int, engine_count: int | None = None) -> Hit | None:

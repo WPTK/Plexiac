@@ -31,6 +31,9 @@ class TextIndex(Protocol):
     def has_term(self, term: str) -> bool:
         """True when the exact term occurs anywhere in the index."""
 
+    def term_docs(self, term: str) -> int:
+        """The number of items the exact term occurs in (0 when it is not in the index)."""
+
     def terms(self, min_docs: int = 1) -> Iterable[tuple[str, int]]:
         """Every indexed term with the number of items it occurs in (the GAP token excluded)."""
 

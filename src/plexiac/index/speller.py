@@ -13,6 +13,9 @@ from .engine import TextIndex
 
 MIN_WORD_LEN = 3        # shorter unknown words are left alone: nearly any short string is one edit from many words
 SHORT_WORD_LEN = 8      # words shorter than this may be one edit away, longer ones two
+RARE_DOCS = 3           # a typed word found in at most this many items may be a misspelling that exists in the library
+SUGGEST_RATIO = 50      # ... when a neighbour is in at least this many times as many items
+SUGGEST_MIN_DOCS = 20   # ... and in at least this many items
 
 
 class Speller:
@@ -37,8 +40,9 @@ class Speller:
     def __len__(self) -> int:
         return sum(len(w) for w in self._words.values())
 
-    def suggest(self, word: str, limit: int = 3) -> list[str]:
-        """Terms within edit distance 1 (words under 8 letters) or 2, closest first, then most common."""
+    def suggest(self, word: str, limit: int = 3, min_docs: int = 0) -> list[str]:
+        """Terms within edit distance 1 (words under 8 letters) or 2, closest first, then most common. With
+        `min_docs`, only terms found in at least that many items."""
         if len(word) < MIN_WORD_LEN:
             return []
         max_dist = 1 if len(word) < SHORT_WORD_LEN else 2
@@ -49,9 +53,25 @@ class Speller:
                 continue
             for term, dist, idx in process.extract(word, words, scorer=OSA.distance, score_cutoff=max_dist,
                                                     limit=None):
-                if dist > 0:
+                if dist > 0 and self._docs[n][idx] >= min_docs:
                     found.append((int(dist), -int(self._docs[n][idx]), term))
         return [term for _, _, term in heapq.nsmallest(limit, found)]
+
+
+def did_you_mean(words: list[str], engine: TextIndex, speller: Speller) -> tuple[list[str], list[dict[str, str]]] | None:
+    """A suggested spelling of a query whose words all exist in the index, never applied by itself. A word found in at
+    most RARE_DOCS items is swapped for its closest neighbour (the usual edit distance) found in at least
+    SUGGEST_MIN_DOCS items and SUGGEST_RATIO times as many as the typed word. Returns (the words, the swaps) or None."""
+    out, changes = list(words), []
+    for i, word in enumerate(words):
+        docs = engine.term_docs(word)
+        if not 0 < docs <= RARE_DOCS:
+            continue            # unknown words are the normal correction path's; common words are never doubted
+        better = speller.suggest(word, 1, min_docs=max(SUGGEST_MIN_DOCS, SUGGEST_RATIO * docs))
+        if better:
+            out[i] = better[0]
+            changes.append({"from": word, "to": better[0]})
+    return (out, changes) if changes else None
 
 
 def candidates(words: list[str], engine: TextIndex, speller: Speller, cap: int = 10) -> Iterator[list[str]]:
