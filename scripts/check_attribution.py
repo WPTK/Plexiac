@@ -16,12 +16,12 @@ import re
 import subprocess
 import sys
 
-_AI = "Cl" + "aude"
+_TOOLS = "|".join(["Cl" + "aude", "Chat" + "GPT", "Co" + "pilot", "Co" + "dex", "Gem" + "ini", "Anth" + "ropic", "Open" + "AI"])
+_DOMAINS = "|".join(["anth" + "ropic", "open" + "ai"])
 PATTERNS = [
-    re.compile(r"co-authored-by:\s*" + _AI, re.I),
-    re.compile(r"authored\s+by\s+" + _AI, re.I),
-    re.compile(r"generated\s+with\s+\[?" + _AI, re.I),
-    re.compile(r"@" + "anthropic" + r"\.com", re.I),
+    re.compile(r"(co-authored-by|authored\s+by|(generated|created|written)\s+(with|by))[:\s]+\W*(" + _TOOLS + ")", re.I),
+    re.compile(r"@(" + _DOMAINS + r")\.com", re.I),
+    re.compile("Co" + "pilot" + r"@users\.noreply\.github\.com", re.I),
 ]
 
 
@@ -41,6 +41,8 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--range", help="commit range to check, for example origin/main..HEAD")
     args = ap.parse_args()
+    for stream in (sys.stdout, sys.stderr):
+        stream.reconfigure(encoding="utf-8", errors="replace")
     bad: list[str] = []
 
     for path in git("ls-files", "-z").split("\0"):
@@ -51,9 +53,13 @@ def main() -> int:
                 raw = fh.read()
         except OSError:
             continue
-        if b"\0" in raw[:8192]:
+        if raw[:2] in (b"\xff\xfe", b"\xfe\xff"):
+            text = raw.decode("utf-16", "replace")
+        elif b"\0" in raw[:8192]:
             continue  # binary
-        bad += findings(path, raw.decode("utf-8", "replace"))
+        else:
+            text = raw.decode("utf-8", "replace")
+        bad += findings(path, text)
 
     if args.range:
         for sha in git("rev-list", args.range).split():

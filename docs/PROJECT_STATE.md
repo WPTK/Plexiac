@@ -1,7 +1,7 @@
 # Plexiac project state
 
-Last updated: 2026-12-19, evening. **Gate 1 is approved. The search bake-off is done and the architecture is
-chosen. Phase 2 build work starts next.** The repository has baseline files only: no application code, no
+Last updated: 2026-12-19, night. **Gate 1 is approved. The search bake-off is done and the owner has approved
+the architecture. Phase 2 build work is under way.** The repository has baseline files only: no application code, no
 running service. Host-specific facts and raw benchmark data stay in the untracked `.local/` folder.
 
 ## Decisions
@@ -15,25 +15,38 @@ running service. Host-specific facts and raw benchmark data stay in the untracke
 | Restart policy | `restart: always` | Owner decision |
 | HTTPS | Added at deploy time through the owner's private-network proxy, so copy-image and share work | Owner decision |
 | Missing subtitles | Coverage report in v1; a subtitle downloader companion is a post-v1 issue | Owner decision |
-| Libraries | All video libraries on, each with a toggle; the subtitle-free home-video library starts off | Owner decision |
+| Libraries | All video libraries on, each with a toggle; a library with no subtitles can be switched off | Owner decision |
 | Language | Python, one process, one container | Bake-off |
-| Search engine | SQLite FTS5 inside the app. Runner-up: Tantivy (embedded) | Bake-off |
+| Search engine | SQLite FTS5 inside the app, behind one search interface. Documented fallback: Tantivy (embedded) | Bake-off, owner approved |
 | Index shape | **One document per episode or film (whole transcript)**, not one per subtitle line | Bake-off |
 | Facets | Item metadata in memory; counts computed from the list of matching items | Measured: 4-6 ms |
 | Typo tolerance | Correct words against the index's own vocabulary, then search the corrected phrase | Measured: 40 of 40 |
 | Crawl throttling | Slow or pause during Plex playback, optional quiet hours | To build in M1 |
+| Subtitles | Sidecar and Plex-downloaded tracks through the Plex API; embedded text tracks read with FFmpeg in a throttled background pass; bitmap tracks skipped and reported | Verified against the live API |
+| Frames | FFmpeg, CPU only. Fast input seek, with hybrid seek (coarse seek before the input, exact seek after it) for interlaced and MPEG-2 sources where input seek alone lands on the wrong frame | M2 |
+| Colour | Tone mapping for HDR10 and HLG. Dolby Vision profile 5 gets a best-effort conversion with a plain fallback and a label, never a failed render | M2 |
+| FFmpeg safety | A worker semaphore bounds concurrent FFmpeg processes; the browser cancels stale requests with `AbortController` and the server stops the matching process | M2 / M3 |
+| GIF | Two passes with the palette written to a temporary file. No single-pass `split` filter, which buffers frames in memory and can spike past the 2 GB limit | M2 |
+| Cache | Bounded least-recently-used cache on disk for frames and renders; saved history sits outside the cap | M2 |
+| Captions | One text renderer for stills, strips and clip overlays, so all outputs look the same | M2 |
+| Clips | MP4 and animated WebP first, GIF last. Size presets with a check-and-retry loop | M2 |
+| Frontend | Server-rendered HTML, htmx (pinned), a few small ES modules, no build step. Theme follows the device, with a manual switch | Owner decision on theme |
+| Sharing | Plain HTTP on the LAN with honest fallbacks (save, long-press, drag out, copy link); full copy and share over HTTPS | M3 |
+| Attribution | Four layers: tool settings with empty attribution, the rule in `CLAUDE.md`, commits under the local git identity only, and a CI check on files, commits and pull request text | In place |
+| Development runs | The unfinished app may run as a plain process on the Plex host, loopback only, media read-only, for timings and screenshots | Owner approved |
+| Screenshots | Real-library screenshots stay private; public pull requests and docs use public-domain demo media | Owner decision |
 | Versioning | HashVer, `YYYY.MM.DD.<12 hex>`, commit date in UTC | Approved at Gate 1 |
 
 ## Search bake-off (2026-12-19)
 
-**Corpus.** Built from the real library: 27,261 episodes and films, 17.2 million subtitle lines. A third are
-real downloads; the rest are real transcripts copied onto the remaining items so size and facet spread match
-the full library. Every engine ran the same 320 queries (common words, common phrases, sampled phrases, phrases
+**Corpus.** Built from a real library: about 27,000 episodes and films and about 17 million subtitle lines.
+Part is real subtitle text; the rest is real transcripts copied onto the remaining items so size and facet
+spread match a full library. Every engine ran the same 320 queries (common words, common phrases, sampled phrases, phrases
 crossing 2-3 lines, typos, search-as-you-type, and filtered versions), each returning counts for 14 facets.
 Answers were checked against a brute-force scan.
 
 **Layouts.** "Per line": one document per subtitle line plus overlapping 4-line windows (about 26 million
-documents). "Per item": one document per episode or film (27,261 documents).
+documents). "Per item": one document per episode or film (about 27,000 documents).
 
 ### Full scale, warm, milliseconds (median per query class)
 
@@ -45,8 +58,8 @@ documents). "Per item": one document per episode or film (27,261 documents).
 | Tantivy, per item | 38 | 34 | 6 | 14 | 79 | 179 MB | 36 s | 288 / 410 MB |
 | Typesense, per item | 58-197 | 124-159 | 20-45 | 30-113 | 1,542-2,934 | 1,043 MB | 63 s | 571 / 627 MB |
 
-RAM includes about 165 MB of test harness. Exact and prefix recall was 1.0 in every row. Typesense has no
-Windows build and ran on a second, slower machine, so its row is not directly comparable. The two per-item
+RAM includes about 165 MB of test harness. Exact and prefix recall was 1.0 in every row. Typesense ran on a
+second, slower machine, so its row is not directly comparable. The two per-item
 rows for SQLite and Tantivy were re-measured on a quiet machine; with the file cache emptied and a fresh
 process, their slowest first query was 71 ms (SQLite) and 107 ms (Tantivy).
 
@@ -83,6 +96,22 @@ One container, well under 2 GB: no further sign-off needed under the owner's che
 **Caveats.** Rows other than the two re-measured ones were timed while other benchmark work ran on the same
 machine. The per-item layout knows
 how many episodes match, not how many lines. Result ranking is M1 work.
+
+## M1 search design (owner requirements, 2026-12-19)
+
+1. **Cue locator.** The index answers "which items match". A second stage resolves each item on the visible
+   page to exact cues and timestamps by scanning that item's stored transcript. An item with several
+   occurrences shows its best match and an expandable "+N more in this episode" list, so later scenes are
+   not hidden. The locator is benchmarked on its own and its time is reported with every search timing.
+2. **No matches across scenes.** When two neighbouring cues are more than a few seconds apart (default 6 s,
+   configurable), a separator token is indexed between them, so a phrase cannot match across a silence. The
+   locator applies the same bound.
+3. **Ranking.** Exact phrase hits rank first. BM25 length normalisation is set low so a two-hour film is not
+   penalised against a 22-minute episode.
+4. **Typo safety.** A word that exists in the vocabulary is never rewritten, which protects character names
+   and slang. Correction only runs when the query as typed finds nothing.
+5. **Vocabulary size.** The benchmark corpus repeats transcripts, so a real library's vocabulary will be two
+   to three times larger. The typo lookup is sized and tested for that.
 
 ## Phase 2 plan
 

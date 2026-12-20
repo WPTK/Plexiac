@@ -12,7 +12,8 @@ Thanks for helping. Plexiac is a small project with one maintainer, so the rules
 
 - `main` is protected. Work on a branch and open a pull request.
 - One pull request per coherent piece of work. Link the issues it closes (`Closes #12`).
-- CI must be green: lint, unit tests, Docker build, secret scan, attribution check.
+- CI must be green. Today that is the attribution check, the secret scan and the Actions lockfile check; lint,
+  unit tests and a Docker build check join as code lands.
 - Anything visible gets a screenshot at desktop and phone width, made with public-domain demo media.
 
 ## Commit messages
