@@ -77,11 +77,7 @@ def make_ctx(tmp_path: Path, source: Path, *, auto_crop: bool = False, runner: R
 
 
 async def facts_of(ctx: MediaContext, item: int):
-    con = ctx.connect()
-    try:
-        return await probe.facts(con, ctx.runner, ctx.cfg, item, resolve_path=ctx.resolve_path)
-    finally:
-        con.close()
+    return await probe.facts(ctx, item)
 
 
 def leftovers(ctx: MediaContext) -> list[Path]:

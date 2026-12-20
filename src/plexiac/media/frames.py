@@ -57,10 +57,10 @@ def _workdir(base: Path, name: str) -> Iterator[Path]:
 
 
 async def _plan(ctx: MediaContext, item_id: int) -> _Plan:
+    f = await probe.facts(ctx, item_id)
+    crop = await probe.crop(ctx, item_id)
     con = ctx.connect()
     try:
-        f = await probe.facts(con, ctx.runner, ctx.cfg, item_id, resolve_path=ctx.resolve_path)
-        crop = await probe.crop(con, ctx.runner, ctx.cfg, item_id, resolve_path=ctx.resolve_path)
         return _Plan(f, crop, settings.get(con, "still_height"), settings.get(con, "tonemap"),
                      settings.get(con, "ffmpeg_threads"), settings.get(con, "still_timeout_s"))
     finally:
@@ -145,10 +145,6 @@ async def step(ctx: MediaContext, item_id: int, t_ms: int, frames: int) -> int:
     The result is rounded down to the millisecond: an accurate seek keeps the first frame at or after the
     requested time, so rounding up could skip the frame that was asked for.
     """
-    con = ctx.connect()
-    try:
-        f = await probe.facts(con, ctx.runner, ctx.cfg, item_id, resolve_path=ctx.resolve_path)
-    finally:
-        con.close()
+    f = await probe.facts(ctx, item_id)
     index = round(t_ms * f.fps / 1000) + frames
     return _clamp(f, int(index * 1000 / f.fps))

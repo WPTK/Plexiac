@@ -11,7 +11,10 @@ from pathlib import Path
 import pytest
 
 from plexiac import db, settings
+from plexiac.config import Config
 from plexiac.media import probe
+from plexiac.media.cache import DiskCache
+from plexiac.media.context import MediaContext
 from plexiac.media.runner import FFmpegError, Runner
 from plexiac.models import MediaFacts
 
@@ -51,6 +54,18 @@ def add_item(con: sqlite3.Connection, path: Path | None, item_id: int = 1) -> in
 def resolve(row: sqlite3.Row) -> Path | None:
     file = json.loads(row["media"]).get("file")
     return Path(file) if file else None
+
+
+def ctx_of(con: sqlite3.Connection, runner: Runner) -> MediaContext:
+    """A context on the same database file as `con`."""
+    db_path = Path(con.execute("PRAGMA database_list").fetchone()["file"])
+    cfg = Config(data_dir=db_path.parent, media_root=db_path.parent, host="127.0.0.1", port=1, plex_url=None,
+                 plex_token=None)
+
+    def connect() -> sqlite3.Connection:
+        return db.connect(db_path)
+
+    return MediaContext(cfg, connect, runner, DiskCache(connect, db_path.parent / "cache", 10**9), resolve)
 
 
 @pytest.fixture
@@ -131,7 +146,7 @@ class TestFacts:
 
     async def test_progressive_h264(self, con, runner, tmp_path) -> None:
         item = add_item(con, make_source(tmp_path / "a.mp4", *H264))
-        f = await probe.facts(con, runner, None, item, resolve_path=resolve)
+        f = await probe.facts(ctx_of(con, runner), item)
         assert (f.width, f.height, f.codec, f.interlaced, f.sar, f.hdr) == (320, 240, "h264", False, 1.0, "SDR")
         assert f.fps == pytest.approx(25)
         assert f.duration_ms == pytest.approx(10_000, abs=100)
@@ -140,12 +155,12 @@ class TestFacts:
 
     async def test_interlaced_mpeg2(self, con, runner, tmp_path) -> None:
         source = make_source(tmp_path / "a.mpg", "-c:v", "mpeg2video", "-flags", "+ilme+ildct", "-top", "1", "-b:v", "2M")
-        f = await probe.facts(con, runner, None, add_item(con, source), resolve_path=resolve)
+        f = await probe.facts(ctx_of(con, runner), add_item(con, source))
         assert (f.codec, f.interlaced) == ("mpeg2video", True)
 
     async def test_anamorphic(self, con, runner, tmp_path) -> None:
         source = make_source(tmp_path / "a.mp4", "-vf", "setsar=32/27", *H264)
-        f = await probe.facts(con, runner, None, add_item(con, source), resolve_path=resolve)
+        f = await probe.facts(ctx_of(con, runner), add_item(con, source))
         assert f.sar == pytest.approx(32 / 27)
 
     @pytest.mark.skipif("libx265" not in encoders(), reason="libx265 is not available")
@@ -154,15 +169,15 @@ class TestFacts:
         source = make_source(tmp_path / "a.mkv", "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p10le",
                              "-color_primaries", "bt2020", "-color_trc", transfer, "-colorspace", "bt2020nc",
                              "-x265-params", "log-level=error", seconds=2)
-        f = await probe.facts(con, runner, None, add_item(con, source), resolve_path=resolve)
+        f = await probe.facts(ctx_of(con, runner), add_item(con, source))
         assert (f.codec, f.hdr) == ("hevc", expected)
 
     async def test_result_is_cached_until_the_file_changes(self, con, runner, tmp_path) -> None:
         source = make_source(tmp_path / "a.mp4", *H264, seconds=2)
         item = add_item(con, source)
-        first = await probe.facts(con, runner, None, item, resolve_path=resolve)
+        first = await probe.facts(ctx_of(con, runner), item)
         assert runner.stats()["completed"] == 1
-        again = await probe.facts(con, runner, None, item, resolve_path=resolve)
+        again = await probe.facts(ctx_of(con, runner), item)
         assert again == first
         assert runner.stats()["completed"] == 1                       # served from the probe table
         stored = con.execute("SELECT facts FROM probe WHERE item_id = ?", (item,)).fetchone()[0]
@@ -170,7 +185,7 @@ class TestFacts:
 
         stat = source.stat()
         os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 5_000_000_000))
-        changed = await probe.facts(con, runner, None, item, resolve_path=resolve)
+        changed = await probe.facts(ctx_of(con, runner), item)
         assert runner.stats()["completed"] == 2                       # fingerprint moved: probed again
         assert changed.fingerprint != first.fingerprint
 
@@ -178,17 +193,17 @@ class TestFacts:
         broken = tmp_path / "a.mp4"
         broken.write_bytes(b"not a video")
         with pytest.raises(FFmpegError):
-            await probe.facts(con, runner, None, add_item(con, broken), resolve_path=resolve)
+            await probe.facts(ctx_of(con, runner), add_item(con, broken))
 
 
 async def test_unmapped_and_unknown_items(con, runner) -> None:
     item = add_item(con, None)
     with pytest.raises(FileNotFoundError):
-        await probe.facts(con, runner, None, item, resolve_path=resolve)
+        await probe.facts(ctx_of(con, runner), item)
     with pytest.raises(KeyError):
-        await probe.facts(con, runner, None, 99, resolve_path=resolve)
+        await probe.facts(ctx_of(con, runner), 99)
     with pytest.raises(FileNotFoundError):
-        await probe.facts(con, runner, None, add_item(con, Path("missing.mkv"), 2), resolve_path=resolve)
+        await probe.facts(ctx_of(con, runner), add_item(con, Path("missing.mkv"), 2))
 
 
 # --- crop -------------------------------------------------------------------------------------------------------
@@ -234,36 +249,36 @@ class TestCropOnRealFiles:
     async def test_letterboxed_source_yields_a_crop(self, con, runner, tmp_path) -> None:
         source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264)
         item = add_item(con, source)
-        assert await probe.crop(con, runner, None, item, resolve_path=resolve) == "320:160:0:40"
+        assert await probe.crop(ctx_of(con, runner), item) == "320:160:0:40"
 
     async def test_full_frame_source_yields_none(self, con, runner, tmp_path) -> None:
         item = add_item(con, make_source(tmp_path / "a.mp4", *H264))
-        assert await probe.crop(con, runner, None, item, resolve_path=resolve) is None
+        assert await probe.crop(ctx_of(con, runner), item) is None
 
     async def test_result_is_cached_and_a_changed_fingerprint_probes_again(self, con, runner, tmp_path) -> None:
         source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264)
         item = add_item(con, source)
-        assert await probe.crop(con, runner, None, item, resolve_path=resolve) == "320:160:0:40"
+        assert await probe.crop(ctx_of(con, runner), item) == "320:160:0:40"
         after_first = runner.stats()["completed"]
         assert after_first == 5                                        # one ffprobe, four samples
-        assert await probe.crop(con, runner, None, item, resolve_path=resolve) == "320:160:0:40"
+        assert await probe.crop(ctx_of(con, runner), item) == "320:160:0:40"
         assert runner.stats()["completed"] == after_first
         assert con.execute("SELECT crop FROM probe WHERE item_id = ?", (item,)).fetchone()[0] == "320:160:0:40"
 
         make_source(source, *H264)                                     # replaced by a full-frame file
-        assert await probe.crop(con, runner, None, item, resolve_path=resolve) is None
+        assert await probe.crop(ctx_of(con, runner), item) is None
         assert runner.stats()["completed"] == after_first + 5
 
     async def test_no_crop_is_cached_too(self, con, runner, tmp_path) -> None:
         item = add_item(con, make_source(tmp_path / "a.mp4", *H264))
-        await probe.crop(con, runner, None, item, resolve_path=resolve)
+        await probe.crop(ctx_of(con, runner), item)
         done = runner.stats()["completed"]
-        assert await probe.crop(con, runner, None, item, resolve_path=resolve) is None
+        assert await probe.crop(ctx_of(con, runner), item) is None
         assert runner.stats()["completed"] == done
 
     async def test_auto_crop_setting_off_skips_detection(self, con, runner, tmp_path) -> None:
         source = make_source(tmp_path / "a.mp4", "-vf", "scale=320:160,setsar=1,pad=320:240:0:40:black", *H264)
         item = add_item(con, source)
         settings.set(con, "auto_crop", False)
-        assert await probe.crop(con, runner, None, item, resolve_path=resolve) is None
+        assert await probe.crop(ctx_of(con, runner), item) is None
         assert runner.stats()["completed"] == 0
