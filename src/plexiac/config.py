@@ -43,7 +43,7 @@ def parse_trusted_proxies(text: str | None, *, strict: bool = False) -> tuple[st
         except ValueError:
             raise ValueError(f"'{item}' is not an address or a range like 10.0.0.0/8.") from None
         if strict and net.prefixlen < MAX_PROXY_PREFIX[net.version]:
-            raise ValueError(f"'{item}' covers too many addresses. Use the range of your proxy, like 172.18.0.0/16.")
+            raise ValueError(f"'{item}' covers too many addresses. Use the proxy's range, like 172.18.0.0/16.")
     return items
 
 
@@ -55,7 +55,7 @@ def parse_allowed_hosts(text: str | None, *, strict: bool = False) -> tuple[str,
         if item != "*" and not re.fullmatch(r"\.?[a-z0-9]([a-z0-9.\-]*[a-z0-9])?", item):
             raise ValueError(f"'{item}' is not a name. Use a name like app.example, without a port.")
     if strict and "*" in items:
-        raise ValueError("Use the names people type, like plexiac.example. A star would let any name through.")
+        raise ValueError("'*' is not a name. Enter the names people type, like plexiac.example.")
     if "*" in items and len(items) > 1:
         raise ValueError("Use * on its own, not with other names.")
     return items

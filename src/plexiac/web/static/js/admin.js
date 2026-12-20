@@ -3,7 +3,6 @@
 //   - an answer that carries data-announce is spoken through the live region
 //   - choosing a look takes effect at once
 //   - "Find a title" never submits as a page load when script is running
-//   - the first visit to Settings tells the server this device's time zone, which "At night" is read in
 import { fetchJSON } from "./net.js";
 import { announce, modalOpen } from "./ui.js";
 
