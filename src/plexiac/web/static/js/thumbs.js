@@ -64,16 +64,21 @@ function dropped(root) {
   }
 }
 
+// Watches the whole body for results coming and going, so replacing the results region (or the body itself) cannot
+// leave it watching a detached element.
 function start() {
-  const region = document.getElementById("results-region");
-  if (!region) return;
-  scan(region);
+  const inResults = (node) => node.closest?.("#results-region") ?? null;
+  const first = document.getElementById("results-region");
+  if (first) scan(first);
   new MutationObserver((records) => {
     for (const record of records) {
       for (const node of record.removedNodes) if (node.nodeType === 1) dropped(node);
-      for (const node of record.addedNodes) if (node.nodeType === 1) scan(node);
+      for (const node of record.addedNodes) {
+        if (node.nodeType !== 1) continue;
+        if (node.id === "results-region" || inResults(node) || node.querySelector?.("#results-region")) scan(node);
+      }
     }
-  }).observe(region, { childList: true, subtree: true });
+  }).observe(document.body, { childList: true, subtree: true });
 }
 
 start();
