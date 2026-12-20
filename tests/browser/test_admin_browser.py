@@ -449,6 +449,7 @@ def test_choosing_a_reading_pace_saves_and_is_announced(page_wide, scratch_app_u
     pressed = page.locator("#sec-reading [aria-pressed=true]")
     expect(pressed).to_have_count(1)
     for pace, label in (("fast", "Fast"), ("gentle", "Gentle")):
+        page.evaluate("document.getElementById('live').textContent = ''")   # the second click must announce afresh
         page.locator(f"#pace-{pace}").click()
         expect(page.locator(f"#pace-{pace}")).to_have_attribute("aria-pressed", "true")
         expect(pressed).to_have_count(1)

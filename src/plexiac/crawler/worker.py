@@ -95,6 +95,7 @@ class Crawler:
         self._sessions: list[dict] = []
         self._load: float | None = None
         self._smoother = Smoother()
+        self._pace_seen: str | None = None
         self._sessions_at = float("-inf")
         self._retry_at: dict[int, float] = {}
         self._active: dict[int, str] = {}       # item id -> title, for the status page
@@ -210,8 +211,9 @@ class Crawler:
 
     async def _run_jobs(self, con: sqlite3.Connection, jobs: list[Claim], decision: Decision, readrate: float | None,
                         s: dict[str, Any]) -> None:
-        """Run the batch, polling sessions on their own timer. When the verdict gets stricter (run to slow, or to
-        pause) the embedded extractions are cancelled and put back to pending; api downloads in flight finish."""
+        """Run the batch, polling sessions on their own timer. When reading drops from full speed to a slower level
+        the embedded extractions are cancelled and put back to pending, to restart at the new read rate; a step from
+        slowed to slowest lets them finish, as they still read. Api downloads in flight finish."""
         tasks = {asyncio.create_task(self._process(con, c, readrate, s)): c for c in jobs}
         try:
             while True:
@@ -223,7 +225,7 @@ class Crawler:
                     break
                 await self._poll_sessions(s, force=True)
                 now = self._decision(s)
-                if _stricter(now, decision):
+                if _leaves_full(now, decision):
                     self._announce(now)
                     for t, c in tasks.items():
                         if c.lane == "embedded" and not t.done():
@@ -262,6 +264,8 @@ class Crawler:
             log.warning("could not read Plex sessions: %s", e)
             self._sessions, self._sessions_ok = [], False
         self._load = await self._read_load()
+        if s["reading_pace"] != self._pace_seen:     # a new pace starts from its own numbers, not the old verdict
+            self._pace_seen, self._smoother = s["reading_pace"], Smoother()
         asked = decide(self._sessions, self._load, s["reading_pace"], blind=not self._sessions_ok)
         self._smoother.settle(asked)
 
@@ -482,9 +486,9 @@ class Crawler:
             self._retry_at[item_id] = time.monotonic() + delay
 
 
-def _stricter(now: Decision, before: Decision) -> bool:
-    """True when reading has been slowed further than before."""
-    return ORDER[now.action] > ORDER[before.action]
+def _leaves_full(now: Decision, before: Decision) -> bool:
+    """True when reading drops from full speed to a slower level (the read rate in flight is then out of date)."""
+    return before.action == "full" and ORDER[now.action] > ORDER["full"]
 
 
 def open_connection(cfg: Config) -> sqlite3.Connection:

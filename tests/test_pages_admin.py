@@ -266,6 +266,7 @@ def add_library(con, title="Harbor Films", kind="movie") -> int:
     ("paused", "The crawler is turned off in the settings.", "Switched off"),
     ("paused", "Paused from the status page.", "Paused by you"),
     ("idle", "Nothing is waiting to be indexed.", "Idle"),
+    ("slowed", "Reading slowly while Plex is out of sight.", "Reading slowly while Plex is out of sight"),
 ])
 async def test_status_details_describe_each_indexer_state(site, state, reason, title):
     site.crawler.status_value = {**site.crawler.status_value, "state": state, "reason": reason}
@@ -273,6 +274,7 @@ async def test_status_details_describe_each_indexer_state(site, state, reason, t
     details = await site.get("/status/details")
     for r in (page, details):
         assert r.status_code == 200 and title in r.text
+        assert (reason.rstrip(".") in r.text) is (title != "Paused by you")
     for text in ("Quiet hours", "Slowed down:", "someone is watching", "streams", "indexing is paused"):
         assert text not in page.text + details.text
     page_ok(page.text)
@@ -283,6 +285,7 @@ async def test_status_details_describe_each_indexer_state(site, state, reason, t
 @pytest.mark.parametrize(("reason", "sentence"), [
     ("Reading slowly while Plex is playing.", "Reading slowly while Plex is playing."),
     ("Reading slowly while the machine is busy.", "Reading slowly while the machine is busy."),
+    ("Reading slowly while Plex is out of sight.", "Reading slowly while Plex is out of sight."),
 ])
 async def test_status_says_why_reading_is_slow_in_the_lead_sentence(site, reason, sentence):
     con = site.app.state.con

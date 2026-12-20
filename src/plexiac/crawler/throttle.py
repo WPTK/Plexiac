@@ -83,20 +83,23 @@ def decide(sessions: list[dict], load: float | None, pace: str, *, blind: bool =
 
 class Smoother:
     """No flapping: a step toward slower reading applies at once; a step toward faster needs STEP_UP_POLLS polls in a
-    row that all ask for a faster level, and then goes straight to what the last poll asked for."""
+    row that all ask for a faster level, and then goes only as far as the slowest of those polls asked."""
 
     def __init__(self) -> None:
         self.action: Action = "full"
         self.why: Why = ""
         self._streak = 0
+        self._target: Decision | None = None
 
     def settle(self, asked: Decision) -> tuple[Action, Why]:
         if ORDER[asked.action] >= ORDER[self.action]:
-            self.action, self.why, self._streak = asked.action, asked.why, 0
-        else:
-            self._streak += 1
-            if self._streak >= STEP_UP_POLLS:
-                self.action, self.why, self._streak = asked.action, asked.why, 0
+            self.action, self.why, self._streak, self._target = asked.action, asked.why, 0, None
+            return self.action, self.why
+        self._streak += 1
+        if self._target is None or ORDER[asked.action] > ORDER[self._target.action]:
+            self._target = asked
+        if self._streak >= STEP_UP_POLLS:
+            self.action, self.why, self._streak, self._target = self._target.action, self._target.why, 0, None
         return self.action, self.why
 
 

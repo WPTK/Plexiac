@@ -6,7 +6,8 @@ import contextlib
 import pytest
 
 from plexiac import db, settings
-from plexiac.crawler.worker import Crawler
+from plexiac.crawler.throttle import Decision
+from plexiac.crawler.worker import Crawler, _leaves_full
 from test_crawler_support import FakeClient, FakeDeps, add_item, add_library
 
 
@@ -40,6 +41,12 @@ def states(path, table="job", col="state"):
         return {r[0]: r[1] for r in c.execute(f"SELECT {key}, {col} FROM {table}")}
     finally:
         c.close()
+
+
+@pytest.fixture(autouse=True)
+def no_pressure_file(monkeypatch):
+    """The machine running the tests is not the one being measured: the pressure file reads as absent unless a test sets it."""
+    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: None)
 
 
 @pytest.fixture
@@ -273,14 +280,49 @@ async def test_slow_reading_waits_three_polls_to_speed_up(path, con):
     for t in range(40):
         add_item(con, lib, f"T{t}", lane="embedded")
     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
-    fake, client = FakeDeps(), FakeClient()
+    fake = FakeDeps()
+    polls_after_clear: list[int] = []
+
+    class Client(FakeClient):
+        async def host_cpu(self):
+            if self.cpu is None:
+                polls_after_clear.append(1)
+            return self.cpu
+
+    client = Client()
     client.cpu = 90
-    async with running(make(path, fake, client)):
+    seen_at: list[int] = []
+    real = fake.extract_embedded
+
+    async def extract(*a, **kw):
+        if kw["readrate"] is None:
+            seen_at.append(len(polls_after_clear))
+        return await real(*a, **kw)
+
+    fake.extract_embedded = extract
+    crawler = make(path, fake, client)
+    async with running(crawler):
         await until(lambda: len(fake.extract_calls) >= 1)
         client.cpu = None
-        await until(lambda: any(c[2] is None for c in fake.extract_calls), timeout=10)
+        await until(lambda: seen_at, timeout=10)
     rates = [c[2] for c in fake.extract_calls]
-    assert rates[0] == 4.0 and rates[-1] is None and rates.index(None) >= 1
+    assert rates[0] == 4.0 and rates[-1] is None
+    assert seen_at[0] >= 3          # three polls in a row that all found the machine free
+
+
+async def test_busy_pressure_file_slows_reading_when_plex_gives_no_figure(path, con, monkeypatch):
+    add_item(con, add_library(con), "A", lane="embedded")
+    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: 90.0)
+    fake = FakeDeps()
+    async with running(make(path, fake, FakeClient())):      # host_cpu returns None: the pressure file is next
+        await until(lambda: len(fake.extract_calls) == 1)
+    assert fake.extract_calls[0][2] == 4.0
+
+
+def test_only_a_step_down_from_full_cancels_reads_in_flight():
+    for was, now, cancels in (("full", "slowed", True), ("full", "slowest", True), ("slowed", "slowest", False),
+                              ("slowest", "slowed", False), ("slowed", "full", False)):
+        assert _leaves_full(Decision.of("normal", now), Decision.of("normal", was)) is cancels
 
 
 async def test_cancellation_leaves_the_job_pending(path, con):

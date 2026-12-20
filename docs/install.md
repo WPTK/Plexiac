@@ -289,17 +289,15 @@ in order:
    as soon as it starts. Most libraries are mostly searchable after this step.
 2. **Subtitles inside the video files second.** Some subtitles are stored *inside* the video file itself. To get them,
    Plexiac has to read each such file once from start to finish with FFmpeg. That is slow and puts load on your disks
-   and processor, so it runs one file or a few at a time and is polite: it slows down when someone starts watching in
-   Plex, pauses when several people are, and pauses while Plex is converting a video for a device (a *transcode*).
+   and processor, so it runs one file or a few at a time and is polite: it slows down when people are watching in
+   Plex, while Plex is converting a video for a device (a *transcode*), or when the machine is busy. It never stops.
 
 How long it takes depends on the number of titles and how fast your disks and network are. As a rough guide, step 1
 is quick and step 2 can take hours or days for a big library. The **Status** page shows a
 speed ("titles a minute") so you can estimate it. You can use search the whole time.
 
-Control it under **Settings, Indexing**:
+Control it under **Settings, Reading subtitles**:
 
-- **Index in the background**: the main switch. Turn it off to stop all reading.
-- **Read subtitles inside video files**: turn it off to do step 1 only.
 - **Reading subtitles**: Gentle, Normal or Fast. Reading never stops for playback or for a busy machine; it slows down
   while Plex is playing or the machine is busy, and speeds up again a little after. Gentle slows soonest, Fast last.
 

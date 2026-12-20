@@ -2,11 +2,12 @@ from __future__ import annotations
 
 import random
 
+import httpx
 import pytest
 
 from plexiac import settings
 from plexiac.crawler.throttle import PACES, Decision, Smoother, decide, read_pressure
-from plexiac.plex.client import parse_host_cpu
+from plexiac.plex.client import PlexClient, parse_host_cpu
 
 
 def play(transcode=False, state="playing"):
@@ -91,6 +92,32 @@ def test_a_slower_poll_resets_the_step_up_count():
     m.settle(busy)
     assert m.settle(free)[0] == "slowest" and m.settle(free)[0] == "slowest"
     assert m.settle(free)[0] == "full"
+
+
+def test_step_up_goes_only_as_far_as_the_slowest_poll_asked():
+    m = Smoother()
+    m.settle(decide([play()] * 3, None, "normal"))                  # slowest
+    slowed, free = decide([play()], None, "normal"), decide([], None, "normal")
+    assert [m.settle(slowed)[0] for _ in range(3)] == ["slowest", "slowest", "slowed"]
+    m = Smoother()
+    m.settle(decide([play()] * 3, None, "normal"))
+    assert [m.settle(d)[0] for d in (slowed, slowed, free)] == ["slowest", "slowest", "slowed"]
+    assert [m.settle(free)[0] for _ in range(3)] == ["slowed", "slowed", "full"]
+
+
+async def test_host_cpu_asks_the_resources_route_and_takes_the_mean_of_three():
+    seen = []
+
+    def server(request: httpx.Request) -> httpx.Response:
+        seen.append((request.url.path, dict(request.url.params)))
+        return httpx.Response(200, json={"MediaContainer": SAMPLE})
+
+    client = PlexClient("http://plex.example:32400", "token", "client", transport=httpx.MockTransport(server))
+    try:
+        assert await client.host_cpu() == pytest.approx((10.0 + 20.5 + 40.0) / 3)
+    finally:
+        await client.aclose()
+    assert seen == [("/statistics/resources", {"timespan": "6"})]
 
 
 def test_pace_setting_defaults_to_normal_and_refuses_other_words():
