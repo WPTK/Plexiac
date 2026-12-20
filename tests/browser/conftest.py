@@ -185,12 +185,18 @@ class Guard:
         allowed = self._loads_404.get(response.url, 0)
         assert allowed, f"no 404 load of {response.url} was seen"
         about = [text for text, url in self._sources if url == response.url and text in self.problems]
-        assert about, f"no console error about {response.url} was logged for the 404 document: {self.problems}"
+        if engine_name() == "chromium":
+            assert about, f"no console error about {response.url} was logged for the 404 document: {self.problems}"
+        elif not about:
+            # WebKit logs the 404 of the page's own document too, but may leave the message's source URL empty.
+            about = [text for text, url in self._sources if not url and text in self.problems]
         for text in about[:allowed]:
             self.problems.remove(text)
 
     def check(self) -> None:
-        assert not self.problems, "browser reported problems:\n" + "\n".join(self.problems)
+        where = dict(self._sources)
+        assert not self.problems, "browser reported problems:\n" + "\n".join(
+            f"{text}  [source: {where.get(text) or 'none given'}]" for text in self.problems)
 
 
 def _page(browser, **options) -> Iterator:
@@ -263,6 +269,9 @@ def _gather() -> list[PageCase]:
         if module.name.startswith("pages_"):
             found.extend(importlib.import_module(f"{__package__}.{module.name}").CASES)
     names = [c.name for c in found]
+    assert found, "no page cases found: every tests/browser/pages_*.py must define CASES, and the axe, reflow, origin and contrast tests need them"
+    assert {"start", "error-page"} <= set(names), f"the start and error-page cases are required, found {sorted(names)}"
+    assert any(c.theme for c in found), "at least one case must set theme=True, or the every-theme contrast test runs nothing"
     assert len(names) == len(set(names)), f"page names repeat across pages_*.py: {sorted(n for n in names if names.count(n) > 1)}"
     return found
 
@@ -292,6 +301,10 @@ def visit(browser, base: str, case: PageCase, *, width: int, height: int, scheme
     options: dict = {"viewport": {"width": width, "height": height}, "color_scheme": scheme, "device_scale_factor": 1}
     if mobile:
         options.update(has_touch=True, is_mobile=True)
+    if theme:
+        # The theme is swapped after the load, which would start colour transitions. Reduced motion switches
+        # transitions off in the shell, so what is measured is the theme's colours and never a frame in between.
+        options.update(reduced_motion="reduce")
     context = browser.new_context(**options)
     page = context.new_page()
     page.set_default_timeout(15_000)

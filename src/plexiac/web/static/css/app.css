@@ -75,7 +75,7 @@
     font-weight: var(--fw-2); cursor: pointer; }
   .note { color: var(--muted); font-size: var(--fs-1); min-height: 44px; display: inline-flex; align-items: center; }
   .hint { margin: 0; font-size: var(--fs-1); color: var(--muted); }
-  @media (pointer: coarse) {
+  @media (pointer: coarse), (max-width: 699.98px) {
     .seg button, .chip { min-height: 44px; }
   }
 
@@ -161,5 +161,18 @@
 @layer utilities {
   @media (prefers-reduced-motion: reduce) {
     *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+  }
+}
+
+/* Windows high contrast: fills and shadows are dropped, so every control gets a real border and the pressed
+   state a border or underline. */
+@layer utilities {
+  @media (forced-colors: active) {
+    .btn, .chip, .seg, .icon, .field input, .field textarea { border: 1px solid ButtonText; }
+    .seg button { border: 1px solid transparent; }
+    .seg button[aria-pressed="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -3px; }
+    .btn:disabled, .btn[aria-disabled="true"] { border-color: GrayText; color: GrayText; }
+    .tabs button[aria-pressed="true"] { text-decoration: underline 3px; text-underline-offset: 8px; }
+    .sheet { border: 1px solid CanvasText; }
   }
 }
