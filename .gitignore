@@ -1,6 +1,10 @@
 # Private working notes, benchmark data, host facts. Never commit.
 .local/
 
+# Local assistant and editor tooling
+CLAUDE.md
+.claude/
+
 # Secrets and local configuration
 .env
 .env.*
@@ -10,7 +14,6 @@
 *.p12
 *.token
 plex_token*
-.claude/settings.local.json
 
 # Runtime data: databases, indexes, caches, rendered media
 /data/
