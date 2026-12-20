@@ -34,6 +34,7 @@ DEINTERLACE_FRAMES = 3            # bwdif keeps the previous, current and next f
 SAFETY = 1.2                      # the model is fitted to measurements; estimates must not fall below them
 BIG_FRAME_PIXELS = 2_500_000      # above this (more than 1440p) decoder threads are capped
 BIG_FRAME_THREADS = 2             # 2160p: about 30% less memory than 4 threads for about 30% more time
+TEN_BIT_LIKELY = frozenset({"hevc", "av1", "vp9"})
 PROBE_MB = 40                     # ffprobe
 SELFTEST_MB = 300                 # the start-up self-test: a software Vulkan device is its own heavy library
 
@@ -55,9 +56,10 @@ def estimate_mb(f: MediaFacts, *, kind: str, threads: int, out_height: int | Non
     """Peak resident megabytes of one FFmpeg process for `f`, over-estimated on purpose. The one place that knows.
 
     `kind` is "still" (one frame), "crop" (one keyframe) or "clip" (an encode, either GIF pass). Bit depth is not
-    in `MediaFacts`; every HDR and Dolby Vision class is 10-bit and SDR is taken as 8-bit.
+    in `MediaFacts`: every HDR and Dolby Vision class is 10-bit, and so are HEVC, AV1 and VP9 files that say SDR
+    (most 2160p SDR remuxes are; a real 2160p SDR file peaked 30% above the 8-bit estimate).
     """
-    ten_bit = f.hdr != "SDR"
+    ten_bit = f.hdr != "SDR" or f.codec in TEN_BIT_LIKELY
     frame = frame_mb(f.width, f.height, ten_bit)
     total = BASE_MB + frame * (POOL_FRAMES + FRAMES_PER_THREAD * threads)
     if f.interlaced:

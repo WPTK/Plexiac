@@ -41,7 +41,7 @@ class Runner:
   the estimates, which run about 1.3 times the measured memory, so the sum of FFmpeg resident memory stays under
   1 GiB) decides what runs together. Every `run` states `weight_mb`, the estimated peak of that process, computed
   by `admission.estimate_mb(facts, kind=, threads=)`, the one place that knows (decoded width and height, 10-bit for
-  every HDR class, decoder threads, tone-map chain, deinterlace, still or clip). `workers` (setting
+  every HDR class and for HEVC, AV1 and VP9 files, decoder threads, tone-map chain, deinterlace, still or clip). `workers` (setting
   `ffmpeg_workers`) remains as an upper bound on parallelism, for the CPU; it is not the memory control.
   The rules: (1) first come, first served; (2) a later job may start ahead of the head of the line only when it
   fits now and the head has been passed fewer than 3 times, after which nothing passes, so only completions happen

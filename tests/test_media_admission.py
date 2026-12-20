@@ -307,20 +307,23 @@ MEASURED = [   # class, kind, decoder threads, measured peak resident MB
     ("2160pHDR", "still", 2, 339), ("2160pHDR", "clip", 2, 329),
     ("2160pHDR", "still", 1, 307), ("2160pHDR", "clip", 1, 291),
     ("2160pSDR", "still", 1, 185), ("2160pSDR", "clip", 1, 196),
+    ("2160pSDR", "clip", 4, 537), ("2160pSDR", "clip", 2, 416),     # a real 2160p file, longest GIF (private run)
+    ("2160pHDR", "clip", 4, 322), ("2160pHDR", "clip", 2, 227),     # a real Dolby Vision 2160p file
 ]
-CLASSES = {"480p": (854, 480, "SDR"), "1080pSDR": (1920, 1080, "SDR"), "1080pHDR": (1920, 1080, "HDR10"),
-           "2160pSDR": (3840, 2160, "SDR"), "2160pHDR": (3840, 2160, "HDR10")}
+CLASSES = {"480p": (854, 480, "SDR", "h264"), "1080pSDR": (1920, 1080, "SDR", "h264"),
+           "1080pHDR": (1920, 1080, "HDR10", "hevc"), "2160pSDR": (3840, 2160, "SDR", "hevc"),
+           "2160pHDR": (3840, 2160, "HDR10", "hevc")}
 
 
 def facts_of(name: str, interlaced: bool = False) -> MediaFacts:
-    w, h, hdr = CLASSES[name]
-    return MediaFacts("m.mkv", 60_000, w, h, 24.0, "hevc", interlaced, 1.0, hdr, "fp")
+    w, h, hdr, codec = CLASSES[name]
+    return MediaFacts("m.mkv", 60_000, w, h, 24.0, codec, interlaced, 1.0, hdr, "fp")
 
 
 @pytest.mark.parametrize(("name", "kind", "threads", "measured"), MEASURED)
 def test_estimate_is_never_below_the_measurement(name: str, kind: str, threads: int, measured: int) -> None:
     got = admission.estimate_mb(facts_of(name), kind=kind, threads=threads)
-    assert measured <= got <= 2 * measured
+    assert measured < got <= 2.5 * measured
 
 
 def test_estimate_grows_with_size_depth_threads_and_work() -> None:
