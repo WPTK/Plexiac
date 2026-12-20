@@ -6,6 +6,16 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Fixed (process lifecycle)
+
+- `docker stop` now ends with exit code 0. uvicorn re-raised the stop signal after a clean shutdown, so the process died
+  from SIGTERM (exit 143); `plexiac serve` now runs the server itself and returns 0 after a graceful stop. A start-up
+  failure or a crash still exits non-zero.
+- A stop no longer waits for renders. FFmpeg jobs, running or queued, are cancelled at once, the requests waiting for them
+  get 503 with `Retry-After` (or a closed connection), and no FFmpeg process or scratch file is left behind.
+- A data folder the process cannot use (missing parent, a file in its place, not writable, almost no free space) now
+  prints one sentence that names the folder, the user id and the fix, and exits with code 78, instead of a traceback.
+
 ### Fixed (web interface)
 
 - Back and Forward no longer break the search page: the history snapshot cache is off, so each step loads the address
