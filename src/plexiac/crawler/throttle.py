@@ -28,19 +28,27 @@ class Decision:
 
 
 def parse_range(text: str) -> tuple[time, time]:
-    """Parse "HH:MM-HH:MM". Raises ValueError with a plain message when it is not one."""
+    """Parse "HH:MM-HH:MM", local clock times. Raises ValueError with a plain message when it is not one; a time
+    that carries a zone ("22:00+01:00") is not one, since the crawler compares against the local clock."""
     try:
         start, end = text.split("-")
-        return time.fromisoformat(start.strip()), time.fromisoformat(end.strip())
+        first, second = time.fromisoformat(start.strip()), time.fromisoformat(end.strip())
+        if first.tzinfo is not None or second.tzinfo is not None:
+            raise ValueError(text)
+        return first, second
     except ValueError:
         raise ValueError(f"'{text}' is not a time range like 22:00-06:00.") from None
 
 
 def in_quiet_hours(now: datetime, ranges: tuple[str, ...]) -> str | None:
-    """The first range containing `now`, or None. A range whose end is before its start crosses midnight."""
+    """The first range containing `now`, or None. A range whose end is before its start crosses midnight. A range
+    that cannot be parsed (a stored bad value) is skipped; `decide` names it in its reason."""
     t = now.time()
     for text in ranges:
-        start, end = parse_range(text)
+        try:
+            start, end = parse_range(text)
+        except ValueError:
+            continue
         inside = start <= t < end if start <= end else (t >= start or t < end)
         if inside:
             return text
@@ -60,9 +68,20 @@ def decide(sessions: list[dict], now: datetime, s: ThrottleSettings) -> Decision
         return Decision("pause", "Plex is transcoding a video, so indexing is paused.", api=False)
     if n >= s.pause_at_streams:
         return Decision("pause", f"{_streams(n)} playing, so indexing is paused.", api=False)
+    bad = [text for text in s.quiet_hours if _unparseable(text)]
+    ignored = "".join(f" Ignoring the quiet hours range '{text}': it is not a time range like 22:00-06:00."
+                      for text in bad)
     quiet = in_quiet_hours(now, s.quiet_hours)
     if quiet:
-        return Decision("pause", f"Quiet hours ({quiet}) are on, so only small downloads run.")
+        return Decision("pause", f"Quiet hours ({quiet}) are on, so only small downloads run." + ignored)
     if n >= s.slow_at_streams:
-        return Decision("slow", f"{_streams(n)} playing, so file reading is slowed.")
-    return Decision("run", "Nobody is watching, so indexing runs at full speed.")
+        return Decision("slow", f"{_streams(n)} playing, so file reading is slowed." + ignored)
+    return Decision("run", "Nobody is watching, so indexing runs at full speed." + ignored)
+
+
+def _unparseable(text: object) -> bool:
+    try:
+        parse_range(text)  # type: ignore[arg-type]
+    except (ValueError, AttributeError):
+        return True
+    return False

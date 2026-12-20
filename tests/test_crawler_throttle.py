@@ -71,3 +71,24 @@ def test_from_settings():
     from plexiac import settings
     s = ThrottleSettings.from_settings(settings.DEFAULTS)
     assert s == ThrottleSettings(1, 3, True, ())
+
+
+@pytest.mark.parametrize("text", ["22:00+01:00-06:00", "22:00-06:00+01:00", "22:00Z-06:00", "22:00-06:00Z"])
+def test_a_range_with_a_zone_is_refused(text):
+    with pytest.raises(ValueError, match="not a time range"):
+        parse_range(text)
+
+
+def test_a_zone_range_is_refused_by_settings(con):
+    from plexiac import settings
+    with pytest.raises(ValueError, match="not a time range"):
+        settings.set(con, "quiet_hours", ["22:00+01:00-06:00"])
+
+
+def test_decide_never_raises_on_a_stored_bad_range_and_says_so():
+    s = ThrottleSettings(quiet_hours=("22:00+01:00-06:00", "garbage", "22:00-06:00"))
+    d = decide([], datetime(2026, 1, 5, 23, 0), s)
+    assert d.action == "pause" and "22:00-06:00" in d.reason
+    assert "'garbage'" in d.reason and "'22:00+01:00-06:00'" in d.reason
+    d = decide([], datetime(2026, 1, 5, 12, 0), ThrottleSettings(quiet_hours=("22:00+01:00-06:00",)))
+    assert d.action == "run" and "22:00+01:00-06:00" in d.reason
