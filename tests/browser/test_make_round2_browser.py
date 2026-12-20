@@ -109,7 +109,7 @@ def clear_of_bars(page, el_selector: str, index: int) -> None:
         """([sel, i]) => {
           const el = document.querySelectorAll(sel)[i]; if (el !== document.activeElement) return false;
           const r = el.getBoundingClientRect();
-          const stage = document.querySelector('.make .stage');
+          const stage = document.querySelector('.make .stage-band');
           const top = getComputedStyle(stage).position === 'sticky' ? stage.getBoundingClientRect().bottom : 0;
           const nav = document.querySelector('.nav'); const navTop = getComputedStyle(nav).position === 'fixed' ? nav.getBoundingClientRect().top : innerHeight;
           const bar = document.querySelector('.topbar').getBoundingClientRect().bottom;
@@ -126,14 +126,14 @@ def test_strip_controls_clear_the_sticky_preview_on_phone(page_phone, app_url, p
     for i in range(panels):
         page.locator("[data-ptext]").nth(i).focus()
         clear_of_bars(page, "[data-ptext]", i)
-        assert not intersects(box(page, ":focus"), box(page, ".make .stage"))
+        assert not intersects(box(page, ":focus"), box(page, ".make .stage-band"))
     for i in range(panels):
         for kind in ("[data-up]", "[data-down]"):
             button = page.locator("[data-panel]").nth(i).locator(kind)
             button.focus()
             page.wait_for_function(
-                "() => { const s = document.querySelector('.make .stage').getBoundingClientRect(); const r = document.activeElement.getBoundingClientRect(); return r.top >= s.bottom; }")
-            assert not intersects(box(page, ":focus"), box(page, ".make .stage"))
+                "() => { const s = document.querySelector('.make .stage-band').getBoundingClientRect(); const r = document.activeElement.getBoundingClientRect(); return r.top >= s.bottom; }")
+            assert not intersects(box(page, ":focus"), box(page, ".make .stage-band"))
 
 
 @pytest.mark.parametrize("route, field", [
@@ -215,11 +215,13 @@ def test_the_clip_range_uses_tenths_everywhere(page_phone, app_url):
 # --- D12: no inline style anywhere on the admin pages -------------------------------------------------------
 
 @pytest.mark.parametrize("fixture", ["page_phone", "page_wide"])
-def test_no_page_breaks_the_style_policy(request, app_url, fixture):
+def test_no_page_breaks_the_style_policy(request, scratch_app_url, fixture):
     """Saved, Status (while it refreshes itself), every Settings section with a refused value, and Setup step 1, each
-    with the Appearance sheet opened. No screenshots here: the tool's own screenshot call injects a style element,
-    which the policy refuses and which would show up as a violation that the app did not cause."""
+    with the Appearance sheet opened. It saves settings, so it runs against the scratch server, never the shared one.
+    No screenshots here: the tool's own screenshot call injects a style element, which the policy refuses and which
+    would show up as a violation that the app did not cause."""
     page = request.getfixturevalue(fixture)
+    app_url = scratch_app_url
     page.add_init_script(CSP_LISTENER)
 
     def appearance() -> None:

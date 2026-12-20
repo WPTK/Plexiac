@@ -33,11 +33,15 @@ def test_budget_table_is_well_formed(gate):
         assert set(b) == {"name", "limit", "unit", "what"}
         assert b["limit"] >= 0 and b["unit"] and b["what"]
     limits = {b["name"]: b["limit"] for b in gate.BUDGETS}
-    # the owner-approved figures
+    # The owner-approved memory figures, exactly. Time budgets may be tightened by calibration, never loosened past
+    # the ceilings that were approved.
     assert limits["oom_kill"] == 0 and limits["memory_peak"] == 1.6 and limits["ffmpeg_rss_sum_max"] == 1024
-    assert limits["ffmpeg_rss_single_max"] == 640 and limits["app_rss_idle"] == 250 and limits["thumb_cached_p95"] == 150
-    assert limits["clip_m20_gif"] == 10 and limits["clip_4k_gif"] == 30 and limits["strip_long"] == 10 and limits["strip_4k"] == 20
-    assert limits["sigterm_exit"] == 10 and limits["http_5xx"] == 0
+    assert limits["ffmpeg_rss_single_max"] == 640 and limits["http_5xx"] == 0
+    ceilings = {"app_rss_idle": 250, "thumb_cached_p95": 150, "thumb_cold_p95_long": 1.0, "thumb_cold_p95_4k": 3.0,
+                "still_cold_long": 2.0, "still_cold_4k": 4.0, "clip_m20_gif": 10, "clip_m20_webp": 8, "clip_m20_mp4": 8,
+                "clip_4k_gif": 30, "clip_4k_webp": 20, "clip_4k_mp4": 20, "strip_long": 10, "strip_4k": 20,
+                "sigterm_exit": 10}
+    assert all(limits[name] <= ceiling for name, ceiling in ceilings.items())
 
 
 def test_evaluate_pass_fail_and_boundary(gate):
@@ -75,8 +79,8 @@ def test_suggestions_only_above_two_x_slack(gate):
     assert gate.suggest_limit(0.5, 1.0) is None            # exactly 2x is not more than 2x
     assert gate.suggest_limit(0.4, 1.0) == pytest.approx(0.6)
     assert gate.suggest_limit(0.0, 1.0) is None and gate.suggest_limit(0.1, 0) is None
-    adv = gate.calibration_advice(gate.evaluate(full(gate, app_rss_idle=80.0)))
-    assert [a["name"] for a in adv] == ["app_rss_idle"] and adv[0]["suggested"] == 120
+    adv = gate.calibration_advice(gate.evaluate(full(gate, app_rss_idle=60.0)))
+    assert [a["name"] for a in adv] == ["app_rss_idle"] and adv[0]["suggested"] == 90
 
 
 def test_report_schema_and_json_round_trip(gate):

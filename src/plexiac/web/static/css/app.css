@@ -106,8 +106,9 @@
   .nav a[aria-current="page"] { color: var(--accent-text); }
   .nav a[aria-current="page"] .icon { stroke-width: 2.2; }
   .shell > main {
-    padding: var(--space-4) max(var(--space-4), env(safe-area-inset-right))
-             calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--space-5)) max(var(--space-4), env(safe-area-inset-left));
+    --pad-end: max(var(--space-4), env(safe-area-inset-right));
+    --pad-start: max(var(--space-4), env(safe-area-inset-left));
+    padding: var(--space-4) var(--pad-end) calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--space-5)) var(--pad-start);
     min-inline-size: 0;
   }
   .page { max-inline-size: 72rem; margin-inline: auto; display: grid; gap: var(--space-4); }

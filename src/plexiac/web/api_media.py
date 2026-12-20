@@ -26,11 +26,13 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from starlette.datastructures import FormData
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from plexiac.lifecycle import RETRY_AFTER_S
 from plexiac.media import clip as clips
 from plexiac.media import frames, history, knobs, probe
 from plexiac.media.cache import Pins
 from plexiac.media.caption import compose_still
 from plexiac.media.context import MediaContext
+from plexiac.media.flight import together
 from plexiac.media.imagesafe import ImageTooLarge, open_image_safely
 from plexiac.media.paths import MediaMissing, MediaOutsideRoots
 from plexiac.media.runner import Busy, Cancelled, FFmpegError
@@ -42,7 +44,12 @@ UPLOAD_LIMIT = 64 * 1024 * 1024
 UPLOAD_OVERHEAD = 1_000_000            # multipart framing and the small fields, on top of the file
 UPLOAD_MAX_FIELDS = 8
 UPLOAD_IDLE_S = 20.0                   # a body that sends nothing for this long is dropped (408)
-UPLOAD_TOTAL_S = 120.0                # the whole body must arrive within this, however steadily it trickles (408)
+UPLOAD_GRACE_S = 10.0                 # the average rate is not judged before the body has been arriving this long
+UPLOAD_MIN_RATE = 16 * 1024           # bytes/s the body must average after the grace period (131 kbit/s: below any real link,
+                                      # above a one-byte-per-19-seconds trickle, which is then ended within about 20 s) (408)
+UPLOAD_MAX_S = 15 * 60                # one body may take this long in all; 64 MB in 15 minutes is about 0.6 Mbit/s, which any
+                                      # link an owner would upload over exceeds, and it stops a body just above the floor
+                                      # from holding one of the two upload slots for over an hour (408)
 UPLOAD_CHUNK = 1024 * 1024
 MAX_BOXES = 6
 MAX_TEXT = 300
@@ -196,6 +203,9 @@ async def _watch(request: Request, task: asyncio.Task, cancel: asyncio.Event) ->
 
 async def _serve(request: Request, work: Callable[[asyncio.Event], Awaitable[Response]]) -> Response:
     """Run `work(cancel)`; a client that goes away sets `cancel`, which stops the FFmpeg processes it started."""
+    if getattr(request.app.state, "media_closing", False):      # the stop has begun cancelling: no new render may start
+        return _fail(503, "Plexiac is shutting down. Try again in a moment.",
+                     {"Retry-After": RETRY_AFTER_S, "Connection": "close"})
     cancel = asyncio.Event()
     task = asyncio.ensure_future(work(cancel))
     running: set = request.app.state.media_tasks
@@ -287,9 +297,8 @@ async def _meme(ctx: MediaContext, body: MemeIn, cancel: asyncio.Event) -> tuple
 async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tuple[bytes, bool]:
     hold = ctx.cache.holder()
     try:
-        async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(frames.still(ctx, p.item, p.t, wait_for_crop=True, cancel=cancel, hold=hold)) for p in body.panels]
-        results = [task.result() for task in tasks]
+        results = await together(frames.still(ctx, p.item, p.t, wait_for_crop=True, cancel=cancel, hold=hold)
+                                 for p in body.panels)
         panels = [(r.path, _boxes(p.boxes)) for r, p in zip(results, body.panels, strict=True)]
         async with ctx.gates.decode.enter():
             data = await asyncio.to_thread(compose_strip, panels, _style(body.style), width=body.width)
@@ -432,15 +441,22 @@ class _UploadStalled(MultiPartException):
     """No chunk arrived for `UPLOAD_IDLE_S` seconds."""
 
 
+class _UploadTooSlow(MultiPartException):
+    """The body averaged less than `UPLOAD_MIN_RATE` once `UPLOAD_GRACE_S` had passed, or took longer than `UPLOAD_MAX_S`."""
+
+
+_clock = time.monotonic        # a name of its own so a test can run minutes of upload in no time
+
+
 def _bounded(stream: Any, limit: int) -> Any:
     """The request body with a running byte count; reading stops with `_UploadTooLarge` past `limit`."""
     async def chunks() -> Any:
         seen = 0
         source = aiter(stream)
-        deadline = time.monotonic() + UPLOAD_TOTAL_S
+        started = _clock()
         while True:
             try:
-                chunk = await asyncio.wait_for(anext(source), max(0.0, min(UPLOAD_IDLE_S, deadline - time.monotonic())))
+                chunk = await asyncio.wait_for(anext(source), UPLOAD_IDLE_S)
             except StopAsyncIteration:
                 return
             except TimeoutError:
@@ -448,6 +464,9 @@ def _bounded(stream: Any, limit: int) -> Any:
             seen += len(chunk)
             if seen > limit:
                 raise _UploadTooLarge("The file is larger than 64 MB.")
+            elapsed = _clock() - started
+            if elapsed > UPLOAD_MAX_S or (elapsed > UPLOAD_GRACE_S and seen / elapsed < UPLOAD_MIN_RATE):
+                raise _UploadTooSlow("The upload is too slow.")
             yield chunk
     return chunks()
 
@@ -478,6 +497,8 @@ async def _read_upload(request: Request) -> FormData | Response:
         return _fail(413, "The file is larger than 64 MB.")
     except _UploadStalled:
         return _fail(408, "The upload stalled and was dropped.")
+    except _UploadTooSlow:
+        return _fail(408, "The upload is too slow (under 16 kB/s) and was dropped.")
     except MultiPartException as e:
         return _fail(422, f"The upload is not valid: {str(e.message).rstrip('.')}.")
 
@@ -678,7 +699,8 @@ async def cache_info(request: Request) -> Response:
     ctx = _ctx(request)
     usage, entries, saved = await asyncio.gather(asyncio.to_thread(ctx.cache.usage), asyncio.to_thread(ctx.cache.entries),
                                                  _db(request, history.usage))
-    return JSONResponse({"usage": usage, "entries": entries, "runner": ctx.runner.stats(), "saved": saved})
+    return JSONResponse({"usage": usage, "entries": entries, "runner": ctx.runner.stats(), "crops": ctx.crops.stats(),
+                         "saved": saved})
 
 
 @router.post("/api/cache/clear")

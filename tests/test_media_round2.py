@@ -127,16 +127,49 @@ async def test_an_accurate_request_during_background_detection_shares_it(tmp_pat
     assert len(fake.commands) == probe.CROP_SAMPLES
 
 
-# --- M3: one overall deadline for reading an upload body -----------------------------------------------------------------
+class SwappedFile(SlowSamples):
+    """SlowSamples that can also answer ffprobe, for a file that is replaced while a detection runs."""
 
-async def test_a_dripping_upload_hits_the_overall_deadline_and_frees_its_permit(env, monkeypatch) -> None:  # noqa: F811
-    client, app, _ = env
-    monkeypatch.setattr(api_media, "UPLOAD_IDLE_S", 5.0)       # every drip arrives well inside the idle timeout
-    monkeypatch.setattr(api_media, "UPLOAD_TOTAL_S", 0.6)
-    boundary = "bnd"
+    async def probe_json(self, args, **_kwargs) -> dict:
+        return {"streams": [{"codec_type": "video", "width": 640, "height": 360, "codec_name": "h264"}],
+                "format": {"duration": "8"}}
+
+
+async def test_a_request_for_a_replaced_file_does_not_join_the_old_files_detection(tmp_path: Path) -> None:
+    source = tmp_path / "media.bin"
+    source.write_bytes(b"x")
+    ctx = make_ctx(tmp_path, source)
+    old = MediaFacts(path=str(source), duration_ms=8000, width=640, height=360, fps=25.0, codec="h264",
+                     interlaced=False, sar=1.0, hdr="SDR", fingerprint=probe._fingerprint(source))
+    con = ctx.connect()
+    con.execute("INSERT INTO probe(item_id, fingerprint, facts, crop, probed_at) VALUES (1, ?, ?, NULL, 0)",
+                (old.fingerprint, json.dumps(asdict(old))))
+    con.close()
+    fake = SwappedFile()
+    ctx = replace(ctx, runner=fake)
+    first = asyncio.ensure_future(probe.crop(ctx, 1))
+    while not fake.commands:
+        await asyncio.sleep(0.01)
+    source.write_bytes(b"a longer, replaced file")             # another size: another fingerprint
+    second = asyncio.ensure_future(probe.crop(ctx, 1))
+    await asyncio.gather(first, second)
+    assert len(fake.commands) == 2 * probe.CROP_SAMPLES        # the replaced file was sampled on its own
+
+
+# --- M3: a body must keep a minimum average rate, however steadily it trickles ---------------------------------------------
+
+def _multipart(boundary: str) -> tuple[bytes, bytes]:
     head = (f'--{boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\nmeme\r\n'
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="x.png"\r\n'
             f'Content-Type: image/png\r\n\r\n').encode()
+    return head, f"\r\n--{boundary}--\r\n".encode()
+
+
+async def test_a_dripping_upload_is_ended_as_too_slow_and_frees_its_permit(env, monkeypatch) -> None:  # noqa: F811
+    client, app, _ = env
+    monkeypatch.setattr(api_media, "UPLOAD_IDLE_S", 5.0)       # every drip arrives well inside the idle timeout
+    monkeypatch.setattr(api_media, "UPLOAD_GRACE_S", 0.3)
+    head, _ = _multipart("bnd")
 
     async def body():
         yield head
@@ -144,14 +177,32 @@ async def test_a_dripping_upload_hits_the_overall_deadline_and_frees_its_permit(
             await asyncio.sleep(0.2)
             yield b"x"
 
-    r = await client.post("/api/saved", content=body(),
-                          headers={"content-type": f"multipart/form-data; boundary={boundary}"})
+    r = await client.post("/api/saved", content=body(), headers={"content-type": "multipart/form-data; boundary=bnd"})
     assert r.status_code == 408
+    assert "too slow" in r.json()["error"]
     assert app.state.media.gates.upload.inside == 0
-    monkeypatch.setattr(api_media, "UPLOAD_TOTAL_S", 120.0)
+    monkeypatch.undo()
     ok = await client.post("/api/saved", data={"kind": "meme"}, files={"file": ("x.png", _png(), "image/png")})
     assert ok.status_code == 201
 
+
+async def test_a_slow_but_steady_upload_longer_than_two_minutes_is_accepted(env, monkeypatch) -> None:  # noqa: F811
+    client, _, _ = env
+    now = [1000.0]
+    monkeypatch.setattr(api_media, "_clock", lambda: now[0])
+    head, tail = _multipart("bnd")
+    chunk = int(api_media.UPLOAD_MIN_RATE * 0.1 * 1.1)         # 10 % above the floor, one chunk per simulated 0.1 s
+
+    async def body():
+        yield head + _png()
+        for _ in range(1300):                                  # 130 s of simulated time
+            now[0] += 0.1
+            yield b"\0" * chunk
+        yield tail
+
+    r = await client.post("/api/saved", content=body(), headers={"content-type": "multipart/form-data; boundary=bnd"})
+    assert now[0] - 1000.0 > 120
+    assert r.status_code == 201, r.text
 
 # --- M4: a sweep starts when the last pin goes, not when one key's count does ------------------------------------------
 
@@ -261,3 +312,86 @@ async def test_a_still_requested_while_eviction_takes_its_entry_is_rendered_agai
     assert again.path.is_file() and again.path == first.path
     assert key in {e["key"] for e in ctx.cache.entries()}
     holder.release()
+
+
+# --- R4: the rate rule pinned from both sides, and a ceiling on one whole body ---------------------------------------------
+
+async def _post_steady(client, monkeypatch, rate_factor: float, seconds: float) -> tuple[int, dict]:
+    """A body that sends `rate_factor` times the minimum rate for `seconds` of simulated time (one chunk per 0.1 s)."""
+    now = [1000.0]
+    monkeypatch.setattr(api_media, "_clock", lambda: now[0])
+    head, tail = _multipart("bnd")
+    chunk = int(api_media.UPLOAD_MIN_RATE * 0.1 * rate_factor)
+
+    async def body():
+        yield head + _png()
+        for _ in range(int(seconds * 10)):
+            now[0] += 0.1
+            yield b"\0" * chunk
+        yield tail
+
+    r = await client.post("/api/saved", content=body(), headers={"content-type": "multipart/form-data; boundary=bnd"})
+    return r.status_code, r.json()
+
+
+async def test_a_body_just_under_the_rate_floor_is_dropped_and_frees_its_slot(env, monkeypatch) -> None:  # noqa: F811
+    client, app, _ = env
+    status, payload = await _post_steady(client, monkeypatch, 0.9, 30)
+    assert status == 408
+    assert "too slow" in payload["error"]
+    assert app.state.media.gates.upload.inside == 0
+
+
+async def test_a_body_just_above_the_rate_floor_is_accepted(env, monkeypatch) -> None:  # noqa: F811
+    client, _, _ = env
+    status, _ = await _post_steady(client, monkeypatch, 1.1, 30)
+    assert status == 201
+
+
+class _IdleCtx:
+    """What the drain asks of a context: whether any FFmpeg job is waiting."""
+
+    class runner:
+        @staticmethod
+        def stats() -> dict:
+            return {"waiting": 0}
+
+
+async def test_a_closed_crop_queue_starts_no_detection() -> None:
+    from plexiac.media.background import BackgroundCrops
+
+    started: list[int] = []
+
+    async def detect(_ctx, item_id: int) -> None:
+        started.append(item_id)
+
+    crops = BackgroundCrops()
+    await crops.close()
+    crops.request(_IdleCtx, 1, detect)              # a thumbnail that finished after the stop began
+    await asyncio.sleep(0.05)
+    assert started == [] and crops.stats() == {"queued": 0, "finished": 0}
+
+
+async def test_a_reopened_crop_queue_detects_again() -> None:
+    from plexiac.media.background import BackgroundCrops
+
+    started: list[int] = []
+
+    async def detect(_ctx, item_id: int) -> None:
+        started.append(item_id)
+
+    crops = BackgroundCrops()
+    await crops.close()
+    crops.reopen()
+    crops.request(_IdleCtx, 2, detect)
+    while crops.stats()["finished"] < 1:
+        await asyncio.sleep(0.01)
+    assert started == [2]
+
+
+async def test_a_body_above_the_floor_is_dropped_once_it_passes_fifteen_minutes(env, monkeypatch) -> None:  # noqa: F811
+    client, app, _ = env
+    status, payload = await _post_steady(client, monkeypatch, 1.1, 15 * 60 + 60)
+    assert status == 408
+    assert "too slow" in payload["error"]
+    assert app.state.media.gates.upload.inside == 0

@@ -24,6 +24,14 @@ plus a "Maintenance" section for upkeep that users do not see.
   lets keyboard users pass the filters.
 - History: every search you settle on is one entry. The first typed change after a settled page adds an entry, more
   typing edits that entry, and Enter settles it without adding another, so Back takes one press per search.
+  After Back from a scene (a page restored from the browser's cache), typing no longer overwrites the search you
+  left; the warming poll and "Try again" add no duplicate entries; the same search in a different encoding or
+  parameter order is still the same entry.
+- A "words close together" search reads far fewer transcripts: on a library of about 8,000 items a search for
+  three very common words went from about 4,700 transcripts and 1.3 to 5 s to about 350 transcripts and under
+  0.5 s. It follows one rule everywhere: every word inside one scene, with at most the set distance between the
+  first and the last word. A few results whose words were that close only across a scene gap are gone, and an item
+  no longer shows or counts looser windows.
 - Search-page thumbnails keep their exact frame but no longer wait for black-bar detection, which runs in the
   background with at most three samples queued. A page of never-opened items no longer fills the render queue or
   answers "busy" (four cold thumbnails took 7 to 9 s with one refused; now 2 to 4 s and none refused).
@@ -38,19 +46,34 @@ plus a "Maintenance" section for upkeep that users do not see.
   takes at most a third of the height.
 - After Cancel in the clip builder the notice says the clip below is the earlier one and scrolls into view; the
   Ctrl+Enter hint shows only with a mouse or keyboard; the clip range shows tenths of a second everywhere.
+- On a phone the builders' preview sits in a full-width solid band, so panels scroll under it and never show beside
+  or through it.
+- The scene picture dims and shows a moving line (a still one under reduced motion) while a new frame loads, and the
+  transcript heading is no longer left half under the pinned picture.
+- Share no longer leaves an old "Copied" message; a closed share sheet says "Not shared". The "Subtitles early or
+  late?" line states an active adjustment.
 
 ### Fixed (media, review round 2)
 
 - Black-bar detection counts each decoded frame once: a file whose samples all land on one keyframe stores no crop
   instead of a wrong one. It now also finds the bars of 10-bit sources (the black limit is scaled to the bit depth).
 - A cached picture that eviction takes at the same moment as a request is rendered again instead of answering 502.
-- An upload must arrive within 120 s overall (408 otherwise), so a slow trickle can no longer hold the upload slots.
+- An upload that only trickles is ended with 408, so it can no longer hold the upload slots.
 - Cache sweeps start only when the last pin is released, and an accurate still shares a running background
   black-bar detection instead of starting its own.
 - Dolby Vision profile 5 stills no longer start with a tone-map attempt that always fails, which halved their time.
 - RealMedia, MXF, DV, NUT, WTV, GXF, IVF and the raw video formats are accepted by the input format list again; a
   test decodes a generated file of each container through it.
 - A file whose frame size cannot be read is planned as the largest class (2160p, 10-bit, two decoder threads).
+- A strip whose panel fails (unknown item, cancelled, busy, a render error) answers with that panel's own error
+  instead of a 500.
+- Uploads are no longer cut off after a fixed 120 s: after a 10 s grace period a body must average at least
+  16 KiB/s, and "too slow" has its own message.
+- A file replaced during black-bar detection no longer joins the old file's detection.
+- Once a stop begins cancelling media work, new renders are refused with 503 and `Retry-After`.
+- `GET /api/cache` reports background black-bar detection counts under `crops`.
+- One upload body may take at most 15 minutes in total, whatever its rate.
+- Background black-bar detection is not started once a stop has begun.
 
 ### Maintenance
 

@@ -161,6 +161,16 @@ async def test_strip_image(env):
         assert r.status_code == 422 and "panels" in r.json()["error"]
 
 
+async def test_a_strip_panel_that_fails_answers_like_a_single_picture_would(env):
+    """One panel's failure is the answer for the whole strip, as its own error, never a 500."""
+    client, _, ids = env
+    panels = [{"item": ids["ok"], "t": 1000, "boxes": []}, {"item": 987654, "t": 1000, "boxes": []}]
+    r = await client.post("/api/strip", json={"panels": panels})
+    assert (r.status_code, r.json()) == (404, {"error": "There is no such item."})
+    r = await client.get("/api/strip", params={"item": 987654, "t": 0})
+    assert r.status_code == 404
+
+
 @pytest.mark.parametrize("fmt,mime", [("mp4", "video/mp4"), ("webp", "image/webp"), ("gif", "image/gif")])
 async def test_clip_in_each_format(env, fmt, mime):
     client, _, ids = env

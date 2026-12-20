@@ -194,3 +194,31 @@ async def test_copy_link_has_a_link_icon_and_the_timing_note_is_only_for_no_scri
     assert 'id="i-link"' in scene
     assert "<noscript> The buttons need scripts.</noscript>" in scene
     assert re.search(r'download="[^":]*\.jpg"', scene)           # the first file name has no colon
+
+
+# ---- W2, W3: never push the address the page is already on ---------------------------------------------------------
+
+async def test_a_redraw_of_the_address_the_page_is_on_never_adds_an_entry(site):
+    """The warming poll and "Try again" ask for the page's own address: the answer must replace, not push."""
+    here = {"HX-Current-URL": "http://x/search?q=ships"}
+    for state in (SETTLED, OPEN):
+        poll = await site.get("/search", params={"q": "ships"}, headers={**state, **here})
+        assert _where(poll)[0] == "replace" and _where(poll)[1].endswith(SHIPS)
+    typed = await site.get("/search", params={"q": "ships", "prefix": "1"}, headers={**SETTLED, **here})
+    assert _where(typed)[0] == "replace"
+
+
+async def test_the_same_search_in_another_encoding_or_order_is_still_the_same_search(site):
+    cases = [
+        ([("q", "*")], "http://x/search?q=*"),
+        ([("q", "a b")], "http://x/search?q=a%20b"),
+        ([("q", "ships")], "http://x/search?q=ships&page=1"),
+        ([("q", "ships")], "http://x/search?q=ships&prefix=1"),
+        ([("q", "ships"), ("f.kind", "episode")], "http://x/search?f.kind=episode&q=ships"),
+    ]
+    for params, current in cases:
+        resp = await site.get("/search", params=params, headers={**SETTLED, **ENTER, "HX-Current-URL": current})
+        assert _where(resp)[0] == "replace", current
+    other = await site.get("/search", params={"q": "ships"},
+                           headers={**SETTLED, **ENTER, "HX-Current-URL": "http://x/search?q=ship"})
+    assert _where(other)[0] == "push"

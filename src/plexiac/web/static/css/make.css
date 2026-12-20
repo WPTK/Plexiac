@@ -111,15 +111,23 @@
    The picture's width follows its own ratio (--ar-n, 16:9 until it has loaded), so text markers still line up. */
 :root:has(.make-form) { --preview-h: 38svh; }
 :root:has([data-make="strip"]) { --preview-h: 30svh; }
+.stage-band { display: contents; }
 .make .stage { inline-size: min(100%, calc(var(--preview-h) * var(--ar-n, 1.7778))); justify-self: center; max-block-size: none; }
 #make-notice { scroll-margin-block-end: calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--space-4)); }
 @media (max-width: 899.98px) {
   :root:has(.make-form) {
-    scroll-padding-block: calc(3.5rem + env(safe-area-inset-top) + var(--preview-h) + var(--space-4))
+    scroll-padding-block: calc(3.5rem + env(safe-area-inset-top) + var(--preview-h) + 2 * var(--space-2) + 1px + var(--space-4))
                           calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--space-4));
   }
   .make-stage, .make-pin { display: contents; }
-  .make .stage { position: sticky; inset-block-start: calc(3.5rem + env(safe-area-inset-top)); z-index: 5; }
+  /* The picture sits in a full-width solid band that sticks under the top bar, so what scrolls beneath it goes under a
+     header and never shows beside or through it (the picture itself is narrower than the screen). */
+  .stage-band {
+    position: sticky; inset-block-start: calc(3.5rem + env(safe-area-inset-top)); z-index: 5; display: grid;
+    background: var(--bg); border-block-end: 1px solid var(--line); padding-block: var(--space-2);
+    margin-inline: calc(-1 * var(--pad-start)) calc(-1 * var(--pad-end));
+    padding-inline: var(--pad-start) var(--pad-end);
+  }
 }
 @media (min-width: 900px) {
   :root:has(.make-form) { --preview-h: 44svh; }
@@ -132,7 +140,7 @@
 @media (max-height: 500px) {
   :root:has(.make-form), :root:has([data-make="strip"]) { --preview-h: 33svh; }
   :root:has(.make-form) { scroll-padding-block: calc(3.5rem + env(safe-area-inset-top) + var(--space-4)) calc(var(--nav-h) + env(safe-area-inset-bottom) + var(--space-4)); }
-  .make .stage { position: static; }
+  .stage-band { position: static; }
   .make-pin { position: static; }
 }
 

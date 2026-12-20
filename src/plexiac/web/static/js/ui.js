@@ -64,7 +64,7 @@ function clearOfBars(el) {
   const sticky = (node) => node && getComputedStyle(node).position === "sticky";
   const bar = document.querySelector(".topbar");
   if (sticky(bar)) top = Math.max(top, bar.getBoundingClientRect().bottom);
-  const stage = document.querySelector(".make .stage");
+  const stage = document.querySelector(".make .stage-band");
   if (sticky(stage)) top = Math.max(top, stage.getBoundingClientRect().bottom);
   const nav = document.querySelector(".nav");
   if (nav && getComputedStyle(nav).position === "fixed") {

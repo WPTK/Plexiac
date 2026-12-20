@@ -56,7 +56,7 @@
       </div>
       <div id="cues">{% include "_cues.html" %}</div>
       <details class="disclosure timing" id="timing" data-offset="{{ item.sub_offset_ms or 0 }}" data-url="{{ url('/api/items/' ~ item.id ~ '/offset') }}">
-        <summary>Subtitles early or late?{{ icon("chevron", "icon-sm") }}</summary>
+        <summary>Subtitles early or late?<span class="timing-now" id="timing-now">{% if item.sub_offset_ms %} {{ item.sub_offset_ms|offset_words|replace("Subtitles shown", "Shown") }}{% endif %}</span>{{ icon("chevron", "icon-sm") }}</summary>
         <div class="timing-body">
           <p class="timing-state" id="timing-state"><strong>{{ (item.sub_offset_ms or 0)|offset_words }}</strong></p>
           <div class="cluster" role="group" aria-label="Move the subtitles">

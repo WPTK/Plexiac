@@ -81,6 +81,17 @@ function dropped(root) {
   }
 }
 
+// A page restored from the back/forward cache comes back with whatever loads were in flight when it was frozen, and those
+// may never finish. Give every slot back, queue the pictures again and start only once the page is quiet.
+window.addEventListener("pageshow", (event) => {
+  if (!event.persisted) return;
+  unsettle();
+  for (const [img, controller] of [...running]) {
+    if (!queue.includes(img)) queue.push(img);
+    controller.abort();
+  }
+});
+
 // Watches the whole body for results coming and going, so replacing the results region (or the body itself) cannot
 // leave it watching a detached element.
 function start() {
