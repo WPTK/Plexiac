@@ -24,7 +24,7 @@ folder.
 | Index shape | **One document per episode or film (whole transcript)**, not one per subtitle line | Bake-off |
 | Facets | Item metadata in memory; counts computed from the list of matching items | Measured: 4-6 ms |
 | Typo tolerance | Correct words against the index's own vocabulary, then search the corrected phrase | Measured: 40 of 40 |
-| Crawl throttling | Slow or pause during Plex playback, optional quiet hours | To build in M1 |
+| Crawl throttling | Three reading speeds; slows down during Plex playback or when the machine is busy, never pauses by itself | Owner decision |
 | Subtitles | Sidecar and Plex-downloaded tracks through the Plex API; embedded text tracks read with FFmpeg in a throttled background pass; bitmap tracks skipped and reported | Verified against the live API |
 | Frames | FFmpeg, CPU only. Fast input seek, with hybrid seek (coarse seek before the input, exact seek after it) for interlaced and MPEG-2 sources where input seek alone lands on the wrong frame | M2 |
 | Colour | Tone mapping for HDR10 and HLG. Dolby Vision profile 5 gets a best-effort conversion with a plain fallback and a label, never a failed render | M2 |
