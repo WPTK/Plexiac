@@ -59,7 +59,7 @@ async def test_no_integer_in_any_route_gives_a_500(env):
     client, app, *_ = env
     cases = _whole_params(app)
     assert len(cases) > 30
-    for method, path, kind, name in cases:
+    for method, path, _kind, name in cases:
         for value in HUGE:
             url = path
             query = {}
@@ -144,7 +144,7 @@ async def upload(client, **fields):
 
 
 async def test_saving_with_bad_params_is_a_422_that_names_the_field(env):
-    client, app, item, _ = env
+    client, _app, item, _ = env
     for params in ('{"t": "x"}', '{"t": 1e30}', '{"panels": [1]}', '{"boxes": []}', "[1]", "{", "[" * 3000,
                    json.dumps({"panels": [{"t": 1}] * 5}), json.dumps({"t": 1, "pad": "x" * 5000})):
         r = await upload(client, params=params)

@@ -6,6 +6,7 @@ JSON API routes use (`web/api.py`, `web/api_plex.py`); nothing here goes over HT
 """
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -200,26 +201,38 @@ async def setup_server_save(request: Request) -> Response:
         await api_plex.choose_server(_as_json(request, {"uri": uri}))
     except ApiError as e:
         return await _server_page(request, 200, {e.field or "uri": e.message}, uri)
+    failed = await _refresh_libraries(request)          # the next step shows the list this fetches
+    if failed:
+        return await _libraries_page(request, 200, refresh_error=failed)
     return _redirect(request, "/setup/libraries")
 
 
 # -- 3. libraries --
 
+async def _refresh_libraries(request: Request) -> str | None:
+    """Ask Plex for the library list and store it. Only a POST calls this; a page load never reaches Plex. Returns a
+    plain-words message when it failed."""
+    app = request.app
+    if app.state.sync["running"]:
+        return None
+    try:
+        client = app.state.client_factory()
+        try:
+            await sync_libraries(app.state.con, client, _noop_sync)
+        finally:
+            if hasattr(client, "aclose"):
+                await client.aclose()
+    except Exception:   # any failure is reported in plain words without its text, which could carry an address
+        return "Plexiac could not get the list of libraries from your Plex server. Check that it is running, then try again."
+    return None
+
+
 async def _libraries_page(request: Request, status_code: int = 200, error: str | None = None,
                           refresh_error: str | None = None, enabled: set[int] | None = None) -> Response:
+    """Shows what is stored. Refreshing from Plex is its own POST."""
     if not _configured(request):
         return _redirect(request, "/setup/connect")
     app = request.app
-    if not app.state.sync["running"]:
-        try:
-            client = app.state.client_factory()
-            try:
-                await sync_libraries(app.state.con, client, _noop_sync)
-            finally:
-                if hasattr(client, "aclose"):
-                    await client.aclose()
-        except Exception:   # any failure is reported in plain words without its text, which could carry an address
-            refresh_error = "Plexiac could not get the list of libraries from your Plex server. Check that it is running, then try again."
     libs = (await api.list_libraries(request))["libraries"]
     for lib in libs:
         lib["on"] = (lib["id"] in enabled) if enabled is not None else lib["enabled"]
@@ -234,6 +247,17 @@ async def _libraries_page(request: Request, status_code: int = 200, error: str |
 @router.get("/setup/libraries", response_class=HTMLResponse)
 async def setup_libraries(request: Request) -> Response:
     return await _libraries_page(request)
+
+
+@router.post("/setup/libraries/refresh")
+async def setup_libraries_refresh(request: Request) -> Response:
+    await _read_form(request)
+    if not _configured(request):
+        return _redirect(request, "/setup/connect")
+    failed = await _refresh_libraries(request)
+    if failed:
+        return await _libraries_page(request, 200, refresh_error=failed)
+    return _redirect(request, "/setup/libraries")
 
 
 @router.post("/setup/libraries")
@@ -291,25 +315,37 @@ def _parse_mappings(form: dict[str, str]) -> tuple[list[list[str]], dict[int, di
 
 
 async def _files_ctx(request: Request, form: dict[str, str] | None = None,
-                     errors: dict[int, dict[str, str]] | None = None, test: bool = True) -> dict[str, Any]:
+                     errors: dict[int, dict[str, str]] | None = None, test: bool = False,
+                     stored: bool = False) -> dict[str, Any]:
+    """`test` opens a sample file per library now (a POST only). `stored` lists what the last test left, with no
+    outside work; with neither, no results are listed."""
     con = request.app.state.con
     saved = settings.get(con, "path_mappings")
     results = []
+    last = getattr(request.app.state, "path_report", None) or {}
+    if stored and not test:
+        for lib in con.execute("SELECT id, title, locations, path_ok FROM library WHERE enabled = 1 AND path_ok IS NOT NULL "
+                               "ORDER BY title"):
+            folders = json.loads(lib["locations"])
+            results.append(last.get(lib["id"]) or {"title": lib["title"], "file": "", "readable": bool(lib["path_ok"]),
+                                                    "folder": folders[0] if folders else ""})
     if test:
         report = (await run_in_threadpool(api.check_library_paths, request))["libraries"]
         libs = {r["id"]: r for r in con.execute("SELECT id, enabled, locations FROM library")}
-        import json as _json
+        request.app.state.path_report = last = {}
         for r in report:
             lib = libs.get(r["library_id"])
             if lib is None or not lib["enabled"]:
                 continue
             plex_path = r["plex_path"] or ""
-            folders = _json.loads(lib["locations"])
+            folders = json.loads(lib["locations"])
             folder = next((f for f in folders if plex_path.startswith(f)), None) or (folders[0] if folders else "")
             results.append({"title": r["title"], "file": _basename(plex_path), "readable": r["readable"], "folder": folder})
+            last[r["library_id"]] = results[-1]
     rows = _mapping_rows(form, saved)
     first_bad = next((r["folder"] for r in results if not r["readable"]), "")
-    return {"results": results, "rows": rows, "row_errors": errors or {}, "all_ok": bool(results) and all(r["readable"] for r in results),
+    has_libraries = con.execute("SELECT 1 FROM library WHERE enabled = 1 LIMIT 1").fetchone() is not None
+    return {"results": results, "has_libraries": has_libraries, "rows": rows, "row_errors": errors or {}, "all_ok": bool(results) and all(r["readable"] for r in results),
             "suggest": first_bad if not any(not r["remove"] for r in rows) else ""}
 
 
@@ -317,7 +353,16 @@ async def _files_ctx(request: Request, form: dict[str, str] | None = None,
 async def setup_files(request: Request) -> Response:
     if not _configured(request):
         return _redirect(request, "/setup/connect")
-    return _setup(request, "setup_files.html", 4, **await _files_ctx(request))
+    return _setup(request, "setup_files.html", 4, **await _files_ctx(request, stored=True))
+
+
+@router.post("/setup/files/test")
+async def setup_files_test(request: Request) -> Response:
+    await _read_form(request)
+    if not _configured(request):
+        return _redirect(request, "/setup/connect")
+    await _files_ctx(request, test=True)
+    return _redirect(request, "/setup/files")
 
 
 @router.post("/setup/files")
@@ -325,11 +370,13 @@ async def setup_files_save(request: Request) -> Response:
     form = await _read_form(request)
     pairs, errors = _parse_mappings(form)
     if errors:
-        return _setup(request, "setup_files.html", 4, 200, **await _files_ctx(request, form, errors, test=False))
+        return _setup(request, "setup_files.html", 4, 200, **await _files_ctx(request, form, errors, stored=True))
     try:
         await api.put_settings(_as_json(request, {"path_mappings": pairs}))
     except ApiError as e:
-        return _setup(request, "setup_files.html", 4, 200, **await _files_ctx(request, form, {0: {"plex": e.message}}, test=False))
+        return _setup(request, "setup_files.html", 4, 200, **await _files_ctx(request, form, {0: {"plex": e.message}},
+                                                                              stored=True))
+    await _files_ctx(request, test=True)                # "Save and test again": the new mapping is tried now
     return _redirect(request, "/setup/files")
 
 

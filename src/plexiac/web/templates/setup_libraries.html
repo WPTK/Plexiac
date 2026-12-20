@@ -15,8 +15,8 @@
 {% if sync_failed %}<div class="notice notice-danger" role="alert">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">The first read did not finish</span><span>Plexiac could not finish reading your libraries. Press Continue to try again.</span></div></div>{% endif %}
 {% if sync_done and not sync_failed %}<div class="notice notice-ok" role="status">{{ icon("check") }}<div class="notice-body"><span class="notice-title">Your libraries are read</span><span>{{ items_found }} titles found.</span></div></div>{% endif %}
 {% if not libraries %}
-<div class="empty">{{ icon("status", "icon-lg") }}<h2>No video libraries found</h2><p>Plex did not list any movie or TV libraries. Add one in Plex, then try again.</p>
-  <div class="cluster"><a class="btn btn-primary" href="{{ url('/setup/libraries') }}">Try again</a><a class="btn" href="{{ url('/setup/server') }}">Back</a></div></div>
+<div class="empty">{{ icon("status", "icon-lg") }}<h2>No libraries yet</h2><p>Plexiac has not got a list of libraries from Plex yet. Press Refresh from Plex to ask. If the list stays empty, add a movie or TV library in Plex first.</p>
+  <form class="cluster" method="post" action="{{ url('/setup/libraries/refresh') }}"><button class="btn btn-primary" type="submit">Refresh from Plex</button><a class="btn" href="{{ url('/setup/server') }}">Back</a></form></div>
 {% else %}
 <form class="form" method="post" action="{{ url('/setup/libraries') }}">
   <fieldset{% if error %} aria-describedby="lib-err"{% endif %}>
@@ -32,6 +32,10 @@
     <a class="btn" href="{{ url('/setup/server') }}">Back</a>
     <button class="btn btn-primary" type="submit">Continue</button>
   </div>
+</form>
+<form class="cluster" method="post" action="{{ url('/setup/libraries/refresh') }}">
+  <button class="btn" type="submit">Refresh from Plex</button>
+  <span class="muted">Use this after adding a library in Plex.</span>
 </form>
 {% endif %}
 {% endif %}

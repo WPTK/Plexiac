@@ -162,6 +162,12 @@ async def test_whole_wizard_with_posts_only(site):
     r = await c.get("/setup/files")
     html = clean(r)
     page_ok(html)
+    assert "Not checked yet" in html and "weekend.mkv" not in html      # a page load tests nothing
+    tested = await c.post("/setup/files/test")
+    assert tested.status_code == 303 and tested.headers["location"] == "/setup/files"
+    r = await c.get("/setup/files")
+    html = clean(r)
+    page_ok(html)
     assert "weekend.mkv" in html and PLEX_FILES + "/weekend" not in html      # the file name only
     assert "Cannot open the file" in html and "Plex says the files are in" in html
     half = await c.post("/setup/files", data={"map_plex_0": PLEX_FILES, "map_local_0": ""})
@@ -500,3 +506,45 @@ async def test_form_pages_keep_the_origin_header_on_same_site_posts(site, path):
     """Chromium sends `Origin: null` for a form POST under `Referrer-Policy: no-referrer`, which the origin guard
     refuses. These pages relax the policy to same-origin so their plain forms work."""
     assert '<meta name="referrer" content="same-origin">' in (await site.get(path)).text
+
+
+async def test_setup_pages_only_show_what_is_stored(site):
+    """S4: loading a setup page never calls Plex and never opens a media file; the buttons are POSTs."""
+    c = site
+    await c.post("/setup/connect/pin")
+    form = {"pin": "5", "code": "ABCD"}
+    await c.post("/setup/connect/check", data=form)
+    await c.post("/setup/connect/check", data=form)
+    await c.get("/setup/server")
+    chosen = await c.post("/setup/server", data={"uri": "http://192.0.2.10:32400"})
+    assert chosen.status_code == 303                       # choosing the server fetched the libraries
+    con = c.app.state.con
+    assert con.execute("SELECT COUNT(*) FROM library").fetchone()[0] == 2
+
+    def forbidden(*a, **k):
+        raise AssertionError("a page load reached Plex")
+    real_factory = c.app.state.client_factory
+    c.app.state.client_factory = forbidden
+    con.execute("DELETE FROM library")
+    empty = await c.get("/setup/libraries")
+    assert empty.status_code == 200 and "Refresh from Plex" in empty.text
+    assert con.execute("SELECT COUNT(*) FROM library").fetchone()[0] == 0     # a GET did not rewrite the table
+    c.app.state.client_factory = real_factory
+    r = await c.post("/setup/libraries/refresh")
+    assert r.status_code == 303 and r.headers["location"] == "/setup/libraries"
+    assert con.execute("SELECT COUNT(*) FROM library").fetchone()[0] == 2
+    shown = await c.get("/setup/libraries")
+    assert "Refresh from Plex" in shown.text and shown.text.count('name="lib_') == 2
+    con.execute("UPDATE library SET enabled = 1, path_ok = NULL")
+    before = con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall()
+    from plexiac.plex import pathreport
+    real_report = pathreport.report
+    pathreport.report = forbidden
+    try:
+        page = await c.get("/setup/files")
+        assert page.status_code == 200 and "Test the files" in page.text
+    finally:
+        pathreport.report = real_report
+    assert con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall() == before
+    for path in ("/setup/libraries/refresh", "/setup/files/test"):
+        assert (await c.get(path)).status_code == 405

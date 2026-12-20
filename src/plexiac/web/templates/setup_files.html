@@ -4,13 +4,16 @@
 {% block heading %}Check the files{% endblock %}
 {% block step_body %}
 <p class="muted">Plexiac opens one video from each library to see whether it can reach your files. Media is only ever read; nothing is changed, moved or deleted.</p>
-{% if not results and not row_errors %}
+{% if not has_libraries and not row_errors %}
 <div class="empty">{{ icon("image", "icon-lg") }}<h2>No libraries to check</h2><p>Turn on at least one library first.</p><a class="btn" href="{{ url('/setup/libraries') }}">Back to libraries</a></div>
+{% elif not results and not row_errors %}
+<div class="empty">{{ icon("image", "icon-lg") }}<h2>Not checked yet</h2><p>Press Test the files to open one video from each library.</p>
+  <form class="cluster" method="post" action="{{ url('/setup/files/test') }}"><a class="btn" href="{{ url('/setup/libraries') }}">Back</a><button class="btn btn-primary" type="submit">Test the files</button></form></div>
 {% else %}
 {% if results %}{{ file_results(results) }}{% endif %}
 {% if all_ok %}
 <div class="notice notice-ok" role="status">{{ icon("check") }}<div class="notice-body"><span class="notice-title">All files can be opened</span></div></div>
-<div class="cluster"><a class="btn" href="{{ url('/setup/libraries') }}">Back</a><a class="btn btn-primary" href="{{ url('/setup/start') }}">Continue</a></div>
+<form class="cluster" method="post" action="{{ url('/setup/files/test') }}"><a class="btn" href="{{ url('/setup/libraries') }}">Back</a><button class="btn" type="submit">Test again</button><a class="btn btn-primary" href="{{ url('/setup/start') }}">Continue</a></form>
 {% else %}
 {% if results %}<div class="notice notice-warn" role="status">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">Some files cannot be opened</span><span>Plex and this machine may call the same folder by different names. Tell Plexiac how they match, then test again.</span></div></div>{% endif %}
 <form class="form" method="post" action="{{ url('/setup/files') }}">
@@ -18,7 +21,7 @@
   <div class="cluster">
     <a class="btn" href="{{ url('/setup/libraries') }}">Back</a>
     <button class="btn btn-primary" type="submit">Save and test again</button>
-    <a class="btn" href="{{ url('/setup/files') }}">Test again</a>
+    <button class="btn" type="submit" formaction="{{ url('/setup/files/test') }}">Test again</button>
   </div>
 </form>
 <p><a class="btn btn-link" href="{{ url('/setup/start') }}">Continue without fixing this</a></p>
