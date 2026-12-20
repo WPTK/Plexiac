@@ -28,7 +28,13 @@ Plex HTTP API ──> plex/sync ──> item rows ──> crawler ──> subtit
 ## `settings.py` (shared, small)
 
 `get(con, name)`, `set(con, name, value)`, `all(con)`, backed by `meta` rows with JSON values and a `DEFAULTS`
-dict. Each module adds its defaults there. Names used below are settings.
+dict. Each module adds its defaults there. Names used below are settings. `validate(name, value)` checks every
+setting (kind, bounds and shape) and `set` calls it, so nothing out of range reaches the database. `PUT /api/settings`
+checks every value first and answers 422 with the setting's name in `field`, changing nothing. Besides the
+crawler and search numbers: `default_theme` and `default_layout` must be ids from `web/themes.py`;
+`ffmpeg_workers` 1 to 8, `ffmpeg_threads` 1 to 16, `still_timeout_s` 5 to 120, `clip_timeout_s` 10 to 600,
+`cache_cap_mb` 100 to 200000, `still_height` 90 to 1080, `tonemap` one of `hable`, `mobius`, `reinhard`,
+`clip_max_s` a number from 1 to 60 for each of `gif`, `webp` and `mp4`, `auto_crop` true or false.
 
 ## `index/` : store, engine, ranking, facets, typo correction, cue locator
 
@@ -129,6 +135,14 @@ spaces), maps each to its cue with a binary search on `starts`, and rejects a ma
 `Occurrence` carries the start cue, the end cue, the start and end times (with the item's `sub_offset_ms`
 applied) and the display text of the cues involved. `locate_near` works one scene at a time: its window resets at a
 GAP token, so no near match spans a gap.
+
+Each `Occurrence` also says which characters matched, so a page can mark them without parsing HTML. `marks` is a list
+of `[start, end)` offsets into `text`; `cues` lists the cues involved, each with its own `seq`, `start_ms`, `end_ms`,
+`text` and `marks` (offsets into that cue's own text). A phrase that runs across cues gets one stretch per cue. A near
+match marks every wanted word. Offsets count UTF-16 code units, which is what JavaScript string indexes use
+(`textnorm.find_marks`, which re-reads the display text with the same folding as `norm_text`). When the words cannot
+be placed in the display text (for example, a line the indexer changed) the marks are empty and the text is shown
+unmarked.
 
 It has its own benchmark (`bench/`): time per item and per 20-item page.
 
@@ -266,7 +280,11 @@ class Crawler:
 - Lane `api` (small downloads) drains first, then lane `embedded` (reads whole files).
 - Throttle settings and defaults: `slow_at_streams` 1, `pause_at_streams` 3, `pause_on_transcode` true,
   `slow_readrate` 16 (times real time), `idle_workers` 2, `quiet_hours` (a list of `HH:MM-HH:MM` ranges in
-  which the embedded lane does not run; empty by default), `sessions_poll_s` 20.
+  which the embedded lane does not run; empty by default), `sessions_poll_s` 20, `embedded_lane_enabled` true.
+- `embedded_lane_enabled` false: the crawler never claims embedded-lane jobs (reading subtitles inside video files),
+  and `GET /api/status` reports `crawler.embedded_lane_enabled` false and `crawler.embedded_lane_note`
+  "Reading subtitles inside video files is switched off." (null while on). The jobs stay pending and run when the
+  setting is turned back on; the api lane is not affected.
 - Sessions are polled on their own timer (`sessions_poll_s`) while a batch runs, not only when it starts. When the
   verdict gets stricter (run to slow, or to pause) the embedded extractions are cancelled (the FFmpeg process dies
   with the cancellation) and their jobs go back to `pending` without a failed attempt; api downloads already in
@@ -295,6 +313,46 @@ class Crawler:
   `GET /api/items/{id}/cues?around=<seq>`, `GET /api/status`, `GET /api/coverage`, `GET/PUT /api/settings`,
   `GET/POST/DELETE /api/presets`, `POST /api/crawler/pause|resume`, `POST /api/sync`.
 - Filters arrive as repeated query parameters: `f.show=A&f.show=B&f.genre=Comedy`.
+
+### `GET /api/search` response
+
+Query: `q`, `prefix` (true while typing), `page` (from 1), `page_size` (1 to 100), and `f.<facet>` filters. One
+call carries everything the search page draws; the page never makes a second call per hit.
+
+```jsonc
+{
+  "mode": "exact",              // exact | corrected | near | none
+  "used_text": "dont know",     // the words that were searched (after correction)
+  "corrected": [],              // [{"from": "typed", "to": "searched"}] when mode is "corrected"
+  "truncated": false,           // the query was longer than 200 characters or 32 words and was cut
+  "total_items": 2,
+  "total_occurrences": 3,       // null in "near" mode
+  "hits": [
+    {
+      "item_id": 7,
+      "occurrences": 2,         // how many times the query occurs in this item
+      "item": {"id": 7, "kind": "episode", "title": "Storm", "show_title": "Harbor Lights",
+               "season": 1, "episode": 3, "year": 2001},
+      "best": {                 // the first occurrence; null only if it could not be placed
+        "seq": 1, "seq_end": 1, "start_ms": 3000, "end_ms": 4500,
+        "text": "I don't know. I don't know at all.",
+        "marks": [[2, 12]],     // text[2:12] is "don't know"; offsets in UTF-16 code units
+        "cues": [{"seq": 1, "start_ms": 3000, "end_ms": 4500, "text": "I don't know. I don't know at all.",
+                  "marks": [[2, 12]]}]
+      },
+      "more": [                 // further occurrences, capped at 10; the page shows "+N more"
+        {"seq": 1, "seq_end": 1, "start_ms": 3000, "end_ms": 4500, "text": "...", "marks": [[16, 26]], "cues": ["..."]}
+      ]
+    }
+  ],
+  "facets": {"show": [["Harbor Lights", 2]], "genre": [["Drama", 2]]},   // [value, count] pairs per facet
+  "timings_ms": {"match": 1.2, "rank": 0.4, "facets": 0.3, "locate": 0.6, "total": 2.5}
+}
+```
+
+A match that runs across cues has `seq_end` greater than `seq`, `text` is the cue texts joined with one space, and
+each entry of `cues` has its own `marks`. `marks` on the occurrence itself are the same stretches as offsets into the
+joined `text`. Times include the item's subtitle offset.
 - `cli.py`: `plexiac serve`, `plexiac sync`, `plexiac index-status`.
 
 ## `bench/` : measurements that go in pull requests

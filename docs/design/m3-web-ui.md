@@ -188,8 +188,12 @@ the shortcuts in a dialog. Shortcuts never fire while typing in a field. Everyth
   takes a path from the client). Path mappings are edited through `PUT /api/settings`, which validates every setting
   (bounds, shapes, allowed values) and answers 422 with the setting's name.
 - **Housekeeping:** `GET /api/version` -> `{app, python, sqlite, ffmpeg: {available, version}}`. `GET /api/cache` and
-  `POST /api/cache/clear` answer 503 "media pipeline is not installed" until the media branch replaces them.
-  `/api/status` gains `search_ready`.
+  `POST /api/cache/clear` are the media branch's (`web/api_media.py`). `/api/status` gains `search_ready` and
+  `media_ready` (false until the media pipeline has started). Start-up order: database, security and proxy settings,
+  Plex connection state, searcher with its read connections and warm-up, media pipeline, crawler; shutdown runs in
+  reverse. A request that prefers HTML and is not under `/api/` gets 404 and 500 as a page (`templates/error.html`);
+  API paths keep `{"error": ...}`. `?download=1` on `/api/clip`, `/api/meme`, `/api/strip` and `/api/saved/{id}/file`
+  answers `Content-Disposition: attachment`; the default stays `inline`.
 - Search, items and coverage run in the threadpool on one read connection per thread; facets, the speller and the
   index are warmed in a background thread at start. Search queries are cut at 200 characters and 32 words and the
   result says `truncated`.

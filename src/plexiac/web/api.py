@@ -113,7 +113,8 @@ def cues(request: Request, item_id: int, around: int = 0, radius: int = 5) -> di
 @router.get("/api/status")
 async def status(request: Request) -> dict:
     return {"crawler": request.app.state.crawler.status(), "sync": request.app.state.sync,
-            "search_ready": request.app.state.search_ready.is_set()}
+            "search_ready": request.app.state.search_ready.is_set(),
+            "media_ready": bool(getattr(request.app.state, "media_ready", False))}
 
 
 @router.post("/api/crawler/pause")
@@ -292,7 +293,7 @@ def check_library_paths(request: Request) -> dict:
         con.close()
 
 
-# ---- setup, version, cache ---------------------------------------------------------------------------------------
+# ---- setup and version ---------------------------------------------------------------------------------------
 
 @router.get("/api/setup")
 async def setup_step(request: Request) -> dict:
@@ -313,16 +314,3 @@ async def version_info(request: Request) -> dict:
     from plexiac import sysinfo
     return {"app": version(), "python": sysinfo.python_version(), "sqlite": sysinfo.sqlite_version(),
             "ffmpeg": request.app.state.ffmpeg}
-
-
-_NO_PIPELINE = "The media pipeline is not installed in this build, so there is no cache to show or clear."
-
-
-@router.get("/api/cache")
-async def cache_status() -> Response:
-    raise ApiError(503, _NO_PIPELINE)    # shortcut: replaced when the media pipeline lands
-
-
-@router.post("/api/cache/clear")
-async def cache_clear() -> Response:
-    raise ApiError(503, _NO_PIPELINE)

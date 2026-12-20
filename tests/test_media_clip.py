@@ -229,7 +229,8 @@ def make_ctx(tmp_path: Path, source: Path, *, runner: Runner | None = None, dv5_
 
 def set_setting(ctx: MediaContext, name: str, value) -> None:
     con = ctx.connect()
-    settings.set(con, name, value)
+    # written as stored, so a test can use a value below what the settings page allows (a very short timeout)
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:" + name, json.dumps(value)))
     con.close()
 
 

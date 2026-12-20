@@ -200,7 +200,9 @@ class Searcher:
             total_occurrences=total_occurrences, hits=hits, facets=facet_counts,
             timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
                         "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,
-                        "total": (t_locate - t0) * ms}, truncated=truncated)
+                        "total": (t_locate - t0) * ms}, truncated=truncated,
+            corrected=[{"from": a, "to": b} for a, b in zip(words, match.words, strict=False) if a != b]
+            if match.mode == "corrected" else [])
 
     def _hit(self, item_id: int, match: _Match, prefix: bool, max_span: int, near_distance: int,
              more_per_item: int, engine_count: int | None = None) -> Hit | None:

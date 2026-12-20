@@ -93,3 +93,21 @@ def render(request: Request, template: str, status_code: int = 200, **ctx: Any) 
     base.update(ctx)
     html = env.get_template(template).render(**base)
     return HTMLResponse(html, status_code=status_code)
+
+
+ERROR_HEADINGS = {404: "Page not found", 500: "Something went wrong"}
+
+
+def wants_html(request: Request) -> bool:
+    """A browser page request: it prefers HTML and is not an API path. API paths always answer in JSON."""
+    path = request.url.path
+    root = (request.scope.get("root_path") or "").rstrip("/")
+    if root and path.startswith(root + "/"):
+        path = path[len(root):]
+    return "text/html" in request.headers.get("accept", "") and not path.startswith("/api/")
+
+
+def error_page(request: Request, status: int, message: str) -> HTMLResponse:
+    """The error shown in the page shell: one heading, a plain sentence and a way back to Search."""
+    heading = ERROR_HEADINGS.get(status, "That did not work")
+    return render(request, "error.html", status_code=status, title=heading, heading=heading, message=message)

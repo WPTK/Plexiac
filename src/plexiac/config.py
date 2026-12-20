@@ -48,22 +48,6 @@ def normalise_root_path(text: str | None) -> str:
     return f"/{path}" if path else ""
 
 
-def parse_trusted_proxies(text: str | None) -> tuple[str, ...]:
-    """Comma-separated addresses or CIDR ranges. An empty value means the default, loopback only."""
-    items = tuple(x.strip() for x in (text or "").split(",") if x.strip())
-    for item in items:
-        try:
-            ipaddress.ip_network(item, strict=False)
-        except ValueError:
-            raise ValueError(f"PLEXIAC_TRUSTED_PROXIES: '{item}' is not an address or a range like 10.0.0.0/8.") from None
-    return items or ("127.0.0.1", "::1")
-
-
-def normalise_root_path(text: str | None) -> str:
-    path = (text or "").strip().strip("/")
-    return f"/{path}" if path else ""
-
-
 def load() -> Config:
     env = os.environ.get
     return Config(

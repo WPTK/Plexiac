@@ -35,6 +35,14 @@ plus a "Maintenance" section for upkeep that users do not see.
   for state-changing requests, and proxy header support from trusted addresses only (`PLEXIAC_TRUSTED_PROXIES`,
   `PLEXIAC_ROOT_PATH`).
 - Every setting is validated (bounds and shapes); a bad value answers 422 with the setting's name.
+- A setting, `embedded_lane_enabled`, that stops the crawler from reading subtitles inside video files; the status
+  page says so while it is off.
+- Search hits say which characters matched (offsets, per cue when a phrase runs across cues) and which words were
+  corrected, so the page needs no second call per hit.
+- `?download=1` on `/api/clip`, `/api/meme`, `/api/strip` and `/api/saved/{id}/file` makes the browser save the file,
+  with a readable name; memes and strips now have one too.
+- Pages answer errors with a page in the app's own shell (a request that prefers HTML); API paths keep the JSON shape.
+- `/api/status` reports `media_ready`.
 
 ### Fixed
 

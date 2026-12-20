@@ -278,10 +278,12 @@ def _clean_name(text: str, limit: int = 120) -> str:
     return re.sub(r"\s+", " ", text)[:limit].strip(" .") or "clip"
 
 
-def _disposition(name: str) -> str:
+def _disposition(name: str, download: bool = False) -> str:
+    """`inline` shows the file in the page; `attachment` (the Save button, `?download=1`) makes the browser save it."""
     ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode() or "clip"
     ascii_name = re.sub(r'[^\w .\-]', "", ascii_name) or "clip"
-    return f"inline; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
+    kind = "attachment" if download else "inline"
+    return f"{kind}; filename=\"{ascii_name}\"; filename*=UTF-8''{quote(name)}"
 
 
 def _stamp(ms: int) -> str:
@@ -290,31 +292,34 @@ def _stamp(ms: int) -> str:
         else f"{seconds // 60:02d}m{seconds % 60:02d}s"
 
 
-def _image(data: bytes, approximate: bool, name: str | None = None) -> Response:
+def _image(data: bytes, approximate: bool, name: str, download: bool) -> Response:
     headers = _approx({"Cache-Control": "private, no-store"}, approximate)
-    if name:
-        headers["Content-Disposition"] = _disposition(name)
+    headers["Content-Disposition"] = _disposition(f"{_clean_name(name)}.jpg", download)
     return Response(data, media_type=JPEG, headers=headers)
 
 
 @router.post("/api/meme")
-async def meme(request: Request, body: MemeIn) -> Response:
+async def meme(request: Request, body: MemeIn, download: bool = False) -> Response:
     async def work(cancel: asyncio.Event) -> Response:
         data, approximate = await _meme(_ctx(request), body, cancel)
-        return _image(data, approximate)
+        label = await _db(request, lambda con: _item_label(con, body.item))
+        return _image(data, approximate, f"{label or 'meme'} {_stamp(body.t)}", download)
     return await _serve(request, work)
 
 
 @router.post("/api/strip")
-async def strip_image(request: Request, body: StripIn) -> Response:
+async def strip_image(request: Request, body: StripIn, download: bool = False) -> Response:
     async def work(cancel: asyncio.Event) -> Response:
         data, approximate = await _strip(_ctx(request), body, cancel)
-        return _image(data, approximate)
+        first = body.panels[0]
+        label = await _db(request, lambda con: _item_label(con, first.item))
+        return _image(data, approximate, f"{label or 'strip'} strip {_stamp(first.t)}", download)
     return await _serve(request, work)
 
 
-def _clip_response(result: clips.ClipResult, fmt: str, label: str | None, start: int) -> Response:
-    headers = {"Content-Disposition": _disposition(f"{_clean_name(f'{label or 'clip'} {_stamp(start)}')}.{fmt}"),
+def _clip_response(result: clips.ClipResult, fmt: str, label: str | None, start: int, download: bool) -> Response:
+    headers = {"Content-Disposition": _disposition(f"{_clean_name(f'{label or 'clip'} {_stamp(start)}')}.{fmt}",
+                                                   download),
                "X-Plexiac-Attempts": str(result.attempts),
                "X-Plexiac-Over-Budget": "1" if result.over_budget else "0",
                "Cache-Control": "private, no-store"}
@@ -323,11 +328,11 @@ def _clip_response(result: clips.ClipResult, fmt: str, label: str | None, start:
 
 
 @router.post("/api/clip")
-async def clip(request: Request, body: ClipIn) -> Response:
+async def clip(request: Request, body: ClipIn, download: bool = False) -> Response:
     async def work(cancel: asyncio.Event) -> Response:
         result = await _clip(request, body, cancel)
         label = await _db(request, lambda con: _item_label(con, body.item))
-        return _clip_response(result, body.format, label, body.start)
+        return _clip_response(result, body.format, label, body.start, download)
     return await _serve(request, work)
 
 
@@ -474,7 +479,7 @@ async def saved_get(request: Request, saved_id: int) -> Response:
 
 
 @router.get("/api/saved/{saved_id}/file")
-async def saved_file(request: Request, saved_id: int) -> Response:
+async def saved_file(request: Request, saved_id: int, download: bool = False) -> Response:
     cfg = _ctx(request).cfg
     try:
         entry, path = await _db(request, lambda con: history.get(con, cfg, saved_id))
@@ -482,7 +487,7 @@ async def saved_file(request: Request, saved_id: int) -> Response:
         return _fail(404, "There is no such saved item.")
     if not path.is_file():
         return _fail(404, "The saved file is missing.")
-    headers = {"Content-Disposition": _disposition(f"{_clean_name(entry['title'])}{path.suffix}"),
+    headers = {"Content-Disposition": _disposition(f"{_clean_name(entry['title'])}{path.suffix}", download),
                "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
     return FileResponse(path, media_type=entry["mime"], headers=headers)
 

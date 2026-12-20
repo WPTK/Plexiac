@@ -30,6 +30,7 @@ VOCAB_EVERY = 200            # refresh the typo vocabulary after this many newly
 RATE_WINDOW_S = 300
 EXTRACT_TIMEOUT_S = 1800.0
 LANES = ("api", "embedded")
+EMBEDDED_OFF = "Reading subtitles inside video files is switched off."
 
 
 from plexiac.plex.connection import PlexNotConfigured  # noqa: E402,F401  (stays importable from here)
@@ -111,6 +112,7 @@ class Crawler:
             self._done.popleft()
         con = self._con or self._con_factory()
         try:
+            embedded_on = settings.get(con, "embedded_lane_enabled")
             lanes = {lane: {"pending": 0, "running": 0, "done": 0, "failed": 0} for lane in LANES}
             for lane, state, n in con.execute("SELECT lane, state, COUNT(*) FROM job GROUP BY lane, state"):
                 lanes[lane][state] = n
@@ -120,7 +122,9 @@ class Crawler:
         current = next(iter(self._active.items()), None)
         return {"state": self._state, "reason": self._reason,
                 "current": {"item_id": current[0], "title": current[1]} if current else None,
-                "lanes": lanes, "errors": self._errors, "items_per_minute": round(len(self._done) * 60 / RATE_WINDOW_S, 1)}
+                "lanes": lanes, "embedded_lane_enabled": embedded_on,
+                "embedded_lane_note": None if embedded_on else EMBEDDED_OFF,
+                "errors": self._errors, "items_per_minute": round(len(self._done) * 60 / RATE_WINDOW_S, 1)}
 
     # -- main loop -----------------------------------------------------------------------------------------------
 
@@ -167,7 +171,8 @@ class Crawler:
                 return await asyncio.sleep(self._tick_s)
         await self._poll_sessions(s)
         decision = self._decision(s)
-        lanes = [lane for lane, ok in (("api", decision.api), ("embedded", decision.action != "pause")) if ok]
+        lanes = [lane for lane, ok in (("api", decision.api),
+                                       ("embedded", decision.action != "pause" and s["embedded_lane_enabled"])) if ok]
         n = 1 if decision.action == "slow" else int(s["idle_workers"])
         jobs: list[Claim] = []
         for lane in lanes:

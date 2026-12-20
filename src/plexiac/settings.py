@@ -27,6 +27,7 @@ DEFAULTS: dict[str, Any] = {
     "idle_workers": 2,
     "quiet_hours": [],                 # ["18:00-23:30", ...]: the embedded lane does not run in these ranges
     "sessions_poll_s": 20,
+    "embedded_lane_enabled": True,     # false: the crawler never reads subtitles inside video files (needs FFmpeg runs)
     # media
     "ffmpeg_workers": 3,               # FFmpeg processes allowed to run at once
     "ffmpeg_threads": 4,               # decoder threads per process
@@ -66,7 +67,16 @@ BOUNDS: dict[str, tuple[float, float]] = {
     "slow_readrate": (1, 1000),
     "idle_workers": (1, 16),
     "sessions_poll_s": (1, 3600),
+    "ffmpeg_workers": (1, 8),
+    "ffmpeg_threads": (1, 16),
+    "still_timeout_s": (5, 120),
+    "clip_timeout_s": (10, 600),
+    "cache_cap_mb": (100, 200_000),
+    "still_height": (90, 1080),
 }
+
+CLIP_FORMATS = ("gif", "webp", "mp4")
+CLIP_MAX_S = (1, 60)
 
 
 def validate(name: str, value: Any) -> Any:
@@ -88,6 +98,21 @@ def validate(name: str, value: Any) -> Any:
         from plexiac.crawler.throttle import parse_range
         for text in value:
             parse_range(text)      # ValueError with a plain message
+    if name in ("default_theme", "default_layout"):
+        from plexiac.web import themes
+        allowed = themes.THEME_IDS if name == "default_theme" else themes.LAYOUT_IDS
+        if value not in allowed:
+            raise ValueError(f"{name} must be one of: {', '.join(sorted(allowed))}.")
+    if name == "tonemap":
+        from plexiac.media.chains import CURVES
+        if value not in CURVES:
+            raise ValueError(f"tonemap must be one of: {', '.join(sorted(CURVES))}.")
+    if name == "clip_max_s":
+        low, high = CLIP_MAX_S
+        if builtins.set(value) != builtins.set(CLIP_FORMATS) or not builtins.all(
+                isinstance(v, int | float) and not isinstance(v, bool) and low <= v <= high for v in value.values()):
+            raise ValueError(f"clip_max_s needs a number of seconds from {low} to {high} for each of "
+                             f"{', '.join(CLIP_FORMATS)}.")
     if name == "path_mappings":
         ok = isinstance(value, list) and builtins.all(
             isinstance(m, list | tuple) and len(m) == 2 and builtins.all(isinstance(x, str) and x.strip() for x in m)

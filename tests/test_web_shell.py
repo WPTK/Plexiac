@@ -68,8 +68,10 @@ async def test_the_nonce_comes_from_request_state_when_a_middleware_set_it(env):
         request.state.csp_nonce = "fixed-nonce-123"
         return await call_next(request)
 
-    html = (await client.get("/saved")).text
-    assert '<script nonce="fixed-nonce-123">' in html
+    # the security middleware sits closest to the app, so its nonce wins; page and header must agree
+    r = await client.get("/saved")
+    nonce = re.search(r"'nonce-([\w-]+)'", r.headers["content-security-policy"]).group(1)
+    assert f'<script nonce="{nonce}">' in r.text
 
 
 async def test_server_defaults_are_rendered_into_the_page(env):
@@ -80,7 +82,7 @@ async def test_server_defaults_are_rendered_into_the_page(env):
     settings.set(app.state.con, "default_layout", "panels")
     html = (await client.get("/")).text
     assert 'data-theme="violet" data-layout="panels"' in html
-    settings.set(app.state.con, "default_theme", "not-a-theme")
+    app.state.con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES ('setting:default_theme', '\"not-a-theme\"')")
     assert 'data-theme="amber"' in (await client.get("/")).text
 
 

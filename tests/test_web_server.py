@@ -368,11 +368,6 @@ def test_ffmpeg_lookup_failure_is_reported(monkeypatch):
     sysinfo.ffmpeg_info.cache_clear()
 
 
-async def test_cache_endpoints_are_stubs(env):
-    for r in (await env.client.get("/api/cache"), await env.client.post("/api/cache/clear")):
-        assert r.status_code == 503 and "media pipeline is not installed" in r.json()["error"]
-
-
 async def test_status_reports_search_ready(env):
     async with asyncio.timeout(5):
         while not (await env.client.get("/api/status")).json()["search_ready"]:

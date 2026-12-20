@@ -12,16 +12,12 @@ from typing import Any
 
 from plexiac import settings
 from plexiac.config import Config
-from plexiac.plex.sync import SAMPLE_FILES, map_path
+from plexiac.plex.sync import SAMPLE_FILES, local_path
 
 
-def _mapped(plex_path: str, mappings: list[tuple[str, str]], media_root: Path) -> Path:
-    # shortcut: repeats sync._local; switch to the shared path helper once it lands from the M1 branch.
-    path = map_path(plex_path, mappings) or Path(plex_path)
-    return path if path.anchor else media_root / path
-
-
-def _readable(path: Path, directory: bool) -> bool:
+def _readable(path: Path | None, directory: bool) -> bool:
+    if path is None:                    # outside the allowed folders: never opened
+        return False
     try:
         if directory:
             return path.is_dir()
@@ -42,10 +38,10 @@ def report(con: sqlite3.Connection, cfg: Config) -> list[dict[str, Any]]:
         samples, directory = [r["f"] for r in rows], False
         if not samples:
             samples, directory = json.loads(lib["locations"])[:SAMPLE_FILES], True
-        chosen: tuple[str, Path] | None = None
+        chosen: tuple[str, Path | None] | None = None
         readable = False
         for plex_path in samples:
-            local = _mapped(plex_path, mappings, cfg.media_root)
+            local = local_path(cfg, mappings, plex_path)
             if chosen is None:
                 chosen = (plex_path, local)       # reported when none is readable: the first one tried
             if _readable(local, directory):
@@ -55,5 +51,5 @@ def report(con: sqlite3.Connection, cfg: Config) -> list[dict[str, Any]]:
             con.execute("UPDATE library SET path_ok = ? WHERE id = ?", (int(readable), lib["id"]))
         out.append({"library_id": lib["id"], "title": lib["title"],
                     "plex_path": chosen[0] if chosen else None,
-                    "mapped_path": str(chosen[1]) if chosen else None, "readable": readable})
+                    "mapped_path": str(chosen[1]) if chosen and chosen[1] else None, "readable": readable})
     return out
