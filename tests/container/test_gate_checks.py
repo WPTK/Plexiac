@@ -28,14 +28,17 @@ def smp(ffn=0, ffprobe=0, app=100, oom=0, ts=None):
 class FakeSampler:
     """Quacks like gate.Sampler: ignores the time filter, so a sample's own `ts` is the only thing the code can judge."""
 
-    def __init__(self, samples, alive=True):
+    def __init__(self, samples, alive=True, first=None):
         self.samples = samples
         self._alive = alive
+        self._first = first             # an event to wait for before a sample is handed out
 
     def since(self, t):
         return list(self.samples)
 
     def wait_for(self, pred, after, timeout):
+        if self._first is not None:
+            assert self._first.wait(10), "the fake app never answered"
         return next((s for s in self.samples if pred(s)), None)
 
     def alive(self):
@@ -142,7 +145,7 @@ def app_socket(free_port):
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", free_port))
     srv.listen(4)
-    state = {"reply": False}
+    state = {"reply": False, "replied": threading.Event()}
     conns = []
 
     def serve():
@@ -152,6 +155,7 @@ def app_socket(free_port):
                 conns.append(c)
                 if state["reply"]:
                     c.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    state["replied"].set()
         except OSError:
             pass
     threading.Thread(target=serve, daemon=True).start()
@@ -172,7 +176,7 @@ def test_cancel_with_only_ffprobe_alive_proves_nothing(make_gate, app_socket):
 def test_cancel_after_the_response_already_arrived_proves_nothing(make_gate, app_socket):
     g = make_gate()
     app_socket["reply"] = True
-    g.sampler = FakeSampler([smp(ffn=1)])
+    g.sampler = FakeSampler([smp(ffn=1)], first=app_socket["replied"])      # the answer is sent before the check
     g.step("cancel", g.cancel)
     assert g.c["cancel_had_live_ffmpeg"]["ok"] is False and "already answered" in g.c["cancel_had_live_ffmpeg"]["detail"]
     assert "ffmpeg_after_cancel" not in g.m
