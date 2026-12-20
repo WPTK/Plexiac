@@ -10,6 +10,7 @@ import contextlib
 import json
 import re
 import sqlite3
+import time
 import unicodedata
 import uuid
 from collections.abc import Awaitable, Callable
@@ -41,6 +42,7 @@ UPLOAD_LIMIT = 64 * 1024 * 1024
 UPLOAD_OVERHEAD = 1_000_000            # multipart framing and the small fields, on top of the file
 UPLOAD_MAX_FIELDS = 8
 UPLOAD_IDLE_S = 20.0                   # a body that sends nothing for this long is dropped (408)
+UPLOAD_TOTAL_S = 120.0                # the whole body must arrive within this, however steadily it trickles (408)
 UPLOAD_CHUNK = 1024 * 1024
 MAX_BOXES = 6
 MAX_TEXT = 300
@@ -434,9 +436,10 @@ def _bounded(stream: Any, limit: int) -> Any:
     async def chunks() -> Any:
         seen = 0
         source = aiter(stream)
+        deadline = time.monotonic() + UPLOAD_TOTAL_S
         while True:
             try:
-                chunk = await asyncio.wait_for(anext(source), UPLOAD_IDLE_S)
+                chunk = await asyncio.wait_for(anext(source), max(0.0, min(UPLOAD_IDLE_S, deadline - time.monotonic())))
             except StopAsyncIteration:
                 return
             except TimeoutError:

@@ -73,6 +73,7 @@ class DiskCache:
         self._removing: set[str] = set()       # keys whose file is being deleted: a pin of them fails
         self._writing: dict[str, int] = {}     # keys a `put` is replacing: eviction leaves them alone
         self._sweep: threading.Thread | None = None
+        self._sweeps = 0
         self.directory.mkdir(parents=True, exist_ok=True)
 
     def key(self, *parts) -> str:
@@ -97,8 +98,10 @@ class DiskCache:
             if not path.is_file():
                 con.execute("DELETE FROM cache_entry WHERE key = ?", (key,))
                 return None
-            con.execute("UPDATE cache_entry SET last_used = ? WHERE key = ?", (self._tick(), key))
-            return path
+            # A hit only when this touch matched the row: one that eviction has just taken is gone, and its file with it.
+            touched = con.execute("UPDATE cache_entry SET last_used = ? WHERE key = ? AND path = ?",
+                                  (self._tick(), key, row["path"])).rowcount
+            return path if touched == 1 else None
         finally:
             con.close()
 
@@ -150,7 +153,8 @@ class DiskCache:
     def reserve(self, key: str) -> None:
         """Count a pin on `key` at once, in memory only (safe on the event loop), whether or not the entry exists yet.
         Eviction skips the key from now on, including from the moment a `put` stores it. A key whose file is being
-        deleted right now is fine: its row is already gone, so the caller renders it again and `put` waits for the
+        deleted right now is fine: eviction may still own it (its row may not be deleted yet), but `get` reports a
+        hit only when its own touch matched the row, so the caller renders it again, and `put` waits for the
         deletion to finish. Pair with `unpin`."""
         with self._cond:
             self._pins[key] = self._pins.get(key, 0) + 1
@@ -194,10 +198,15 @@ class DiskCache:
                 self._pins[key] = left
                 return
             self._pins.pop(key, None)
-            if self._sweep is not None and self._sweep.is_alive():
+            if self._pins or (self._sweep is not None and self._sweep.is_alive()):
                 return
+            self._sweeps += 1
             self._sweep = threading.Thread(target=self._sweep_if_over, name="cache-sweep", daemon=True)
             self._sweep.start()
+
+    def stats(self) -> dict:
+        """Counters for tests and the admin page: sweeps started so far."""
+        return {"sweeps": self._sweeps}
 
     def _sweep_if_over(self) -> None:
         try:
