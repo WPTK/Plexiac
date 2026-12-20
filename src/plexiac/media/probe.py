@@ -10,7 +10,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from plexiac.media import knobs
+from plexiac.media import admission, knobs
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import FFmpegError, Runner
 from plexiac.models import MediaFacts
@@ -19,6 +19,7 @@ INTERLACED_ORDERS = frozenset({"tt", "bb", "tb", "bt"})
 DV_BY_COMPATIBILITY = {1: "DV-HDR10", 4: "DV-HLG", 6: "DV-HDR10", 2: "DV-SDR"}   # bl_signal_compatibility_id
 
 CROP_SAMPLES = 8                 # single keyframes, spread through the file
+CROP_THREADS = 2                 # decoder threads for one keyframe: more only multiplies frame buffers
 CROP_BOUND_S = 12                # input bound of one sample: about one keyframe interval, never the rest of the file
 CROP_MIN_AGREE = 3               # samples whose rectangle matches the answer
 CROP_TOLERANCE = 4               # pixels an edge may differ from the answer and still count as agreeing
@@ -140,9 +141,9 @@ async def _sample(runner: Runner, f: MediaFacts, index: int) -> tuple[int, int, 
     """The picture's rectangle (x, y, w, h) in the keyframe at or before one position (`-noaccurate_seek`: a long
     keyframe interval cannot leave a position without one), or None when the frame has no usable rectangle. A failed run raises: a sample that did not run is not a vote for "no bars"."""
     start = f.duration_ms * (index + 1) / (CROP_SAMPLES + 1) / 1000
-    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), "-i", f.path, "-an", "-sn", "-dn",
+    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), "-threads", str(CROP_THREADS), "-i", f.path, "-an", "-sn", "-dn",
             "-frames:v", "1", "-vf", CROP_FILTER, "-f", "null", "-"]
-    out = await runner.run(args, timeout_s=20, key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
+    out = await runner.run(args, weight_mb=admission.estimate_mb(f, kind="crop", threads=CROP_THREADS), timeout_s=20, key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
     found = _last_crop(out.decode("utf-8", "replace"))
     if found is None:
         return None
