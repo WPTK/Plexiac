@@ -171,20 +171,33 @@ the shortcuts in a dialog. Shortcuts never fire while typing in a field. Everyth
 - **Media API** as listed in the M2 contract (`/api/frame`, `/api/strip`, `/api/meme`, `/api/clip`,
   `/api/saved...`), each handler passing a cancel event set on client disconnect; `Busy` becomes 429 with
   `Retry-After`; `ETag` and `Cache-Control: private` on images.
-- **Plex connection:** `POST /api/plex/pin` -> `{id, code, link}`; `GET /api/plex/pin/{id}` -> `{done}` (the
-  token is stored server-side and never returned by any endpoint); `GET /api/plex/servers`;
-  `POST /api/plex/server` (`{uri}` from the list, or `{url, token}` typed in), validated by asking the server
-  who it is; `GET /api/plex/state` -> `{configured, server_name, version}`. Environment variables still win.
-- **Libraries and paths:** `GET /api/libraries`, `PUT /api/libraries/{id}` (`enabled`),
-  `POST /api/paths/check` -> per library `{plex_path, mapped_path, readable}` (never lists directories).
-- **Housekeeping:** `GET /api/cache`, `POST /api/cache/clear`, `GET /api/version`.
-- Search runs off the event loop on a per-thread read connection; facets, vocabulary and the file cache are
-  warmed at start so the first search is not the slow one.
+- **Plex connection** (built; see `web/api_plex.py`). The address and token are saved in the data directory
+  database (`meta` keys `plex:url`, `plex:token`, `plex:server`; never in `/api/settings`) and
+  `PLEXIAC_PLEX_URL` plus `PLEXIAC_PLEX_TOKEN` win when both are set. `POST /api/plex/pin` -> `{id, code, link}`;
+  `GET /api/plex/pin/{id}` -> `{done}` (the account token stays in memory for 10 minutes and is never returned);
+  `GET /api/plex/servers` -> `{servers: [{name, owned, connections: [{uri, local, relay}]}]}`, owned servers first and
+  local addresses first; `POST /api/plex/server` (`{uri}` from that list, using the server's own access token, or
+  `{url, token}` typed in) asks the server who it is before saving and answers 422 with `field` when it cannot;
+  `GET /api/plex/state` -> `{configured, source, url, server_name, version, plex_token_set}`;
+  `DELETE /api/plex/server` forgets the saved connection and keeps the index. Errors are `{error, field?}`.
+- **Setup state:** `GET /api/setup` -> `{step}`, one of `connect`, `libraries`, `files`, `done`, computed from the
+  database; the pages do not decide this themselves.
+- **Libraries and paths:** `GET /api/libraries` -> `{libraries: [{id, title, kind, enabled, items, indexed, path_ok,
+  synced_at}]}`; `PUT /api/libraries/{id}` (`{enabled}`); `POST /api/paths/check` -> `{libraries: [{library_id, title,
+  plex_path, mapped_path, readable}]}`, one sample file per library opened read-only (never lists directories, never
+  takes a path from the client). Path mappings are edited through `PUT /api/settings`, which validates every setting
+  (bounds, shapes, allowed values) and answers 422 with the setting's name.
+- **Housekeeping:** `GET /api/version` -> `{app, python, sqlite, ffmpeg: {available, version}}`. `GET /api/cache` and
+  `POST /api/cache/clear` answer 503 "media pipeline is not installed" until the media branch replaces them.
+  `/api/status` gains `search_ready`.
+- Search, items and coverage run in the threadpool on one read connection per thread; facets, the speller and the
+  index are warmed in a background thread at start. Search queries are cut at 200 characters and 32 words and the
+  result says `truncated`.
 - **Headers:** a Content-Security-Policy (`default-src 'self'; img-src 'self' blob: data:; media-src 'self' blob:;
   script-src 'self' 'nonce-...'; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'`),
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. Static files are versioned by query string
   and cached for a year.
-- **Behind a proxy:** honour `X-Forwarded-Proto`, `X-Forwarded-Host` and a configured root path only from
+- **Behind a proxy** (`web/security.py`): honour `X-Forwarded-Proto`, `X-Forwarded-Host` and a configured root path only from
   trusted proxy addresses (`PLEXIAC_TRUSTED_PROXIES`, default loopback); every generated URL goes through one
   helper so a sub-path works.
 - Every state-changing request must carry a same-origin `Origin`/`Sec-Fetch-Site` (no login exists, so this is

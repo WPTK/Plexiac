@@ -22,3 +22,15 @@ plus a "Maintenance" section for upkeep that users do not see.
 - A JSON API (`/api/search`, items, cues, status, coverage, settings, presets, sync) and the command line
   `plexiac serve`, `plexiac sync` and `plexiac index-status`.
 - A search benchmark, `bench/search_bench.py`.
+- M3 server pieces for the web UI: Plex sign-in and server choice stored in the database (PIN flow, typed address,
+  disconnect), library and file-path checks, a setup-step endpoint, version and cache endpoints, search that runs
+  off the event loop with a warm-up at start, a Content-Security-Policy with a per-request nonce, a same-origin guard
+  for state-changing requests, and proxy header support from trusted addresses only (`PLEXIAC_TRUSTED_PROXIES`,
+  `PLEXIAC_ROOT_PATH`).
+- Every setting is validated (bounds and shapes); a bad value answers 422 with the setting's name.
+
+### Fixed
+
+- A changed or unreadable subtitle track now removes the item's old text from search in the same transaction.
+- Search queries are capped at 200 characters and 32 words; the match cache no longer outlives a vocabulary
+  refresh; the total and per-item occurrence counts follow one rule.
