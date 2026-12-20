@@ -35,6 +35,7 @@ from plexiac.media.paths import MediaMissing, MediaOutsideRoots
 from plexiac.media.runner import Busy, Cancelled, FFmpegError
 from plexiac.media.strip import compose_strip
 from plexiac.models import CaptionBox, CaptionStyle
+from plexiac.web.params import MAX_INT, MAX_PARAMS_CHARS, Whole, saved_params_problem, whole_or_none
 
 UPLOAD_LIMIT = 64 * 1024 * 1024
 UPLOAD_OVERHEAD = 1_000_000            # multipart framing and the small fields, on top of the file
@@ -100,16 +101,16 @@ Boxes = Annotated[list[BoxIn], Field(max_length=MAX_BOXES)]
 
 
 class MemeIn(BaseModel):
-    item: int = Field(ge=1)
-    t: int = Field(ge=0)
+    item: int = Field(ge=1, le=MAX_INT)
+    t: int = Field(ge=0, le=MAX_INT)
     boxes: Boxes = []
     style: StyleIn = StyleIn()
     height: int | None = Field(None, ge=H_MIN, le=H_MAX)
 
 
 class PanelIn(BaseModel):
-    item: int = Field(ge=1)
-    t: int = Field(ge=0)
+    item: int = Field(ge=1, le=MAX_INT)
+    t: int = Field(ge=0, le=MAX_INT)
     boxes: Boxes = []
 
 
@@ -120,9 +121,9 @@ class StripIn(BaseModel):
 
 
 class ClipIn(BaseModel):
-    item: int = Field(ge=1)
-    start: int = Field(ge=0)
-    end: int = Field(ge=0)
+    item: int = Field(ge=1, le=MAX_INT)
+    start: int = Field(ge=0, le=MAX_INT)
+    end: int = Field(ge=0, le=MAX_INT)
     format: Literal["mp4", "webp", "gif"]
     preset: Literal["discord", "universal", "small", "full"] = "universal"
     boxes: Boxes = []
@@ -232,7 +233,7 @@ def _approx(headers: dict[str, str], approximate: bool) -> dict[str, str]:
 # --- stills and previews ----------------------------------------------------------------------------------------
 
 @router.get("/api/frame")
-async def frame(request: Request, item: int = Query(ge=1), t: int = Query(ge=0),
+async def frame(request: Request, item: int = Query(ge=1, le=MAX_INT), t: int = Query(ge=0, le=MAX_INT),
                 h: int | None = Query(None, ge=H_MIN, le=H_MAX), accurate: bool = True) -> Response:
     async def work(cancel: asyncio.Event) -> Response:
         ctx = _ctx(request)
@@ -255,7 +256,7 @@ async def _frame_response(request: Request, result: frames.FrameResult) -> Respo
 
 
 @router.get("/api/strip")
-async def strip_preview(request: Request, item: int = Query(ge=1), t: int = Query(ge=0),
+async def strip_preview(request: Request, item: int = Query(ge=1, le=MAX_INT), t: int = Query(ge=0, le=MAX_INT),
                         span: int = Query(20000, ge=1000, le=120000), count: int = Query(9, ge=1, le=24),
                         h: int = Query(STRIP_PREVIEW_HEIGHT, ge=H_MIN, le=H_MAX)) -> Response:
     """Only the timestamps are computed here; the browser loads each frame from /api/frame."""
@@ -395,7 +396,7 @@ def _entry(row: dict) -> dict:
 
 @router.get("/api/saved")
 async def saved_list(request: Request, limit: int = Query(60, ge=1, le=200),
-                     before: int | None = Query(None, ge=1)) -> Response:
+                     before: int | None = Query(None, ge=1, le=MAX_INT)) -> Response:
     rows = await _db(request, lambda con: history.listing(con, limit=limit, before_id=before))
     return JSONResponse({"items": [_entry(r) for r in rows],
                          "next_before": rows[-1]["id"] if len(rows) == limit else None})
@@ -511,13 +512,19 @@ async def _save_upload_gated(request: Request) -> Response:
             return _fail(422, "The value for 'kind' is not valid: use meme, strip or clip.")
         if len(title) > 200:
             return _fail(422, "The value for 'title' is not valid: at most 200 characters.")
+        raw_params = str(form.get("params") or "{}")
+        if len(raw_params) > MAX_PARAMS_CHARS:
+            return _fail(422, f"The value for 'params' is not valid: at most {MAX_PARAMS_CHARS} characters.")
         try:
-            params = json.loads(str(form.get("params") or "{}"))
-            item = int(form["item"]) if form.get("item") else None
-        except ValueError:
-            return _fail(422, "The value for 'params' or 'item' is not valid.")
-        if not isinstance(params, dict):
-            return _fail(422, "The value for 'params' is not valid: it must be a JSON object.")
+            params = json.loads(raw_params)
+        except (ValueError, RecursionError):
+            return _fail(422, "The value for 'params' is not valid: it must be JSON.")
+        problem = saved_params_problem(params)
+        if problem:
+            return _fail(422, f"The value for 'params' is not valid: {problem}")
+        item = whole_or_none(form.get("item")) if form.get("item") else None
+        if form.get("item") and (item is None or item < 1):
+            return _fail(422, "The value for 'item' is not valid.")
         mime = (upload.content_type or "").split(";")[0].strip().lower()
         if mime not in history.EXTENSIONS:
             return _fail(415, "That file type cannot be saved.")
@@ -617,7 +624,7 @@ async def saved_create(request: Request) -> Response:
 
 
 @router.get("/api/saved/{saved_id}")
-async def saved_get(request: Request, saved_id: int) -> Response:
+async def saved_get(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
     try:
         entry, _ = await _db(request, lambda con: history.get(con, cfg, saved_id))
@@ -627,7 +634,7 @@ async def saved_get(request: Request, saved_id: int) -> Response:
 
 
 @router.get("/api/saved/{saved_id}/file")
-async def saved_file(request: Request, saved_id: int, download: bool = False) -> Response:
+async def saved_file(request: Request, saved_id: Whole, download: bool = False) -> Response:
     cfg = _ctx(request).cfg
     try:
         entry, path = await _db(request, lambda con: history.get(con, cfg, saved_id))
@@ -641,7 +648,7 @@ async def saved_file(request: Request, saved_id: int, download: bool = False) ->
 
 
 @router.get("/api/saved/{saved_id}/thumb")
-async def saved_thumb(request: Request, saved_id: int) -> Response:
+async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
     try:
         path: Path | None = await _db(request, lambda con: history.thumb(con, cfg, saved_id))
@@ -653,7 +660,7 @@ async def saved_thumb(request: Request, saved_id: int) -> Response:
 
 
 @router.delete("/api/saved/{saved_id}")
-async def saved_delete(request: Request, saved_id: int) -> Response:
+async def saved_delete(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
     if not await _db(request, lambda con: history.delete(con, cfg, saved_id)):
         return _fail(404, "There is no such saved item.")
@@ -677,7 +684,7 @@ async def cache_clear(request: Request) -> Response:
 
 
 @router.get("/api/items/{item_id}/media")
-async def item_media(request: Request, item_id: int) -> Response:
+async def item_media(request: Request, item_id: Whole) -> Response:
     """The few facts about the video file a page needs to step by exact frames."""
     async def work(cancel: asyncio.Event) -> Response:
         f = await probe.facts(_ctx(request), item_id)

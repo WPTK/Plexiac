@@ -24,6 +24,7 @@ from plexiac import settings
 from plexiac.media import clip as clips
 from plexiac.media import history
 from plexiac.web import api, api_media
+from plexiac.web.params import Whole, scene_time, whole_or_none
 from plexiac.web.render import error_page, render, url
 
 router = APIRouter()
@@ -195,7 +196,7 @@ async def _meme_response(request: Request, item: int | None, t: int, form: dict[
 
 
 @router.get("/make/meme", response_class=HTMLResponse)
-async def meme_page(request: Request, item: int | None = None, t: int = 0) -> HTMLResponse:
+async def meme_page(request: Request, item: Whole | None = None, t: Whole = 0) -> HTMLResponse:
     return await _meme_response(request, item, t)
 
 
@@ -207,11 +208,7 @@ async def meme_post(request: Request) -> HTMLResponse:
 
 # --- form fields (the page without scripts) -----------------------------------------------------------------------
 
-def _int(value: Any) -> int | None:
-    try:
-        return int(str(value))
-    except (TypeError, ValueError):
-        return None
+_int = whole_or_none
 
 
 def _float(value: Any, default: float, low: float, high: float) -> float:
@@ -223,7 +220,7 @@ def _float(value: Any, default: float, low: float, high: float) -> float:
 
 def _boxes_from_form(form: dict[str, Any], prefix: str = "") -> list[dict]:
     """Boxes are numbered: text-0, size-0, align-0, pos-0, x-0, y-0, text-1, ..."""
-    indexes = sorted({int(m.group(1)) for k in form if (m := re.fullmatch(rf"{prefix}text-(\d+)", k))})
+    indexes = sorted({int(m.group(1)) for k in form if (m := re.fullmatch(rf"{prefix}text-(\d{{1,3}})", k))})
     boxes = []
     for i in indexes[:api_media.MAX_BOXES]:
         position = form.get(f"{prefix}pos-{i}")
@@ -300,7 +297,7 @@ def _strip_panels(cues: list[dict], cue: dict | None, t: int) -> list[dict]:
 
 
 def _panels_from_form(form: dict[str, Any], limit: int) -> list[dict]:
-    indexes = sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"ptext-(\d+)", k))})
+    indexes = sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"ptext-(\d{1,3})", k))})
     out = []
     for i in indexes[:limit]:
         t = _int(form.get(f"pt-{i}")) or 0
@@ -334,7 +331,7 @@ async def _strip_response(request: Request, item: int | None, t: int, form: dict
 
 
 @router.get("/make/strip", response_class=HTMLResponse)
-async def strip_page(request: Request, item: int | None = None, t: int = 0) -> HTMLResponse:
+async def strip_page(request: Request, item: Whole | None = None, t: Whole = 0) -> HTMLResponse:
     return await _strip_response(request, item, t)
 
 
@@ -368,8 +365,8 @@ def clip_defaults(cues: list[dict], t: int, start: int | None, end: int | None, 
 
 
 @router.get("/make/clip", response_class=HTMLResponse)
-async def clip_page(request: Request, item: int | None = None, start: int | None = None, end: int | None = None,
-                    t: int | None = None) -> HTMLResponse:
+async def clip_page(request: Request, item: Whole | None = None, start: Whole | None = None, end: Whole | None = None,
+                    t: Whole | None = None) -> HTMLResponse:
     anchor = start if start is not None else (t or 0)
     data, failure = await _moment(request, item, anchor, CLIP_WINDOW)
     if failure:
@@ -425,7 +422,7 @@ def _saved_page(request: Request, before: int | None) -> tuple[list[dict], int |
 
 
 @router.get("/saved", response_class=HTMLResponse)
-async def saved_page(request: Request, before: int | None = None, deleted: int = 0) -> HTMLResponse:
+async def saved_page(request: Request, before: Whole | None = None, deleted: Whole = 0) -> HTMLResponse:
     entries, more = await run_in_threadpool(_saved_page, request, before)
     return render(request, "saved.html", title="Saved", nav="saved", entries=entries, more=more,
                   page_size=PAGE_SIZE, deleted=bool(deleted))
@@ -448,14 +445,14 @@ def _saved_one(request: Request, saved_id: int) -> dict | None:
 def _scene_link(request: Request, entry: dict) -> str | None:
     if not entry.get("item"):
         return None
-    params = entry.get("params") or {}
-    panels = params.get("panels")
-    t = params.get("t", params.get("start", panels[0].get("t") if panels else 0))
-    return f"{url(request, '/scene/' + str(entry['item']))}?t={int(t or 0)}"
+    t = scene_time(entry.get("params") or {})
+    if t is None:                       # a row saved before params were checked; no link beats a 500 page
+        return None
+    return f"{url(request, '/scene/' + str(entry['item']))}?t={t}"
 
 
 @router.get("/saved/{saved_id}", response_class=HTMLResponse)
-async def saved_item_page(request: Request, saved_id: int, confirm: int = 0) -> HTMLResponse:
+async def saved_item_page(request: Request, saved_id: Whole, confirm: Whole = 0) -> HTMLResponse:
     entry = await run_in_threadpool(_saved_one, request, saved_id)
     if entry is None:
         return error_page(request, 404, "That saved item is gone. It may have been deleted.")
@@ -465,7 +462,7 @@ async def saved_item_page(request: Request, saved_id: int, confirm: int = 0) -> 
 
 
 @router.post("/saved/{saved_id}/delete")
-async def saved_delete_page(request: Request, saved_id: int) -> Response:
+async def saved_delete_page(request: Request, saved_id: Whole) -> Response:
     """The delete form without scripts. It asks for `confirm=yes`; the page shows that form after Delete is pressed."""
     form = await request.form()
     if form.get("confirm") != "yes":

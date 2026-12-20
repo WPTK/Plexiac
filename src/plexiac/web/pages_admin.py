@@ -6,6 +6,7 @@ JSON API routes use (`web/api.py`, `web/api_plex.py`); nothing here goes over HT
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 from dataclasses import dataclass, field
@@ -21,6 +22,7 @@ from plexiac.crawler.sync_all import sync_libraries
 from plexiac.plex import connection
 from plexiac.web import api, api_plex
 from plexiac.web.api import ApiError
+from plexiac.web.params import Whole
 from plexiac.web.render import render, url
 
 router = APIRouter()
@@ -262,7 +264,7 @@ def _mapping_rows(form: dict[str, str] | None, saved: list[list[str]]) -> list[d
         rows = [{"plex": a, "local": b, "remove": False} for a, b in saved]
     else:
         rows = []
-        for i in sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"map_plex_(\d+)", k))}):
+        for i in sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"map_plex_(\d{1,3})", k))}):
             rows.append({"plex": form.get(f"map_plex_{i}", ""), "local": form.get(f"map_local_{i}", ""),
                          "remove": f"map_remove_{i}" in form})
         rows = [r for r in rows if r["plex"] or r["local"] or r["remove"]]
@@ -273,7 +275,7 @@ def _parse_mappings(form: dict[str, str]) -> tuple[list[list[str]], dict[int, di
     """The pairs to save and, per row index, the messages for the fields that are missing."""
     pairs: list[list[str]] = []
     errors: dict[int, dict[str, str]] = {}
-    indexes = sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"map_plex_(\d+)", k))})
+    indexes = sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"map_plex_(\d{1,3})", k))})
     row = 0
     for i in indexes:
         a, b = form.get(f"map_plex_{i}", "").strip(), form.get(f"map_local_{i}", "").strip()
@@ -522,8 +524,8 @@ async def status_cache_clear(request: Request) -> Response:
 
 
 @router.get("/status/coverage", response_class=HTMLResponse)
-async def coverage_page(request: Request, library: int | None = None, state: str | None = None,
-                        page: int = 1) -> Response:
+async def coverage_page(request: Request, library: Whole | None = None, state: str | None = None,
+                        page: Whole = 1) -> Response:
     if library is None or state is None:
         return _redirect(request, "/status")
     if state not in STATE_LABELS or page < 1:
@@ -682,6 +684,8 @@ def _parse_fields(fields: list[F], form: dict[str, str]) -> tuple[dict[str, Any]
         lo, hi, unit = _bounds_text(f)
         try:
             num = float(raw.strip())
+            if not math.isfinite(num):
+                raise ValueError(raw)
         except ValueError:
             errors[f.name] = "Enter a number."
             continue
@@ -714,7 +718,7 @@ def _assemble(fields: list[F], values: dict[str, Any]) -> dict[str, Any]:
 def _parse_quiet(form: dict[str, str]) -> tuple[list[str], list[dict[str, Any]], str | None]:
     """The ranges to store, the rows to show again and a message for the list."""
     rows, ranges, error = [], [], None
-    for i in sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"qh_from_(\d+)", k))}):
+    for i in sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"qh_from_(\d{1,3})", k))}):
         a, b = form.get(f"qh_from_{i}", "").strip(), form.get(f"qh_to_{i}", "").strip()
         remove = f"qh_remove_{i}" in form
         if remove or not (a or b):

@@ -16,6 +16,7 @@ from starlette.concurrency import run_in_threadpool
 
 from plexiac import models
 from plexiac.web import api
+from plexiac.web.params import Whole
 from plexiac.web.render import env, render, url
 
 log = logging.getLogger(__name__)
@@ -345,13 +346,13 @@ def _scene_data(request: Request, item_id: int, t: int) -> dict:
 
 
 @router.get("/scene/{item}", response_class=HTMLResponse)
-async def scene_page(request: Request, item: int, t: int = 0) -> HTMLResponse:
+async def scene_page(request: Request, item: Whole, t: Whole = 0) -> HTMLResponse:
     t = max(0, t)
     data = await run_in_threadpool(_scene_data, request, item, t)
     return render(request, "scene.html", title=data["item"]["title"], nav="search", **data)
 
 
 @router.get("/scene/{item}/cues", response_class=HTMLResponse)
-async def scene_cues(request: Request, item: int, t: int = 0) -> HTMLResponse:
+async def scene_cues(request: Request, item: Whole, t: Whole = 0) -> HTMLResponse:
     data = await run_in_threadpool(_scene_data, request, item, max(0, t))
     return render(request, "_cues.html", **data)

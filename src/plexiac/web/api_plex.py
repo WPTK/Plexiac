@@ -13,6 +13,7 @@ from fastapi import APIRouter, Request
 from plexiac.plex import auth, connection
 from plexiac.plex.client import PlexClient, PlexError
 from plexiac.web.api import ApiError, _con, _json_object
+from plexiac.web.params import Whole
 
 router = APIRouter()
 
@@ -48,7 +49,7 @@ async def start_pin(request: Request) -> dict:
 
 
 @router.get("/api/plex/pin/{pin_id}")
-async def poll_pin(request: Request, pin_id: int) -> dict:
+async def poll_pin(request: Request, pin_id: Whole) -> dict:
     app = request.app
     p = _pending(request)
     if pin_id not in p["pins"]:

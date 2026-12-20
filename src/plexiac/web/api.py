@@ -16,6 +16,7 @@ from plexiac import models, settings, version
 from plexiac.crawler.coverage import bucket_items, coverage
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.db import transaction
+from plexiac.web.params import Whole
 
 router = APIRouter()
 
@@ -65,7 +66,7 @@ async def healthz() -> dict[str, str]:
 
 
 @router.get("/api/search")
-def search(request: Request, q: str = "", prefix: bool = False, page: int = 1, page_size: int = 20,
+def search(request: Request, q: str = "", prefix: bool = False, page: Whole = 1, page_size: Whole = 20,
            exact: bool = False) -> dict:
     if page < 1 or not 1 <= page_size <= 100:
         raise ApiError(400, "page must be 1 or more and page_size between 1 and 100.")
@@ -86,7 +87,7 @@ def _item_row(con: sqlite3.Connection, item_id: int) -> sqlite3.Row:
 
 
 @router.get("/api/items/{item_id}")
-def item(request: Request, item_id: int) -> dict:
+def item(request: Request, item_id: Whole) -> dict:
     r = _item_row(_read(request), item_id)
     out = {k: r[k] for k in ("id", "kind", "title", "show_title", "season", "episode", "year", "air_date",
                              "duration_ms", "resolution", "hdr", "watched", "sub_state", "sub_source",
@@ -98,7 +99,7 @@ def item(request: Request, item_id: int) -> dict:
 
 
 @router.put("/api/items/{item_id}/offset")
-async def set_offset(request: Request, item_id: int) -> dict:
+async def set_offset(request: Request, item_id: Whole) -> dict:
     """The timing nudge: every cue of this item is shown `sub_offset_ms` later (or earlier, when negative)."""
     con = _con(request)
     body = await _json_object(request)
@@ -113,7 +114,7 @@ async def set_offset(request: Request, item_id: int) -> dict:
 
 
 @router.get("/api/items/{item_id}/cues")
-def cues(request: Request, item_id: int, around: int = 0, radius: int = 5) -> dict:
+def cues(request: Request, item_id: Whole, around: Whole = 0, radius: Whole = 5) -> dict:
     con = _read(request)
     r = _item_row(con, item_id)
     if not 0 <= radius <= 50:
@@ -146,8 +147,8 @@ async def crawler_resume(request: Request) -> dict:
 
 
 @router.get("/api/coverage")
-def coverage_report(request: Request, library: int | None = None, state: str | None = None,
-                    source: str | None = None, limit: int = 100, offset: int = 0) -> dict:
+def coverage_report(request: Request, library: Whole | None = None, state: str | None = None,
+                    source: str | None = None, limit: Whole = 100, offset: Whole = 0) -> dict:
     """Without `library` and `state`: the counts. With both: the items in that bucket."""
     con = _read(request)
     if library is None or state is None:
@@ -224,7 +225,7 @@ async def create_preset(request: Request) -> dict:
 
 
 @router.delete("/api/presets/{preset_id}", status_code=204)
-async def delete_preset(request: Request, preset_id: int) -> Response:
+async def delete_preset(request: Request, preset_id: Whole) -> Response:
     con = _con(request)
     with transaction(con):
         n = con.execute("DELETE FROM preset WHERE id = ?", (preset_id,)).rowcount
@@ -283,7 +284,7 @@ async def list_libraries(request: Request) -> dict:
 
 
 @router.put("/api/libraries/{library_id}")
-async def update_library(request: Request, library_id: int) -> dict:
+async def update_library(request: Request, library_id: Whole) -> dict:
     con = _con(request)
     body = await _json_object(request)
     unknown = [k for k in body if k != "enabled"]
