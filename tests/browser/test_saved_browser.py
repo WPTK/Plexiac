@@ -78,7 +78,9 @@ def test_the_cell_box_is_reserved_before_the_picture_arrives(page_phone, saved_a
     heights = [c.bounding_box()["height"] for c in page.locator("#wall .hit .pic").all()]
     assert all(h > 100 for h in heights), heights
     page.unroute("**/api/saved/*/thumb")
-    page.guard.problems[:] = []                      # the aborted loads are the point
+    # the aborted loads are the point; any other problem the page raised stays and fails the test
+    page.guard.problems[:] = [t for t in page.guard.problems if "/thumb" not in t and "ERR_FAILED" not in t
+                              and "Failed to load resource" not in t]
 
 
 def test_a_moving_piece_carries_the_gif_mark_and_nothing_else_does(page_phone, saved_app_url):
@@ -123,7 +125,9 @@ def test_show_more_works_without_script(browser, saved_app_url):
     page = context.new_page()
     try:
         page.goto(saved_app_url + "/", wait_until="domcontentloaded")
-        # (the previous test left 40 pieces)
+        clear(page)
+        for i in range(40):
+            make(page, title=f"P{i}", caption=f"C{i}")
         page.goto(saved_app_url + "/saved")
         assert page.locator("#wall .hit").count() == 36
         page.locator("#more").click()
@@ -238,6 +242,7 @@ def test_removing_goes_back_to_saved_says_removed_and_the_piece_is_gone(page_pho
     page.locator("#remove").get_by_role("button", name="Remove").click()
     page.wait_for_url(re.compile(r"/saved$"))
     expect(page.locator("#live")).to_have_text("Removed")
+    assert page.url == saved_app_url + "/saved", "?deleted= is gone from the address"
     assert page.locator(".notice:visible, [role=alert]:visible").count() == 0, "no banner"
     assert page.locator(f"a[href$='/saved/{made['picture']}']").count() == 0
     assert page.locator("#wall .hit").count() == 4
