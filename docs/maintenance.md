@@ -1,0 +1,175 @@
+# Maintenance cheat sheet
+
+Everyday jobs, each with the exact commands. Run them in the folder that holds your `compose.yaml` and `.env` (the
+"setup folder"). On Windows, use PowerShell. The examples use the data folder `/srv/plexiac-data` on Linux and
+`C:\plexiac-data` on Windows; use yours (it is the `PLEXIAC_DATA` line in `.env`).
+
+First time here? Start with the [install guide](install.md).
+
+## What is in the data folder
+
+| Item | What it holds | Can it be rebuilt? |
+|---|---|---|
+| `plexiac.db` (and `plexiac.db-wal`, `plexiac.db-shm`) | The search index, your Plex connection (including its token), your settings, the list of saved pictures, search presets | The search index part is rebuilt by reading Plex and your subtitles again (hours to days for a big library). **The rest cannot be rebuilt.** |
+| `saved/` | The pictures, strips and clips you saved to the gallery | **No.** |
+| `cache/` | Pictures and clips made on demand, kept so repeats are instant | Yes, cut again whenever needed. Safe to delete. |
+| `tmp/` | Scratch space for a picture being made | Yes. Emptied by Plexiac. |
+
+So a backup needs `plexiac.db*` and `saved/`. The simplest safe backup is the whole folder.
+
+## Update to a new version
+
+With `PLEXIAC_VERSION=latest` in `.env`:
+
+```
+docker compose pull
+docker compose up -d
+```
+
+`pull` downloads the newest image; `up -d` replaces the running container with it. Your data folder is untouched.
+Check it came back: `docker compose ps` shows `(healthy)`, and the footer of any page shows the new version.
+
+Back up first (below) before an update you cannot afford to lose; a new version may change the database in a way an
+older version cannot read.
+
+To stay on a version until you choose to move, put the full version in `.env`, for example
+`PLEXIAC_VERSION=2026.12.20.0123456789ab`. The list of versions, with what changed in each, is on the project's
+[releases page](https://github.com/WPTK/Plexiac/releases). To move, change the line and run the same two commands.
+
+## Roll back
+
+1. Stop it: `docker compose stop`
+2. Edit `.env`: set `PLEXIAC_VERSION` to the version that worked before (the releases page lists them).
+3. Start it: `docker compose up -d`
+
+If the update changed the database, the old version refuses to start: `docker compose logs --tail 5` shows
+`This data folder was last used by a newer version of Plexiac ...`, and your data stays as it was. Stop it
+again, and either go back to the newer version or restore the backup you took before the update (see "Back up and
+restore").
+
+## Back up and restore
+
+Stop Plexiac first, so the database is not being written while you copy it. The commands below run a tiny helper
+container to do the copying, so they work the same on Linux and Windows and need no administrator rights. They
+write `plexiac-data.tar.gz` into the folder you name after `-v ...:/backup`.
+
+**Linux: back up**
+
+```
+docker compose stop
+docker run --rm --user 0 -v /srv/plexiac-data:/data:ro -v /srv/backups:/backup --entrypoint tar ghcr.io/wptk/plexiac:latest -czf /backup/plexiac-data.tar.gz -C /data .
+docker compose start
+```
+
+(`/srv/backups` must exist. If you pinned a version in `.env`, use that version instead of `latest`.)
+
+**Windows (PowerShell): back up**
+
+```
+docker compose stop
+docker run --rm --user 0 -v C:/plexiac-data:/data:ro -v C:/backups:/backup --entrypoint tar ghcr.io/wptk/plexiac:latest -czf /backup/plexiac-data.tar.gz -C /data .
+docker compose start
+```
+
+**Restore** into an empty data folder (new machine, or after clearing the old one):
+
+```
+docker compose stop
+docker run --rm --user 0 -v /srv/plexiac-data:/data -v /srv/backups:/backup:ro --entrypoint tar ghcr.io/wptk/plexiac:latest -xzpf /backup/plexiac-data.tar.gz -C /data
+docker compose start
+```
+
+On Windows replace the two folders with `C:/plexiac-data` and `C:/backups`. The `p` in `-xzpf` keeps the file
+owners right, so no `chown` is needed afterwards.
+
+The backup contains your Plex token. Treat the file like a password.
+
+## Move to another machine
+
+1. On the old machine, back up as above and copy `plexiac-data.tar.gz` to the new machine.
+2. On the new machine, follow the [install guide](install.md) up to and including writing `.env` (step 3), but do
+   not start Plexiac yet.
+3. Restore the backup into the new data folder (above).
+4. Start it with `docker compose up -d`.
+5. Open it and go to **Settings, Files**: if your media sits at a different path on the new machine, fix the folder
+   mapping and press **Test the files**. If the Plex server has moved, change it under **Settings, Plex**.
+
+## Clear the cache
+
+Easiest: open **Status** and press **Clear cache**. Nothing breaks; pictures are cut again when asked for.
+
+From the command line, with Plexiac stopped:
+
+```
+docker compose stop
+docker run --rm --user 0 -v /srv/plexiac-data:/data --entrypoint sh ghcr.io/wptk/plexiac:latest -c "rm -rf /data/cache/*"
+docker compose start
+```
+
+(Windows: `-v C:/plexiac-data:/data`.) This never touches `saved/`.
+
+## Rebuild the index
+
+You rarely need this. When titles are added or changed in Plex, press **Sync now** on the **Status** page: Plexiac
+reads only what is new or changed. To read a title's subtitles again after you replaced them, **Sync now** also picks
+up the change.
+
+A full rebuild means starting the database from scratch. That also forgets your Plex connection, your settings and the
+list of saved pictures (the saved files stay in `saved/` but are no longer listed), so only do this when search itself
+is broken. Rename the old files rather than deleting them, so you can put them back:
+
+```
+docker compose stop
+sudo mv /srv/plexiac-data/plexiac.db /srv/plexiac-data/plexiac.db.old
+sudo mv /srv/plexiac-data/plexiac.db-wal /srv/plexiac-data/plexiac.db-wal.old
+sudo mv /srv/plexiac-data/plexiac.db-shm /srv/plexiac-data/plexiac.db-shm.old
+docker compose start
+```
+
+(`sudo` is needed because the data folder belongs to the container's user. `-wal` and `-shm` may not exist; skip a
+line that says "No such file".) Then go through the setup pages again.
+On Windows, rename those files in File Explorer with Plexiac stopped.
+
+## Read the logs
+
+```
+docker compose logs --tail 100
+```
+
+Add `-f` to follow it live (press Ctrl+C to stop following; Plexiac keeps running). Each line is a web request or a
+message from the indexer. To save the log to a file for a bug report: `docker compose logs --tail 500 > plexiac.log`.
+Before sharing it, remove anything you consider private: lines show the addresses of devices on your network.
+
+## Change the port
+
+1. Edit `.env`: set `PLEXIAC_PORT` to the new number, for example `PLEXIAC_PORT=7600`.
+2. Run `docker compose up -d`.
+3. Use the new number in the address (`http://127.0.0.1:7600`), and update the front's target if you have one.
+
+## Reset the Plex connection
+
+In Plexiac: **Settings, Plex, Disconnect**. This forgets the token and the chosen server, and sends you back to the
+sign-in page. Your index, settings and saved pictures stay. Then sign in again (or paste a new token).
+
+(If you put the connection in the container's environment instead of using the setup pages, Plexiac says it cannot be
+disconnected from the page; remove it where you set it.)
+
+If you only changed your Plex password, nothing is needed. If you revoked Plexiac's access on your Plex account page,
+disconnect and sign in again.
+
+## Remove everything
+
+This deletes Plexiac, its image and, last, all of its data. The media is never touched.
+
+```
+docker compose down
+docker image rm ghcr.io/wptk/plexiac:latest
+```
+
+(If you pinned a version, use it instead of `latest`; `docker image ls ghcr.io/wptk/plexiac` lists what is there.)
+Then delete the setup folder and, if you really want your saved pictures and index gone too, the data folder:
+
+- Linux: `sudo rm -r /srv/plexiac /srv/plexiac-data`
+- Windows: delete `C:\plexiac` and `C:\plexiac-data` in File Explorer.
+
+Take a backup of the data folder first if you might change your mind.

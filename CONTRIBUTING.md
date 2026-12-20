@@ -80,6 +80,43 @@ Plexiac uses [HashVer](https://miniscruff.github.io/hashver/): `YYYY.MM.DD.<12 h
 the commit date in UTC. The same string is the git tag, the container image tag and the version shown in the
 app footer. `scripts/hashver.sh` prints it.
 
+## Releasing
+
+A release is a tag pushed to `main`'s head. The `release` workflow (`.github/workflows/release.yml`) does the rest:
+it refuses a tag that is not exactly what `scripts/hashver.sh` prints for that commit, builds the image, runs the same
+checks as CI's container job, pushes `ghcr.io/wptk/plexiac:<version>` and `:latest`, and creates the GitHub release.
+Nothing is ever tagged by hand-typing a version.
+
+**The changelog convention.** `CHANGELOG.md` keeps unreleased work under `## Unreleased`, grouped as Added, Changed,
+Fixed, Removed, Security and Maintenance. A HashVer version is made from the commit's own hash, so a commit cannot
+contain its own version. So the tagged commit still says `## Unreleased`, and the release notes are exactly that
+section (`scripts/changelog.py notes`). The next commit renames the section to the version and date and opens a new,
+empty `## Unreleased` (`scripts/changelog.py cut`). A section with no bullet points refuses to release.
+
+**The steps** (a maintainer, on `main`, CI green, notes already merged under `## Unreleased`):
+
+```
+git switch main && git pull --ff-only
+V=$(sh scripts/hashver.sh)                       # the version of this exact commit, for example 2026.12.20.0123456789ab
+git tag "$V" && git push origin "$V"             # starts the release workflow; wait for it to finish
+git switch -c "docs/changelog-$V"                # after the release exists:
+python scripts/changelog.py cut CHANGELOG.md "$V" "$(echo "$V" | cut -c1-10 | tr . -)"
+git commit -am "docs: record release $V in the changelog" && git push -u origin HEAD   # open a pull request
+```
+
+If the workflow fails, fix the cause and run it again from the Actions page ("Run workflow", giving the same tag). A
+version that is already in the registry is never built or pushed again, so a second run cannot change an image people
+have pinned. Only the latest release moves the `latest` image tag, and only while the tagged commit is still the head
+of `main`.
+
+**Once, after the very first release.** GitHub makes a new container package private, and only the owner can change
+that, by hand. The workflow's last step fails until it is done, and says so. On GitHub open the package `plexiac`
+(the repository's Packages box), then Package settings, Change visibility, Public. Run the workflow again for the
+same tag: it rebuilds nothing and the last step passes.
+
+The changelog commit above merges with an empty `## Unreleased`: CI accepts that only when the section was emptied by
+`cut`, with the version heading straight after it.
+
 ## Licence
 
 By contributing you agree that your work is released under the MIT licence in `LICENSE`.

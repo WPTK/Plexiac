@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import itertools
 import json
+import subprocess
 
 import pytest
 
@@ -53,3 +54,60 @@ def test_tiny_demo_is_searchable(tmp_path):
         assert result.total_items >= 1 and result.hits, "a line of the demo dialogue should be found"
     finally:
         con.close()
+
+
+# ---- a library from real files (tiny generated ones; no network) --------------------------------------------------
+
+def _film(folder, stem: str, seconds: int = 20) -> None:
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", f"testsrc2=s=160x90:r=12:d={seconds}", "-f", "lavfi", "-i",
+                    f"sine=f=300:d={seconds}", "-c:v", "libx264", "-g", "12", "-keyint_min", "12", "-sc_threshold", "0", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", str(folder / f"{stem}.mp4")], check=True, capture_output=True)
+
+
+SRT = ("1\n00:00:01,000 --> 00:00:02,000\nFirst words here.\n\n2\n00:00:05,000 --> 00:00:06,000\nSecond line of talk.\n\n"
+       "3\n00:00:12,000 --> 00:00:13,500\nThird speech is later.\n\n")
+
+
+@pytest.mark.ffmpeg
+def test_library_from_real_files_with_a_language_sidecar_and_no_split(tmp_path):
+    src = tmp_path / "films"
+    src.mkdir()
+    _film(src, "one")
+    (src / "one.en.srt").write_text(SRT, encoding="utf-8")
+    (src / "films.json").write_text(json.dumps({"one": {"title": "A Real Film", "year": 2010, "credit": "(c) someone"}}), encoding="utf-8")
+    summary = demo.build(tmp_path / "d", from_dir=src)
+    assert summary["items"] == 1 and summary["cues"] == 3 and summary["media"] == str(src.resolve())
+    con = db.open_database(tmp_path / "d" / "plexiac.db")
+    try:
+        row = con.execute("SELECT kind, title, year, n_cues FROM item").fetchone()
+        assert tuple(row) == ("movie", "A Real Film", 2010, 3)
+        result = Searcher(con, SqliteTextIndex(con)).search("second line", {})
+        assert result.total_items == 1 and result.hits
+    finally:
+        con.close()
+
+
+@pytest.mark.ffmpeg
+def test_a_film_split_into_episodes_by_stream_copy(tmp_path):
+    src = tmp_path / "films"
+    src.mkdir()
+    _film(src, "one")
+    (src / "one.srt").write_text(SRT, encoding="utf-8")
+    (src / "films.json").write_text(json.dumps({"one": {"title": "Real Show", "show": "Real Show", "year": 2012, "episodes": [
+        {"title": "Part One", "start": 0, "end": 9}, {"title": "Part Two", "start": 9, "end": 20}]}}), encoding="utf-8")
+    before = (src / "one.mp4").stat().st_size
+    summary = demo.build(tmp_path / "d", from_dir=src)
+    media = tmp_path / "d" / demo.MEDIA_DIR
+    assert summary["items"] == 2 and summary["media"] == str(media)
+    assert sorted(p.name for p in media.iterdir()) == ["real-show-s01e01.mp4", "real-show-s01e02.mp4"]
+    assert (src / "one.mp4").stat().st_size == before, "the source film is never rewritten"
+    con = db.open_database(tmp_path / "d" / "plexiac.db")
+    try:
+        rows = con.execute("SELECT show_title, season, episode, title, n_cues FROM item ORDER BY episode").fetchall()
+        assert [tuple(r) for r in rows] == [("Real Show", 1, 1, "Part One", 2), ("Real Show", 1, 2, "Part Two", 1)]
+        late = Searcher(con, SqliteTextIndex(con)).search("third speech", {}).hits[0]
+        assert 2_000 <= late.best.start_ms <= 4_000, "the cue moved with its part (12 s in the film, 9 s into part two)"
+    finally:
+        con.close()
+    probe = demo._probe(media / "real-show-s01e02.mp4")
+    assert probe["codec"] == "h264" and 9 <= probe["duration_s"] <= 12

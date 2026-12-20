@@ -69,11 +69,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=COMMANDS)
     args = parser.parse_args(argv)
     cfg = config.load()
-    if args.command in ("serve", "sync"):
-        problem = startup.check_data_dir(cfg)
-        if problem:
-            print(problem, file=sys.stderr)
-            return startup.EX_CONFIG
+    problem = startup.check_data_dir(cfg) if args.command in ("serve", "sync") else None
+    problem = problem or db.schema_problem(cfg.db_path)       # every command opens the database
+    if problem:
+        print(problem, file=sys.stderr)
+        return startup.EX_CONFIG
     return COMMANDS[args.command](cfg)
 
 

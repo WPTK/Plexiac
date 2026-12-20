@@ -193,5 +193,9 @@ image scanning, a local real-media gate, and a machine-verified release gate rep
 
 1. Baseline pull request: contribution files, CI with attribution and secret guards, Actions lockfile.
 2. M1 Core Index & Search. 3. M2 Media Pipeline & Meme/GIF Engine. 4. M3 Web UI & Mobile Polish.
+   - M4 (deployment and first release), 2026-12-20: `compose.yaml`, `.env.example`, `release.yml`, the install guide
+     and maintenance sheet are written and the image and compose file were run on a Linux Docker host (healthy in
+     about 7 s, graceful stop, read-only root file system, media read-only). Not yet released; the first
+     deployment is a separate issue.
 5. **Gate 2**: benchmark results, desktop and mobile screenshots, FFmpeg timings, passing CI, deployment
    manifest. Nothing is installed or started on any host before this gate.

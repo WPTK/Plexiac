@@ -10,7 +10,9 @@ to work unless the data directory carries the marker file `build()` writes, so i
 """
 from __future__ import annotations
 
+import glob
 import json
+import os
 import random
 import re
 import shutil
@@ -265,33 +267,106 @@ def _probe(path: Path) -> dict[str, Any]:
             "width": v.get("width"), "height": v.get("height"), "interlaced": v.get("field_order") not in (None, "progressive", "unknown")}
 
 
-def _from_dir(source: Path, folder: Path) -> list[Spec]:
-    """Real video files with a sidecar .srt of the same base name; an optional demo.json describes them by base name."""
+VIDEO_SUFFIXES = {".mp4", ".mkv", ".mov", ".avi", ".m4v", ".mpg", ".ts"}
+
+
+def _sidecar(video: Path) -> Path | None:
+    """`<name>.srt`, else the first `<name>.<lang>.srt` (sorted, so the choice is stable)."""
+    plain = video.with_suffix(".srt")
+    if plain.is_file():
+        return plain
+    return next(iter(sorted(video.parent.glob(glob.escape(video.stem) + ".*.srt"))), None)
+
+
+def _keyframes(path: Path) -> list[float]:
+    """Keyframe times of the first video stream, ascending; empty when ffprobe is missing."""
+    try:
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries",
+                              "frame=pts_time", "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=300, check=True).stdout
+    except (OSError, subprocess.SubprocessError):
+        return []
+    return sorted(float(x.strip(", ")) for x in out.split() if x.strip(", "))
+
+
+def _cut(video: Path, start: float, length: float, out: Path) -> None:
+    """A stream copy of one range: no re-encode, so it takes a moment and the picture is untouched."""
+    args = ["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(video), "-t", f"{length:.3f}", "-map", "0:v:0", "-map", "0:a:0?",
+            "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(out)]
+    result = subprocess.run(args, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"FFmpeg could not cut {out.name}: {result.stderr.strip()[-300:]}")
+
+
+def _place(video: Path, folder: Path) -> Path:
+    """The file inside the demo media folder without copying its bytes when the volume allows a hard link."""
+    target = folder / video.name
+    target.unlink(missing_ok=True)
+    try:
+        os.link(video, target)
+    except OSError:
+        shutil.copy2(video, target)     # shortcut: a copy across volumes; films are small enough for a demo
+    return target
+
+
+def _spec(index: int, video: Path, cues: list[Cue], note: dict[str, Any], probe: dict[str, Any], duration_ms: int) -> Spec:
+    show = note.get("show")
+    spec = Spec(index, "episode" if show else "movie", note.get("title", video.stem.replace("_", " ").replace("-", " ")), show,
+                note.get("season"), note.get("episode"), int(note.get("year") or 2020), note.get("air_date"),
+                list(note.get("genres", [])), list(note.get("actors", [])), list(note.get("directors", [])),
+                list(note.get("collections", [])), note.get("studio"))
+    spec.file, spec.cues, spec.duration_ms = video.name, cues, duration_ms
+    spec.media = {k: v for k, v in {"container": video.suffix[1:], "size": video.stat().st_size, "file": f"{PLEX_PREFIX}/{video.name}",
+                                    "video_codec": probe.get("codec"), "width": probe.get("width"), "height": probe.get("height"),
+                                    "scan_type": "interlaced" if probe.get("interlaced") else None}.items() if v is not None}
+    return spec
+
+
+def _from_dir(source: Path, folder: Path | None = None) -> tuple[list[Spec], Path]:
+    """Real video files with a sidecar .srt (`<name>.srt` or `<name>.<lang>.srt`) next to them.
+
+    `films.json` (or the older `demo.json`) describes each file by base name: title, year, genres, directors, studio and a
+    `credit` line. A film with `episodes` ([{"title", "start", "end"}, seconds]) becomes a show of that name: each range is a
+    stream-copy cut written to `folder`, snapped down to a keyframe, with the cues shifted to match. Without `folder` (no
+    splitting wanted) the files are served from where they are; returns the specs and the folder the media path maps to.
+    """
     from plexiac.subtitles.parse import parse
     notes: dict[str, dict] = {}
-    if (source / "demo.json").is_file():
-        notes = json.loads((source / "demo.json").read_text(encoding="utf-8"))
+    for name in ("films.json", "demo.json"):
+        if (source / name).is_file():
+            notes = json.loads((source / name).read_text(encoding="utf-8"))
+            break
+    split = folder is not None and any(n.get("episodes") for n in notes.values())
+    if split:
+        folder.mkdir(parents=True, exist_ok=True)
     specs: list[Spec] = []
-    for video in sorted(p for p in source.iterdir() if p.suffix.lower() in {".mp4", ".mkv", ".mov", ".avi", ".m4v", ".mpg", ".ts"}):
-        srt_file = video.with_suffix(".srt")
-        if not srt_file.is_file():
+    for video in sorted(p for p in source.iterdir() if p.suffix.lower() in VIDEO_SUFFIXES):
+        srt_file = _sidecar(video)
+        if srt_file is None:
             continue
         note = notes.get(video.stem, {})
         probe = _probe(video)
-        show = note.get("show")
         cues = parse(srt_file.read_bytes(), "srt")
-        duration = int((probe.get("duration_s") or (cues[-1].end_ms / 1000 + 5 if cues else DURATION_S)) * 1000)
-        spec = Spec(len(specs), "episode" if show else "movie", note.get("title", video.stem.replace("_", " ").replace("-", " ")), show,
-                    note.get("season"), note.get("episode"), int(note.get("year") or 2020), None,
-                    list(note.get("genres", [])), list(note.get("actors", [])), list(note.get("directors", [])), [], note.get("studio"))
-        spec.file, spec.cues, spec.duration_ms = video.name, cues, duration
-        spec.media = {k: v for k, v in {"container": video.suffix[1:], "size": video.stat().st_size, "file": f"{PLEX_PREFIX}/{video.name}",
-                                        "video_codec": probe.get("codec"), "width": probe.get("width"), "height": probe.get("height"),
-                                        "scan_type": "interlaced" if probe.get("interlaced") else None}.items() if v is not None}
-        specs.append(spec)
+        total_ms = int((probe.get("duration_s") or (cues[-1].end_ms / 1000 + 5 if cues else DURATION_S)) * 1000)
+        ranges = note.get("episodes") or []
+        if not (split and ranges):
+            if split:
+                video = _place(video, folder)
+            specs.append(_spec(len(specs), video, cues, note, probe, total_ms))
+            continue
+        keys = _keyframes(video) or [0.0]
+        bounds = [max(k for k in keys if k <= float(r["start"])) if float(r["start"]) > 0 else 0.0 for r in ranges]
+        ends = [*bounds[1:], total_ms / 1000]
+        for n, (r, start, end) in enumerate(zip(ranges, bounds, ends, strict=True), 1):
+            out = folder / f"{re.sub(r'[^a-z0-9]+', '-', note.get('show', video.stem).lower()).strip('-')}-s01e{n:02}.mp4"
+            _cut(video, start, end - start, out)
+            part = [Cue(seq=0, start_ms=c.start_ms - int(start * 1000), end_ms=min(c.end_ms, int(end * 1000)) - int(start * 1000), text=c.text)
+                    for c in cues if start * 1000 <= c.start_ms < end * 1000]
+            part = [Cue(seq=i, start_ms=c.start_ms, end_ms=c.end_ms, text=c.text) for i, c in enumerate(part)]
+            ep_note = {**note, "show": note.get("show") or note.get("title", video.stem), "season": 1, "episode": n, "title": r["title"]}
+            specs.append(_spec(len(specs), out, part, ep_note, {**probe, **_probe(out)}, int((end - start) * 1000)))
     if not specs:
         raise SystemExit(f"No video files with a matching .srt were found in {source}.")
-    return specs
+    return specs, (folder if split else source)
 
 
 def build(data_dir: Path | str, *, episodes: int = 3, limit: int | None = None, from_dir: Path | str | None = None,
@@ -306,8 +381,8 @@ def build(data_dir: Path | str, *, episodes: int = 3, limit: int | None = None, 
         (data / stale).unlink(missing_ok=True)
     shutil.rmtree(data / "cache", ignore_errors=True)
     if from_dir:
-        folder = Path(from_dir).resolve()
-        specs = _from_dir(folder, folder)
+        shutil.rmtree(data / MEDIA_DIR, ignore_errors=True)
+        specs, folder = _from_dir(Path(from_dir).resolve(), data / MEDIA_DIR)
     else:
         folder = data / MEDIA_DIR
         shutil.rmtree(folder, ignore_errors=True)

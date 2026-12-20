@@ -1,0 +1,135 @@
+name: release
+
+# Runs when a HashVer tag (YYYY.MM.DD.<12 hex digits>) is pushed, or by hand for a tag that already exists.
+# The steps a maintainer runs before and after are in CONTRIBUTING.md ("Releasing").
+on:
+  push:
+    tags:
+      - "[0-9][0-9][0-9][0-9].[0-9][0-9].[0-9][0-9].[0-9a-f]*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "An existing tag to (re)publish, for example 2026.12.20.0123456789ab"
+        required: true
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+env:
+  IMAGE: ghcr.io/wptk/plexiac
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  release:
+    name: publish image and release
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          ref: refs/tags/${{ github.event.inputs.tag || github.ref_name }}
+
+      - name: The tag is exactly what scripts/hashver.sh gives for this commit
+        run: |
+          expected="$(sh scripts/hashver.sh)"
+          if [ "$TAG" != "$expected" ]; then
+            echo "::error::Tag $TAG does not match the HashVer of its commit ($expected). Delete the tag and make it with scripts/hashver.sh."
+            exit 1
+          fi
+          echo "Version $TAG"
+
+      - name: The commit is on main
+        run: |
+          git fetch --no-tags origin main
+          git merge-base --is-ancestor HEAD origin/main \
+            || { echo "::error::The commit for $TAG is not on main. Release only what has been merged."; exit 1; }
+          if [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+            echo "PUSH_LATEST=true" >> "$GITHUB_ENV"
+          else
+            echo "::notice::main has moved on, so this release is not tagged as latest."
+            echo "PUSH_LATEST=false" >> "$GITHUB_ENV"
+          fi
+
+      - name: Release notes come from the Unreleased section of CHANGELOG.md and carry no AI attribution
+        run: |
+          python3 scripts/changelog.py notes CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+          PR_BODY="$(cat "$RUNNER_TEMP/notes.md")" python3 scripts/check_attribution.py
+
+      - name: Sign in to GitHub's container registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: A version that is already published is never built again
+        run: |
+          if answer="$(docker manifest inspect "$IMAGE:$TAG" 2>&1)"; then
+            echo "::notice::$IMAGE:$TAG is already published. It is left exactly as it is."
+            echo "PUBLISHED=true" >> "$GITHUB_ENV"
+          elif echo "$answer" | grep -qiE "no such manifest|manifest unknown|name unknown|not found|denied|unauthorized"; then
+            echo "PUBLISHED=false" >> "$GITHUB_ENV"   # the registry says there is no such version (or no package yet)
+          else
+            echo "::error::Could not tell whether $IMAGE:$TAG is already published, so nothing is built. Run the workflow again. The registry said: $answer"
+            exit 1
+          fi
+
+      - name: Build the image
+        if: env.PUBLISHED != 'true'
+        run: |
+          docker build \
+            --build-arg PLEXIAC_VERSION="$TAG" \
+            --label org.opencontainers.image.title=Plexiac \
+            --label "org.opencontainers.image.description=Search the dialogue of a Plex library and turn scenes into captioned stills, strips and clips." \
+            --label org.opencontainers.image.source="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.url="https://github.com/${{ github.repository }}" \
+            --label org.opencontainers.image.revision="$(git rev-parse HEAD)" \
+            --label org.opencontainers.image.version="$TAG" \
+            --label org.opencontainers.image.licenses=MIT \
+            -t "$IMAGE:$TAG" .
+
+      - name: Fetch the published image instead
+        if: env.PUBLISHED == 'true'
+        run: docker pull "$IMAGE:$TAG"
+
+      - name: Check what is inside the image
+        run: |
+          docker run --rm --entrypoint python "$IMAGE:$TAG" -c "from plexiac import db, version; db.self_test(); print('plexiac', version())"
+          docker run --rm --entrypoint ffmpeg "$IMAGE:$TAG" -hide_banner -filters | grep -E " (zscale|tonemap|bwdif|palettegen|paletteuse|libplacebo) "
+          test "$(docker run --rm --entrypoint python "$IMAGE:$TAG" -c "from plexiac import version; print(version())")" = "$TAG"
+
+      - name: Push the image
+        run: |
+          if [ "$PUBLISHED" != "true" ]; then
+            docker push "$IMAGE:$TAG"
+          fi
+          if [ "$PUSH_LATEST" = "true" ]; then
+            docker tag "$IMAGE:$TAG" "$IMAGE:latest"
+            docker push "$IMAGE:latest"
+          fi
+
+      - name: Create or update the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          latest_flag="--latest=false"
+          [ "$PUSH_LATEST" = "true" ] && latest_flag="--latest"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release edit "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
+          else
+            gh release create "$TAG" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md" "$latest_flag"
+          fi
+
+      # GitHub makes a new container package private. Nothing in a workflow can change that: the owner does it once,
+      # on the package's settings page. Until then nobody else can install the image, so say so loudly.
+      - name: Anyone can pull the image without signing in
+        run: |
+          docker logout ghcr.io
+          if ! docker manifest inspect "$IMAGE:$TAG" > /dev/null 2>&1; then
+            echo "::error::$IMAGE:$TAG is published but cannot be pulled without signing in. On GitHub open the package 'plexiac' (the repository's Packages box), Package settings, Change visibility, Public. This is needed once. Then run this workflow again for the same tag: it rebuilds nothing and repeats this check."
+            exit 1
+          fi
