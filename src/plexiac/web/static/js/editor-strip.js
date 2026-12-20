@@ -15,9 +15,9 @@ const THUMB_HEIGHT = 120;
 
 const middle = (line) => Math.round((line.start_ms + line.end_ms) / 2);
 
-export function createStrip({ panels, data, href, state, script, renderer, ctx, onChoose, initial = [] }) {
+export function createStrip({ panels, data, href, state, script, renderer, ctx, onChoose, initial = [], initialChosen = 0 }) {
   let frames = initial.map((f) => ({ t: f.t, caption: f.caption ?? "", auto: false }));
-  let chosen = 0;
+  let chosen = initialChosen < frames.length ? initialChosen : 0;
 
   const thumb = (t) => href(`/api/frame?item=${data.item.id}&t=${Math.round(t)}&h=${THUMB_HEIGHT}&accurate=false`);
 
@@ -80,8 +80,11 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
 
   /** The frame for the line after the one at `t`: its middle and its words; with no next line, two seconds on. */
   async function frameAfter(t) {
-    const line = script.lineAt(t);
-    const next = line ? await script.lineAfter(line.seq) : await script.lineStartingAfter(t);
+    let next = null;
+    try {
+      const line = script.lineAt(t);
+      next = line ? await script.lineAfter(line.seq) : await script.lineStartingAfter(t);
+    } catch { /* the script could not be read: the frame is two seconds on, with no words */ }
     if (next) return { t: middle(next), caption: captionFromLine(next.text), auto: true };
     const last = data.item.duration_ms > 0 ? data.item.duration_ms - 1 : Infinity;
     return { t: Math.min(t + 2000, last), caption: "", auto: true };

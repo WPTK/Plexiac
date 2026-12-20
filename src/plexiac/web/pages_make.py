@@ -229,7 +229,7 @@ def _edit_data(request: Request, loaded: dict[str, Any], mode: str, end: int | N
     return {"item": desc, "t": t, "mode": mode, "modes": list(BUILT_MODES),
             "caption": loaded["caption"], "captionAuto": "caption" not in restored,
             "position": restored.get("position"), "size": restored.get("size"), "file": restored.get("file"),
-            "frames": restored.get("frames"), "end": end,
+            "frames": restored.get("frames") if mode == "strip" else None, "end": end,
             "restored": bool(restored), "offsetMs": loaded["offset"], "heights": HEIGHTS, **loaded["around"]}
 
 

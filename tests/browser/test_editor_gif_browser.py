@@ -19,7 +19,7 @@ from plexiac import demo
 
 from .conftest import ITEM, PHONE, WIDE, serve
 from .test_editor_browser import BANNED, forgive, interface_text, wait_for_picture
-from .test_editor_send_browser import NOT_SECURE, RECORDERS, saved_entries
+from .test_editor_send_browser import NOT_SECURE, RECORDERS
 
 pytestmark = pytest.mark.browser
 
@@ -223,17 +223,17 @@ def test_an_end_that_would_pass_the_cap_pushes_the_other_end_along(browser, long
         open_gif(page, long_gif_url, t=10000, item=1)
         limits = json.loads(page.request.get(f"{long_gif_url}/api/media/limits").text())
         cap = limits["clip_max_s"]["gif"] * 1000
-        start, end = ends(page)
+        _start, end = ends(page)
         page.locator("#gif-end").focus()
         for _ in range(12):
             page.keyboard.press("PageUp")
             assert length_ms(page) <= cap, "the span never passes the cap"
-        assert length_ms(page) == cap and ends(page)[0] > start, "the start was pushed along"
+        assert ends(page) == (end + 12000 - cap, end + 12000), "twelve seconds on for the end, and the start pushed along"
         expect(page.locator("#gif-length")).to_have_text(f"{cap / 1000:.1f} s")
         page.locator("#gif-start").focus()
         for _ in range(3):
             page.keyboard.press("PageDown")
-        assert length_ms(page) == cap and ends(page)[1] < end + 12000, "the start pushed the end back"
+        assert ends(page) == (end + 12000 - cap - 3000, end + 12000 - 3000), "three seconds back for the start, and the end pushed back"
     finally:
         context.close()
 
@@ -264,12 +264,12 @@ def test_the_cap_is_the_one_from_the_limits_route_and_video_with_sound_has_its_o
         context.close()
 
 
-def test_holding_a_chevron_slides_the_window_on_at_its_end(browser, long_gif_url):
+def test_an_end_that_passes_the_edge_of_the_window_slides_the_window_on(browser, long_gif_url):
     context = browser.new_context(viewport=WIDE, color_scheme="light")
     page = context.new_page()
     try:
         open_gif(page, long_gif_url, t=3000, item=1)
-        first = page.locator("#gif-end").get_attribute("min")
+        first = int(page.locator("#gif-end").get_attribute("min"))
         page.locator("#gif-end").focus()
         for _ in range(3):
             page.keyboard.press("PageUp")
@@ -280,8 +280,10 @@ def test_holding_a_chevron_slides_the_window_on_at_its_end(browser, long_gif_url
         page.locator("#gif-end").focus()
         for _ in range(9):
             page.keyboard.press("PageUp")
-        page.wait_for_function("f => document.getElementById('gif-end').min !== f", arg=first)
-        assert ends(page)[1] > window_end or ends(page)[1] <= int(page.locator("#gif-end").get_attribute("max"))
+        page.wait_for_function("f => Number(document.getElementById('gif-end').min) > f", arg=first)
+        assert int(page.locator("#gif-end").get_attribute("min")) > first, "the window slid on"
+        assert int(page.locator("#gif-end").get_attribute("max")) > window_end, "and now reaches further"
+        assert ends(page)[1] > window_end, "the end went past where the window used to stop"
         assert page.locator("#gif-thumbs img").count() == 12
     finally:
         context.close()
@@ -378,10 +380,53 @@ def test_make_gif_sends_one_request_shows_progress_and_then_plays_the_gif_in_a_l
     assert page.locator("[data-act=save]").is_visible() and page.locator("[data-open-sheet=options]").is_visible()
     assert re.search(r"\.gif$", page.locator("[data-act=save]").get_attribute("download"))
     can_copy_gifs = page.evaluate("typeof ClipboardItem !== 'undefined' && !!ClipboardItem.supports && ClipboardItem.supports('image/gif')")
-    assert page.locator("[data-act=copy]").is_visible() == can_copy_gifs, "Copy is left out where this browser cannot copy a GIF"
+    assert page.locator("[data-act=copy]").is_visible() == can_copy_gifs, "Copy follows what this browser says it can copy"
     page.locator("[data-act=share]").click()
     page.wait_for_function("() => window.__shared.length === 1")
     assert page.evaluate("window.__shared[0].type") == "image/gif" and page.evaluate("window.__shared[0].size") > 500
+    page.wait_for_load_state("networkidle")
+
+
+@pytest.mark.parametrize("supported", [True, False], ids=["browser_takes_gif", "browser_does_not"])
+def test_copy_is_offered_for_a_gif_only_where_the_browser_says_it_can_copy_one(page_wide, app_url, supported):
+    page = page_wide
+    page.add_init_script(RECORDERS + f"""
+const takes = {str(supported).lower()};
+ClipboardItem.supports = (type) => takes && type === 'image/gif' || type === 'image/png';
+Object.defineProperty(navigator.clipboard, 'write', {{ value: async (items) => {{
+  const type = items[0].types[0]; const blob = await items[0].getType(type);
+  window.__copied.push({{ type: blob.type, size: blob.size }}); }}, configurable: true }});""")
+    open_gif(page, app_url, t=2000)
+    make_and_wait(page)
+    copy = page.locator("[data-act=copy]")
+    if supported:
+        expect(copy).to_be_visible()
+        copy.click()
+        page.wait_for_function("() => window.__copied.length === 1")
+        assert page.evaluate("window.__copied[0].type") == "image/gif", "the GIF itself, not a still"
+        assert page.evaluate("window.__copied[0].size") > 500
+    else:
+        expect(copy).to_be_hidden()
+        assert page.locator("[data-act=share]").is_visible()
+    page.wait_for_load_state("networkidle")
+
+
+def test_focus_stays_on_the_control_that_was_used_in_gif_mode(page_wide, app_url):
+    page = page_wide
+    open_gif(page, app_url, t=2000)
+    page.locator("#gif-end").focus()
+    page.keyboard.press("ArrowRight")
+    assert page.evaluate("document.activeElement.id") == "gif-end"
+    page.keyboard.press("PageUp")
+    assert page.evaluate("document.activeElement.id") == "gif-end"
+    page.locator("#gif-start").focus()
+    page.keyboard.press("Home")
+    assert page.evaluate("document.activeElement.id") == "gif-start"
+    chevron = page.locator("[data-gif-step='1'][data-end=end]")
+    chevron.click()
+    assert page.evaluate("document.activeElement.dataset.gifStep + document.activeElement.dataset.end") == "1end"
+    page.locator("[data-modes] [data-mode=meme]").click()
+    assert page.evaluate("document.activeElement.dataset.mode") == "meme", "a mode switch leaves focus on the word that was pressed"
     page.wait_for_load_state("networkidle")
 
 
@@ -687,12 +732,21 @@ def test_on_a_plain_http_address_make_gif_is_main_then_save_is_main_with_the_hol
         context.close()
 
 
-def test_the_gif_survives_a_second_press_of_make_after_a_change(page_wide, app_url):
+def test_the_gif_survives_a_second_press_of_make_after_a_change(page_wide, scratch_app_url):
     page = page_wide
-    open_gif(page, app_url, t=2000)
+    bodies: list[dict] = []
+    page.on("request", lambda r: bodies.append(json.loads(r.post_data)) if r.url.endswith("/api/clip") and r.method == "POST" else None)
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    kept: list[dict] = []
+    page.on("request", lambda r: kept.append(json.loads(r.post_data)) if r.url.endswith("/api/saved") and r.method == "POST" else None)
     make_and_wait(page)
     first = page.locator("#made").get_attribute("src")
     page.locator("#caption").fill("again")
+    expect(page.locator("#make-gif")).to_be_visible()                      # a change drops the made file
     make_and_wait(page)
+    page.wait_for_load_state("networkidle")
+    assert len(bodies) == 2 and bodies[1]["boxes"][0]["text"] == "again" and bodies[0]["boxes"][0]["text"] != "again"
     assert page.locator("#made").get_attribute("src") != first
-    assert saved_entries(page, app_url) is not None
+    assert [k["boxes"][0]["text"] == "again" for k in kept] == [False, True], "each distinct piece is recorded, once"
