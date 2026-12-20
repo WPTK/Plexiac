@@ -13,6 +13,7 @@ from . import locator
 # FTS5's built-in bm25() constants. They cannot be changed, which is why ranking is redone in search.py.
 FTS_K1 = 1.2
 FTS_B = 0.75
+NEAR_VERIFY_LIMIT = 300   # most candidates of a near query whose transcript is read; the rest are dropped
 
 
 def _varint(buf: bytes, pos: int = 0) -> tuple[int, int]:
@@ -96,24 +97,37 @@ class SqliteTextIndex:
         tf = s * k / np.maximum(FTS_K1 + 1 - s, 1e-9)
         return ids, np.maximum(1, np.rint(tf)).astype(np.int32)
 
-    def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
+    def match_near(self, words: list[str], distance: int,
+                   verify_limit: int = NEAR_VERIFY_LIMIT) -> tuple[np.ndarray, np.ndarray, bool]:
         """Items with all the words within `distance` tokens, in any order, inside one scene.
 
         FTS5's NEAR counts the scene-gap token like any other token, so it can match across a gap. Each candidate is
-        therefore checked against the stored transcript with the locator, and kept only when at least one gap-free
-        window exists. shortcut: one transcript read per candidate, fine for a fallback that runs only when exact
-        and corrected matching found nothing; cache or batch if near results ever number in the thousands.
+        therefore checked against the stored transcript, and kept only when at least one gap-free window exists.
+        A query of common words matches nearly every item, so candidates are taken best score first and at most
+        `verify_limit` of them are read; the rest are dropped and the third value (a lower bound) is True.
         """
         phrases = " ".join(f'"{w}"' for w in words)
         query = f"NEAR({phrases}, {max(0, int(distance))})" if len(words) > 1 else phrases
-        rows = self.con.execute("SELECT rowid, bm25(doc) FROM doc WHERE doc MATCH ?", (query,)).fetchall()
+        rows = self.con.execute("SELECT rowid, bm25(doc) FROM doc WHERE doc MATCH ? ORDER BY bm25(doc)",
+                                (query,)).fetchall()
+        lower_bound = False
         if len(words) > 1 and rows:
             stored = {r[0] for r in self.con.execute("SELECT item_id FROM transcript")}
-            rows = [r for r in rows
-                    if r[0] not in stored or locator.locate_near(self.con, r[0], words, distance, limit=1)[0] > 0]
+            kept, reads = [], 0
+            for r in rows:
+                if r[0] not in stored:
+                    kept.append(r)
+                    continue
+                if reads >= verify_limit:
+                    lower_bound = True
+                    break
+                reads += 1
+                if locator.has_near_window(self.con, r[0], words, distance):
+                    kept.append(r)
+            rows = kept
         ids = np.fromiter((r[0] for r in rows), np.int64, len(rows))
         scores = np.fromiter((-r[1] for r in rows), np.float32, len(rows))
-        return ids, scores
+        return ids, scores, lower_bound
 
     def has_term(self, term: str) -> bool:
         if term == textnorm.GAP:

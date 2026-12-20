@@ -23,9 +23,10 @@ class TextIndex(Protocol):
         """Items containing the words adjacent and in order (last word as a prefix when `prefix`).
         Returns (item ids, int64) and (occurrences of the phrase in each item, int32), same length, any order."""
 
-    def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
+    def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray, bool]:
         """Items where all the words occur within `distance` tokens of each other, in any order.
-        Returns (item ids) and (a relevance score per item, float32, larger is better)."""
+        Returns (item ids), (a relevance score per item, float32, larger is better) and whether the list is only
+        a lower bound (the engine stopped verifying candidates at its cap)."""
 
     def has_term(self, term: str) -> bool:
         """True when the exact term occurs anywhere in the index."""

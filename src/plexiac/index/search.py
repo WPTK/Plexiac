@@ -31,6 +31,7 @@ class _Match:
     words: list[str]               # the words that produced the match (differs from the query when corrected)
     ids: np.ndarray
     values: np.ndarray             # occurrences (exact, corrected) or relevance score (near)
+    lower_bound: bool = False      # near mode stopped verifying candidates; the item count is a minimum
 
 
 _NO_MATCH = _Match("none", [], np.empty(0, np.int64), np.empty(0, np.int32))
@@ -125,9 +126,9 @@ class Searcher:
             if len(ids):
                 return _Match("corrected", fixed, ids, counts)
         if len(words) >= 2:
-            ids, scores = self.engine.match_near(words, near_distance)
+            ids, scores, lower_bound = self.engine.match_near(words, near_distance)
             if len(ids):
-                return _Match("near", words, ids, scores)
+                return _Match("near", words, ids, scores, lower_bound)
         return _NO_MATCH
 
     def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False, page: int = 1,
@@ -201,6 +202,7 @@ class Searcher:
             timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
                         "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,
                         "total": (t_locate - t0) * ms}, truncated=truncated,
+            total_is_lower_bound=match.lower_bound,
             corrected=[{"from": a, "to": b} for a, b in zip(words, match.words, strict=False) if a != b]
             if match.mode == "corrected" else [])
 

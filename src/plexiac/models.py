@@ -110,6 +110,8 @@ class SearchResult:
     timings_ms: dict[str, float]     # match, rank, facets, locate, total
     truncated: bool = False          # the query was cut to its first words (too long)
     corrected: list[dict[str, str]] = field(default_factory=list)   # [{"from": typed word, "to": word searched}]
+    total_is_lower_bound: bool = False   # near mode stopped verifying candidates: `total_items` is at least this
+    suggestion: dict | None = None       # "did you mean": {"text", "changes": [{"from","to"}], "total_items"}
 
 
 @dataclass(frozen=True)

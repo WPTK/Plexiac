@@ -30,7 +30,7 @@ def test_the_engine_drops_a_near_match_that_only_exists_across_a_gap(con, engine
 
 def test_the_same_words_inside_one_scene_are_found(con, engine, item):
     index(con, engine, item, say("i said dont", "please go"))
-    ids, _ = engine.match_near(["dont", "go"], 12)
+    ids, _, _ = engine.match_near(["dont", "go"], 12)
     assert ids.tolist() == [item]
     assert locator.locate_near(con, item, ["dont", "go"], 12)[0] == 1
 
