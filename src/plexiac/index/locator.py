@@ -87,7 +87,7 @@ def _near_windows(norm: str, words: list[str], distance: int) -> Iterator[tuple[
     needs just one stops reading there."""
     wanted = set(words)       # a repeated query word is needed only once, as in the engine's NEAR query
     pattern = re.compile(" (" + "|".join(map(re.escape, sorted(wanted))) + "|" + re.escape(textnorm.GAP) + ")(?= )")
-    max_tokens = len(wanted) + distance     # the near rule: at most `distance` other tokens among the words
+    max_tokens = distance + 2               # the near rule, FTS5's NEAR: first to last word at most distance + 2 tokens
     hits: list[tuple[int, str, int]] = []   # in the current scene: (token index, word, first character) of each hit
     have: dict[str, int] = {}
     left = 0
@@ -124,8 +124,8 @@ def items_without_near_window(con: sqlite3.Connection, item_ids: list[int], word
 
 def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distance: int,
                 limit: int = 50) -> tuple[int, list[Occurrence]]:
-    """Windows where every distinct word occurs, in any order, with at most `distance` other tokens among them (the
-    rule SqliteTextIndex.match_near matches items by). Windows do not overlap and never span a scene gap; each is the
+    """Windows where every distinct word occurs, in any order, in a stretch of at most `distance` + 2 tokens (the rule
+    SqliteTextIndex.match_near matches items by). Windows do not overlap and never span a scene gap; each is the
     shortest stretch from one wanted word to another that holds every word."""
     t = _Transcript(con, item_id)
     windows = list(_near_windows(t.norm, words, distance))

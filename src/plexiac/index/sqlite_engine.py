@@ -14,10 +14,11 @@ from . import locator
 FTS_K1 = 1.2
 FTS_B = 0.75
 
-# Near matching (see _settle): slack values tried after `distance` itself, most settling first on real dialogue, and
+# Near matching (see _settle): slack values tried after `distance` itself, most settling first on real dialogue (0, the
+# words side by side, settles nearly everything in long transcripts with dense scene gaps), and
 # how many undecided candidates are read rather than spending another FTS5 statement on them. A near query runs at most
 # 2 + len(SLACK_ORDER) FTS5 statements.
-SLACK_ORDER = (4, 2, 7)
+SLACK_ORDER = (4, 2, 0, 7)
 READ_BATCH = 500
 
 
@@ -103,19 +104,18 @@ class SqliteTextIndex:
         return ids, np.maximum(1, np.rint(tf)).astype(np.int32)
 
     def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
-        """Items where every distinct word occurs inside one scene with at most `distance` other tokens among them.
+        """Items where every distinct word occurs inside one scene, in a stretch of at most `distance` + 2 tokens.
 
-        FTS5's NEAR(p1 ... pm, k) holds when one position per phrase fits in a span whose largest minus smallest
-        position is at most k + 1, whatever m is (a repeated phrase shares a position). m distinct words with at most
-        `distance` other tokens among them span m + distance tokens, so the candidates are NEAR(words, distance + m - 2).
-        FTS5 counts the scene-gap token like any other token, so a candidate may match only across a gap; see `_settle`
-        for how candidates are decided. Every candidate is decided, so the result never depends on how many there are
-        or which ones a filter keeps.
+        That is FTS5's own NEAR(p1 ... pm, distance) rule: one position per phrase within a span whose largest minus
+        smallest position is at most distance + 1, whatever m is (a repeated phrase shares a position), so the
+        candidates are NEAR(words, distance). FTS5 counts the scene-gap token like any other token, so a candidate may
+        match only across a gap; see `_settle` for how candidates are decided. Every candidate is decided, so the
+        result never depends on how many there are or which ones a filter keeps.
         """
         wanted = list(dict.fromkeys(words))
         near = max(0, int(distance))
         phrases = " ".join(f'"{w}"' for w in wanted)
-        query = f"NEAR({phrases}, {near + len(wanted) - 2})" if len(wanted) > 1 else phrases
+        query = f"NEAR({phrases}, {near})" if len(wanted) > 1 else phrases
         # One read snapshot for every statement below, as in match_phrase.
         self.con.execute("SAVEPOINT match_near")
         try:
@@ -136,24 +136,22 @@ class SqliteTextIndex:
         """The candidates FTS5 cannot settle, to be decided by reading their transcripts.
 
         A clump of the words within k that holds a gap is also a clump of the words and a GAP within k, so a candidate
-        in NEAR(words, k) and not in NEAR(words GAP, k), for any k up to distance + m - 2, has a gap-free match. The
-        slack e = k - (m - 2) (other tokens allowed among the words) is tried as `distance`, then SLACK_ORDER, one
-        statement per value. One statement costs about as much as reading READ_BATCH transcripts, so the steps stop
-        when at most READ_BATCH candidates are left or a step after the first settled fewer than that. Some candidates no step can
-        settle: when every clump, at every k, has a gap inside or right beside it, only positions tell them apart."""
+        in NEAR(words, k) and not in NEAR(words GAP, k), for any k up to `distance`, has a gap-free match. k is tried
+        as `distance`, then m - 2 + e for the slack e (other tokens among the m words) in SLACK_ORDER, one statement
+        per value, until at most READ_BATCH candidates are left (one statement costs about as much as reading that
+        many transcripts). Some candidates no step can settle: when every clump, at every k, has a gap inside or right
+        beside it, only positions tell a match from a non-match."""
         doubtful = set(candidates)
         gap = f'"{textnorm.GAP}"'
-        for e in (distance, *(e for e in SLACK_ORDER if e < distance)):
-            before = len(doubtful)
-            if before <= READ_BATCH:
+        for k in (distance, *(m - 2 + e for e in SLACK_ORDER if m - 2 + e < distance)):
+            if len(doubtful) <= READ_BATCH:
                 break
-            k = m - 2 + e
-            if e == distance:      # every candidate is in NEAR(words, k) already: one statement, for the gap
+            if k == distance:      # every candidate is in NEAR(words, k) already: one statement, for the gap
                 doubtful &= self._ids(f"NEAR({phrases} {gap}, {k})")
-                continue           # a gap beside loose clumps says nothing about the tighter steps
-            doubtful -= self._ids(f"NEAR({phrases}, {k}) NOT NEAR({phrases} {gap}, {k})")
-            if before - len(doubtful) < READ_BATCH:
-                break
+            elif k == m - 2:       # the words side by side leave no room for a gap: one statement, no gap test
+                doubtful -= self._ids(f"NEAR({phrases}, {k})")
+            else:
+                doubtful -= self._ids(f"NEAR({phrases}, {k}) NOT NEAR({phrases} {gap}, {k})")
         return doubtful
 
     def _ids(self, query: str) -> set[int]:

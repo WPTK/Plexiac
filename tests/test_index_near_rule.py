@@ -1,5 +1,6 @@
-"""One near rule for the engine, the locator and the design doc: every distinct query word inside one scene, with at
-most `distance` other tokens among them. Checked against a brute-force reference on random small corpora."""
+"""One near rule for the engine, the locator and the design doc (FTS5's own NEAR rule): every distinct query word
+inside one scene, in a stretch of at most `distance` + 2 tokens. Checked against a brute-force reference on random
+small corpora."""
 from __future__ import annotations
 
 import random
@@ -15,10 +16,10 @@ GAP = textnorm.GAP
 
 
 def reference(tokens: list[str], words: list[str], distance: int) -> bool:
-    """The rule, by brute force: some stretch of one scene holds every distinct word and at most `distance` other
-    tokens, so it is at most (distinct words + distance) tokens long."""
+    """The rule, by brute force: some stretch of one scene, at most `distance` + 2 tokens long, holds every distinct
+    word."""
     wanted = set(words)
-    width = len(wanted) + distance
+    width = distance + 2
     for start, token in enumerate(tokens):
         if token not in wanted:
             continue
@@ -78,15 +79,24 @@ def engine(con):
     return SqliteTextIndex(con)
 
 
-def test_three_words_with_distance_other_tokens_among_them_match(con, engine):
+def test_three_words_with_distance_tokens_between_the_first_and_last_match(con, engine):
     item = add_item(con, add_library(con), "A Film")
-    index(con, engine, item, say("alpha one beta gamma"))            # one other token among three words
-    assert engine.match_near(["alpha", "beta", "gamma"], 1)[0].tolist() == [item]
-    assert locator.locate_near(con, item, ["alpha", "beta", "gamma"], 1)[0] == 1
+    index(con, engine, item, say("alpha one beta gamma"))            # two tokens between alpha and gamma
+    assert engine.match_near(["alpha", "beta", "gamma"], 2)[0].tolist() == [item]
+    assert locator.locate_near(con, item, ["alpha", "beta", "gamma"], 2)[0] == 1
 
 
-def test_three_words_with_more_than_distance_other_tokens_do_not(con, engine):
+def test_a_matched_item_shows_and_counts_only_windows_the_engine_would_match(con, engine):
     item = add_item(con, add_library(con), "A Film")
-    index(con, engine, item, say("alpha one two beta gamma"))        # two other tokens, distance 1
-    assert engine.match_near(["alpha", "beta", "gamma"], 1)[0].tolist() == []
-    assert locator.locate_near(con, item, ["alpha", "beta", "gamma"], 1) == (0, [])
+    index(con, engine, item, say("alpha beta gamma", "some filler words in between here", "alpha one two beta gamma"))
+    assert engine.match_near(["alpha", "beta", "gamma"], 2)[0].tolist() == [item]
+    total, found = locator.locate_near(con, item, ["alpha", "beta", "gamma"], 2)
+    assert (total, [o.seq for o in found]) == (1, [0])
+
+
+def test_three_words_with_more_than_distance_tokens_between_do_not(con, engine):
+    """The engine never matched this; the locator used to show it as a window of a matched item."""
+    item = add_item(con, add_library(con), "A Film")
+    index(con, engine, item, say("alpha one two beta gamma"))        # three tokens between alpha and gamma
+    assert engine.match_near(["alpha", "beta", "gamma"], 2)[0].tolist() == []
+    assert locator.locate_near(con, item, ["alpha", "beta", "gamma"], 2) == (0, [])

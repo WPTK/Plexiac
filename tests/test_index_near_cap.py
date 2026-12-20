@@ -80,16 +80,16 @@ def test_spread_words_next_to_a_scene_gap_are_settled_without_reading_transcript
     assert counting.fts <= 2 + len(sqlite_engine.SLACK_ORDER)
 
 
-def test_words_that_meet_only_across_a_gap_are_read_after_one_fruitless_step(con):
-    """The worst case: FTS5 cannot tell a clump that holds a gap from a clump beside one, so these candidates are read.
-    A tighter step that settles fewer than READ_BATCH ends the steps, and nothing is returned or lost."""
+def test_words_that_meet_only_across_a_gap_cost_every_step_then_one_read_each(con):
+    """The worst case: FTS5 cannot tell a clump that holds a gap from a clump beside one, so these candidates are read
+    after every step was tried, and nothing is returned or lost."""
     n = sqlite_engine.READ_BATCH + 100
     _three_word_items(con, n, "alpha beta", "gamma", pause_ms={1: 20_000})
     counting = _Counting(con)
     ids, _ = SqliteTextIndex(counting).match_near(["alpha", "beta", "gamma"], 12)
     print(f"near: {counting.fts} FTS5 statements, {counting.transcripts} transcripts read")
     assert ids.tolist() == []
-    assert counting.fts == 3             # the candidates, the step at `distance`, one tighter step; none settles any
+    assert counting.fts == 2 + len(sqlite_engine.SLACK_ORDER)    # the candidates, then every step; none settles any
     assert counting.transcripts == n
 
 
