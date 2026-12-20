@@ -34,44 +34,54 @@ def reference(tokens: list[str], words: list[str], distance: int) -> bool:
     return False
 
 
-def _corpus(docs: list[list[str]]):
-    con = db.connect(":memory:")
-    db.migrate(con)
+def _load(con, docs: list[list[str]]) -> None:
+    """Replace whatever the connection holds with `docs` (items 1..n)."""
+    con.execute("DELETE FROM transcript")
+    for row in con.execute("SELECT rowid FROM doc").fetchall():
+        con.execute("DELETE FROM doc WHERE rowid = ?", (row[0],))
     for i, tokens in enumerate(docs, 1):
         norm = " " + " ".join(tokens) + " "
         con.execute("INSERT INTO doc(rowid, t) VALUES (?, ?)", (i, norm))
         con.execute("INSERT INTO transcript(item_id, norm, starts, seqs) VALUES (?, ?, x'', x'')", (i, norm))
-    return con
+
+
+CASES = 2500
 
 
 @pytest.mark.parametrize("read_batch", [0, None], ids=["fts-ladder", "default"])
 def test_engine_and_locator_follow_the_rule_on_random_corpora(monkeypatch, read_batch):
     """`read_batch` 0 makes the engine settle everything FTS5 can before reading any transcript; with the default
-    these small corpora are decided by reading them."""
+    these small corpora are decided by reading them. Each case is its own tiny corpus and its own query."""
     if read_batch is not None:
         monkeypatch.setattr(sqlite_engine, "READ_BATCH", read_batch, raising=False)
     rnd = random.Random(20261220 if read_batch is None else 1220)
     alphabet = list("abcde")
-    corpora = 0
-    for _ in range(250):                      # 250 queries, each over 10 small corpora of 1 to 8 items
-        docs = [[GAP if rnd.random() < 0.15 else rnd.choice(alphabet) for _ in range(rnd.randint(1, 14))]
-                for _ in range(sum(rnd.randint(1, 8) for _ in range(10)))]
-        corpora += 10
-        words = [rnd.choice(alphabet[:4]) for _ in range(rnd.randint(2, 5))]
-        distance = rnd.choice([0, 1, 2, 3, 4, 12])
-        con = _corpus(docs)
-        try:
+    con = db.connect(":memory:")
+    db.migrate(con)
+    engine = SqliteTextIndex(con)
+    cases = 0
+    matched = 0
+    try:
+        for _ in range(CASES):
+            docs = [[GAP if rnd.random() < 0.15 else rnd.choice(alphabet) for _ in range(rnd.randint(1, 16))]
+                    for _ in range(rnd.randint(1, 6))]
+            words = [rnd.choice(alphabet[:4]) for _ in range(rnd.randint(2, 5))]
+            distance = rnd.randint(0, 13)
+            _load(con, docs)
             expected = {i for i, tokens in enumerate(docs, 1) if reference(tokens, words, distance)}
-            got = {int(i) for i in SqliteTextIndex(con).match_near(words, distance)[0]}
+            got = {int(i) for i in engine.match_near(words, distance)[0]}
             everything = list(range(1, len(docs) + 1))
             located = set(everything) - locator.items_without_near_window(con, everything, words, distance)
-        finally:
-            con.close()
-        if got != expected or located != expected:
-            pytest.fail(f"words {words} distance {distance}: engine {sorted(got - expected)} extra, "
-                        f"{sorted(expected - got)} missing; locator {sorted(located ^ expected)} differ; "
-                        f"docs {[docs[i - 1] for i in sorted((got ^ expected) | (located ^ expected))][:3]}")
-    assert corpora >= 2500
+            cases += 1
+            matched += bool(expected)
+            if got != expected or located != expected:
+                pytest.fail(f"words {words} distance {distance}: engine {sorted(got - expected)} extra, "
+                            f"{sorted(expected - got)} missing; locator {sorted(located ^ expected)} differ; "
+                            f"docs {[docs[i - 1] for i in sorted((got ^ expected) | (located ^ expected))][:3]}")
+    finally:
+        con.close()
+    assert cases == CASES
+    assert 0.2 < matched / cases < 0.95      # both outcomes are exercised, not a corpus nothing can match
 
 
 @pytest.fixture

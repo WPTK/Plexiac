@@ -14,10 +14,11 @@ from . import locator
 FTS_K1 = 1.2
 FTS_B = 0.75
 
-# Near matching (see _settle): slack values tried after `distance` itself, most settling first on real dialogue (0, the
-# words side by side, settles nearly everything in long transcripts with dense scene gaps), and
-# how many undecided candidates are read rather than spending another FTS5 statement on them. A near query runs at most
-# 2 + len(SLACK_ORDER) FTS5 statements.
+# Near matching (see _settle): the slack values tried after `distance` itself, in the order 4, 2, 0, 7, and how many
+# undecided candidates are read rather than spending another FTS5 statement on them. The order was tuned by measuring
+# how many candidates stay undecided (so how many transcripts are read) on real dialogue, not derived: 4 and 2 come
+# first, 0 (the words side by side) third, 7 last. It is not "most settling first"; do not reorder without
+# re-measuring. A near query runs at most 2 + len(SLACK_ORDER) FTS5 statements.
 SLACK_ORDER = (4, 2, 0, 7)
 READ_BATCH = 500
 
