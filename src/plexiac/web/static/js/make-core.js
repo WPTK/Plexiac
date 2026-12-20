@@ -4,6 +4,11 @@ export const FRAME_MS = 42;          // shortcut: 1/24 s until /api/items/{id}/m
 export const MIN_CLIP_MS = 1000;
 export const NUDGE_MS = 100;
 
+/** A time step in milliseconds, where a step of FRAME_MS (either way) means one real frame of `frameMs`. */
+export function stepDelta(step, frameMs) {
+  return Math.abs(step) === FRAME_MS ? Math.sign(step) * frameMs : step;
+}
+
 export function clamp(n, low, high) {
   return Math.min(high, Math.max(low, n));
 }

@@ -289,3 +289,22 @@ def test_theme_and_layout_persist_across_pages(page_phone, app_url):
         page.goto(app_url + route)
         assert page.evaluate("[document.documentElement.dataset.theme, document.documentElement.dataset.layout]") == ["violet", "panels"], route
         assert page.evaluate("getComputedStyle(document.documentElement).colorScheme") == "dark"
+
+
+def test_strip_frame_buttons_step_one_real_frame(page_wide, app_url):
+    page = page_wide
+    page.route("**/api/items/*/media", lambda route: route.fulfill(
+        status=200, content_type="application/json",
+        body=json.dumps({"item_id": ITEM, "fps": 10.0, "frame_ms": 100.0, "duration_ms": 20000})))
+    page.goto(app_url + f"/make/strip?item={ITEM}&t=3000")
+    page.wait_for_load_state("networkidle")
+    panel = page.locator("[data-panel]").first
+    field = panel.locator("[data-pt]")
+    start = int(field.input_value())
+    panel.get_by_role("button", name="+1 frame").click()
+    assert int(field.input_value()) == start + 100
+    panel.get_by_role("button", name="-1 frame").click()
+    panel.get_by_role("button", name="-1 frame").click()
+    assert int(field.input_value()) == start - 100
+    panel.get_by_role("button", name="+1 s").click()
+    assert int(field.input_value()) == start + 900

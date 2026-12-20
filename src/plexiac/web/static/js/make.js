@@ -7,7 +7,7 @@ import { register } from "./keys.js";
 import { announce } from "./ui.js";
 import { initOutputBar } from "./share.js";
 import {
-  FRAME_MS, clampT, cueIndexAt, fileStem, followsLine, formatClock, memeBody, moveItem, nudgeBox, stripBody,
+  clampT, cueIndexAt, FRAME_MS, fileStem, followsLine, formatClock, memeBody, moveItem, nudgeBox, stepDelta, stripBody,
 } from "./make-core.js";
 
 const root = document.querySelector("[data-make]");
@@ -234,17 +234,21 @@ function stepTime(delta) {
   setMoment(t + delta);
 }
 
-if (mode === "meme") {
+// the real frame length, so a frame step is exactly one frame (the meme and strip builders share it)
+if (mode === "meme" || mode === "strip") {
   fetchJSON(`${base}api/items/${item.id}/media`, { key: "item-media", retries: 0 })
     .then((facts) => { if (facts?.frame_ms > 0) frameMs = Math.round(facts.frame_ms); })
     .catch(() => { /* the default of one 24th of a second stays */ });
+}
+
+if (mode === "meme") {
   for (const link of document.querySelectorAll("[data-nudge]")) {
     link.addEventListener("click", (event) => {
       event.preventDefault();
       const kind = link.dataset.nudge;
       if (kind === "prev-line") stepLine(-1);
       else if (kind === "next-line") stepLine(1);
-      else stepTime(Math.abs(Number(kind)) === FRAME_MS ? Math.sign(Number(kind)) * frameMs : Number(kind));
+      else stepTime(stepDelta(Number(kind), frameMs));
     });
   }
   register(",", () => stepTime(-frameMs));
@@ -405,7 +409,7 @@ function wirePanel(li) {
     const items = [...list.querySelectorAll("[data-panel]")];
     const index = items.indexOf(li);
     if (button.dataset.step !== undefined) {
-      const at = clampT(Number(li.querySelector("[data-pt]").value) + Number(button.dataset.step), item.duration_ms);
+      const at = clampT(Number(li.querySelector("[data-pt]").value) + stepDelta(Number(button.dataset.step), frameMs), item.duration_ms);
       li.querySelector("[data-pt]").value = String(at);
       framePicture(li);
       schedule();
