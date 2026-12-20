@@ -48,6 +48,13 @@ class Runner:
   and the head runs at the latest when it fits (no starvation); (3) a job larger than the whole budget is clamped to
   it and runs alone, never rejected. The share is returned on every exit: finish, failure, timeout, cancellation
   while waiting and while running. More than `queue_limit` waiting raises `Busy` (the API turns it into HTTP 429).
+- **The budget covers renders only.** Stills, previews, black-bar samples, GIF passes and the ffprobe run wait for
+  the budget. Embedded-subtitle extraction (`subtitles/extract.py`) starts its own FFmpeg process outside it: it is
+  not weighed and not counted against `workers`. What it costs, measured once on a generated 2-hour file (160x120,
+  one SRT track, 32 MB): about 20 MB resident, flat whatever the file size, because only the subtitle packets are
+  decoded; the real cost is that the demuxer reads the whole file once, so a large remux means gigabytes of
+  sequential reading. `readrate` throttles that while someone is watching, and the crawler's own job limit bounds
+  how many run together (it is not tied to the render budget). A probe that reports no frame size (width or height 0) is estimated as 2160p 10-bit with the 2-thread cap.
 - **Fewer decoder threads on large frames.** Frame threading holds one more decoded frame per thread. At 2160p the
   runner's callers use 2 threads (`admission.decoder_threads`) instead of the `ffmpeg_threads` setting (4): about a
   third less resident memory, about a third more time per job, the same pixels. Measured on the shipped image
@@ -228,9 +235,9 @@ to the media). Stills are JPEG (quality 2-3) at
 `still_height` by default; previews use keyframe seek and a small height. `t_ms` is clamped to the duration.
 A render whose colours are approximate (Dolby Vision profile 5 without the placebo path) is cached under a name
 ending `.approx.jpg`, so a cache hit still reports `approximate_colour`.
-A Dolby Vision profile 5 render tries the Vulkan path (when available), then the plain tone-map chain, then, as a
-last resort for sources whose transfer is not signalled, no tone mapping at all (`chains.render_modes`); the last two
-are marked `approximate_colour`. Cache, probe-table and image work run in worker threads, never on the event loop.
+A Dolby Vision profile 5 render tries the Vulkan path (when available), then, as the last resort, no tone mapping at all
+(`chains.render_modes`); the second is marked `approximate_colour`. The plain tone-map chain is not tried for profile 5:
+it needs a signalled transfer, profile 5 has none, and on real files it failed after a full decode every time. Cache, probe-table and image work run in worker threads, never on the event loop.
 The item's subtitle offset is the caller's business; frames take real file times.
 
 ## `media/caption.py` and `media/strip.py` : one text renderer (Pillow)

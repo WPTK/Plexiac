@@ -39,10 +39,23 @@ PROBE_MB = 40                     # ffprobe
 SELFTEST_MB = 300                 # the start-up self-test: a software Vulkan device is its own heavy library
 
 
+UNKNOWN_SIZE = (3840, 2160)       # a probe that reports no frame size is assumed to be the largest class
+
+
+def frame_size(f: MediaFacts) -> tuple[int, int]:
+    """The frame size to plan with: what the probe says, or 2160p when it says 0 (or nothing usable)."""
+    return UNKNOWN_SIZE if _unknown_size(f) else (f.width, f.height)
+
+
+def _unknown_size(f: MediaFacts) -> bool:
+    return f.width <= 0 or f.height <= 0
+
+
 def decoder_threads(f: MediaFacts, requested: int) -> int:
     """Decoder threads to use for `f`: frame threading holds one more decoded frame per thread, which at 2160p is
     the largest part of the process. Output is the same whatever the count."""
-    if f.width * f.height > BIG_FRAME_PIXELS:
+    width, height = frame_size(f)
+    if width * height > BIG_FRAME_PIXELS:
         return min(requested, BIG_FRAME_THREADS)
     return requested
 
@@ -52,15 +65,15 @@ def frame_mb(width: int, height: int, ten_bit: bool) -> float:
     return width * height * 1.5 * (2 if ten_bit else 1) / 2**20
 
 
-def estimate_mb(f: MediaFacts, *, kind: str, threads: int, out_height: int | None = None) -> int:
+def estimate_mb(f: MediaFacts, *, kind: str, threads: int) -> int:
     """Peak resident megabytes of one FFmpeg process for `f`, over-estimated on purpose. The one place that knows.
 
     `kind` is "still" (one frame), "crop" (one keyframe) or "clip" (an encode, either GIF pass). Bit depth is not
     in `MediaFacts`: every HDR and Dolby Vision class is 10-bit, and so are HEVC, AV1 and VP9 files that say SDR
     (most 2160p SDR remuxes are; a real 2160p SDR file peaked 30% above the 8-bit estimate).
     """
-    ten_bit = f.hdr != "SDR" or f.codec in TEN_BIT_LIKELY
-    frame = frame_mb(f.width, f.height, ten_bit)
+    ten_bit = f.hdr != "SDR" or f.codec in TEN_BIT_LIKELY or _unknown_size(f)   # unknown: the largest class
+    frame = frame_mb(*frame_size(f), ten_bit)
     total = BASE_MB + frame * (POOL_FRAMES + FRAMES_PER_THREAD * threads)
     if f.interlaced:
         total += DEINTERLACE_FRAMES * frame
