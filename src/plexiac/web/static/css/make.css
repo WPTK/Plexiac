@@ -99,3 +99,4 @@
 
 .caption-stack { padding-block: var(--space-3); }
 .back { min-block-size: var(--target-size); }
+.nudge .btn-icon { padding-inline: var(--space-3); inline-size: 100%; }   /* the line buttons carry a word, so they need side room */
