@@ -12,6 +12,7 @@ CPU. Nothing is pre-extracted. Shared pieces already exist: `models.py` (`MediaF
   drawn by Pillow and handed to FFmpeg as an image.
 - **Every FFmpeg run goes through `media/runner.py`**, which enforces the worker limit, the timeout and
   cancellation. Nothing else starts FFmpeg.
+- **Linux and Windows alike.** Paths are `pathlib`; process priority is set only where the platform has it.
 - **A render never fails because of colour.** When a special path (Dolby Vision profile 5) fails, fall back
   to the plain path and say so in the result.
 - Tests need no media library: build tiny sources with FFmpeg's `lavfi` (`testsrc2`, `smptebars`) in a
@@ -27,7 +28,8 @@ class Busy(Exception): ...           # queue full
 class Runner:
     def __init__(self, workers: int, queue_limit: int = 24, ffmpeg: str = "ffmpeg", ffprobe: str = "ffprobe"): ...
     async def run(self, args: list[str], *, timeout_s: float, cancel: asyncio.Event | None = None,
-                  key: str | None = None, capture_stdout: bool = False, low_priority: bool = True) -> bytes
+                  key: str | None = None, capture_stdout: bool = False, low_priority: bool = True,
+                  on_start: Callable[[int], None] | None = None) -> bytes
     async def probe_json(self, args: list[str], *, timeout_s: float = 15) -> dict
     def stats(self) -> dict          # running, waiting, completed, failed, cancelled
 ```
@@ -38,18 +40,22 @@ class Runner:
 - **Cancellation:** when `cancel` is set, or the awaiting task is cancelled, or the timeout passes, the process
   gets `terminate()`, then `kill()` after two seconds. A cancelled shared run is only stopped when every waiter
   has gone.
+- **A timeout is an `FFmpegError` with `returncode == -1`**, so callers that fall back on failure need one `except`.
+- `on_start(pid)` is called once the process exists (for the caller that started a shared run). The benchmark uses
+  it to sample the process's memory; nothing else needs it.
 - Always pass `-nostdin -hide_banner -loglevel error`. `low_priority` runs the process at reduced priority
   where the platform allows it.
 
 ## `media/probe.py` : facts about a file
 
 ```python
-async def facts(con, runner, cfg, item_id: int) -> MediaFacts          # cached in the probe table by fingerprint
-async def crop(con, runner, cfg, item_id: int) -> str | None            # "w:h:x:y" or None, cached
+async def facts(ctx: MediaContext, item_id: int) -> MediaFacts         # cached in the probe table by fingerprint
+async def crop(ctx: MediaContext, item_id: int) -> str | None           # "w:h:x:y" or None, cached
 ```
 
-- Start from the item's `media` JSON (what Plex reported) and resolve the local path with
-  `plexiac.plex.sync.map_path`. Confirm with one `ffprobe -show_streams -show_format -of json` call: width,
+- Both take the `MediaContext`, which carries `resolve_path` (item row -> local file, or None when unmapped); they open
+  their own short connections and hold none while FFmpeg runs. Start from the item's `media` JSON (what Plex
+  reported) and resolve the local path with `plexiac.plex.sync.map_path`, wrapped by the context. Confirm with one `ffprobe -show_streams -show_format -of json` call: width,
   height, frame rate, `field_order`, `sample_aspect_ratio`, `color_transfer`, `color_primaries`, and the Dolby
   Vision configuration side data (`dv_profile`, `dv_bl_signal_compatibility_id`).
 - `hdr`: `smpte2084` -> `HDR10`; `arib-std-b67` -> `HLG`; Dolby Vision profile 5 -> `DV5`; other Dolby Vision
@@ -59,6 +65,8 @@ async def crop(con, runner, cfg, item_id: int) -> str | None            # "w:h:x
 - Crop detection: four 2-second samples at 20, 40, 60 and 80 percent of the runtime with
   `cropdetect=limit=24:round=2:reset=0`; accept only when at least three agree and at least 4 percent of the
   height would go. Otherwise no crop. Honour the `auto_crop` setting.
+- `probe.crop` stores `''` when detection ran and found nothing to crop; `NULL` means not checked yet. A new file
+  fingerprint resets both.
 
 ## `media/chains.py` : pure functions that build FFmpeg arguments
 
@@ -69,6 +77,8 @@ def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonema
 def still_cmd(f, t_ms, out: str, *, height, crop, accurate=True, tonemap="hable", threads=4, dv5_placebo=False) -> list[str]
 ```
 
+- **Stills use `-fps_mode passthrough`.** With a keyframe seek FFmpeg would otherwise pad the timeline with copies
+  of the first frame, so a preview could show a frame from before the requested time.
 - **Seeking.** Default: `-ss T` before `-i` (frame-accurate, decodes from the previous keyframe).
   **Hybrid seek** for interlaced sources and for `mpeg2video` and `vc1`: `-ss max(0, T - 10)` before `-i` and
   `-ss min(T, 10)` after it, so the decoder gets a ten-second run-in and lands on the exact frame.
@@ -82,7 +92,9 @@ def still_cmd(f, t_ms, out: str, *, height, crop, accurate=True, tonemap="hable"
   (`libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:format=yuv420p`, software
   Vulkan). The caller tries it with a longer timeout and, on any failure, retries with the plain tone-mapping
   chain and marks the result `approximate_colour`. Whether the software Vulkan path is usable is decided once
-  at startup by a self-test, not per request.
+  at startup by `media/selftest.py` (`async def dv5_placebo_usable(runner) -> bool`: a one-frame libplacebo render of
+  a generated source with a short timeout; any failure means False) and stored on the context as `dv5_placebo`.
+  `frames.py` and `clip.py` own the placebo-then-plain retry; a render that took the plain chain is approximate.
 - The functions are pure: same inputs, same argument list. Table-test them.
 
 ## `media/cache.py` : bounded disk cache
@@ -111,8 +123,12 @@ async def strip(ctx, item_id: int, center_ms: int, *, span_ms: int = 20000, coun
 async def step(ctx, item_id: int, t_ms: int, frames: int) -> int        # the timestamp `frames` frames away
 ```
 
-`ctx` bundles the config, a connection factory, the runner and the cache. Stills are JPEG (quality 2-3) at
+`ctx` is a `MediaContext` (`media/context.py`): the config, a connection factory, the runner, the cache,
+`resolve_path`, `dv5_placebo: bool = False` and a `tmp_dir` property (`<data>/tmp`, scratch space that is never next
+to the media). Stills are JPEG (quality 2-3) at
 `still_height` by default; previews use keyframe seek and a small height. `t_ms` is clamped to the duration.
+A render whose colours are approximate (Dolby Vision profile 5 without the placebo path) is cached under a name
+ending `.approx.jpg`, so a cache hit still reports `approximate_colour`.
 The item's subtitle offset is the caller's business; frames take real file times.
 
 ## `media/caption.py` and `media/strip.py` : one text renderer (Pillow)
@@ -140,36 +156,55 @@ PRESETS = {"discord": Preset("discord", 18_000_000, 640, 20), "universal": Prese
            "small": Preset("small", 2_000_000, 360, 12), "full": Preset("full", None, 720, 24)}
 
 async def render_clip(ctx, item_id: int, start_ms: int, end_ms: int, *, fmt: Literal["mp4", "webp", "gif"],
-                      preset: str = "universal", boxes: list[CaptionBox] = (), style: CaptionStyle = CaptionStyle(),
-                      cancel=None) -> ClipResult      # .path, .bytes, .width, .height, .fps, .attempts, .approximate_colour
+                      preset: str = "universal", boxes: list[CaptionBox] = (), style: CaptionStyle | None = None,
+                      cancel=None) -> ClipResult
+# ClipResult: path, bytes, width, height, fps, attempts, approximate_colour, over_budget, poster
+# Pure builders (table-tested): mp4_cmd, webp_cmd, gif_palette_cmd, gif_render_cmd; shape_for, next_shape, maxrate_kbps
 ```
 
-- Duration is capped per format by the `clip_max_s` setting.
-- The caption layer is rendered once by `caption_layer` at the output size, written as a PNG in a temporary
-  directory, and composited with `overlay`.
+- Start and end are clamped to the file and the length is capped per format by the `clip_max_s` setting; an empty
+  result raises `ValueError`.
+- **One colour and geometry path with stills.** `chains.seek_args` (hybrid seek for interlaced, MPEG-2 and VC-1 sources,
+  with the second `-ss` placed after every input) and `chains.video_filters` (deinterlace, crop, square pixels, scale
+  down first, tone map). Then `fps`, an exact `scale=W:H` so the caption layer matches the output size, and `overlay`.
+- The output is never wider than the source picture, never upscaled, and both sides are even.
+- The caption layer is rendered once by `caption_layer` at the output size and written as a PNG in a temporary
+  directory under `ctx.tmp_dir`; a clip with no caption has no overlay input. User text never enters a filter graph.
 - **MP4:** `libx264 -preset medium -pix_fmt yuv420p -movflags +faststart -an`, CRF 23 with `-maxrate` and
-  `-bufsize` derived from the budget; even dimensions.
+  `-bufsize` (twice the rate) derived from the budget and the duration (92 percent of it, as a rate cap).
 - **WebP:** `libwebp_anim -lossless 0 -quality 60 -loop 0`.
-- **GIF: two passes, palette on disk.** Pass 1 writes `palette.png` with
-  `fps=F,scale=W:-2:flags=lanczos,palettegen=stats_mode=diff:max_colors=N` into the temporary directory.
-  Pass 2 reads the media and the palette as two inputs and uses `paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`.
-  **Never the single-pass `split` graph:** it buffers every frame in memory and can exceed a 2 GB container.
-- **Size loop:** after encoding, compare with the budget; if over, re-encode with a smaller width, frame rate or
-  colour count; at most three attempts; report the attempts. If the last attempt is still over, return it marked
-  `over_budget`.
-- Temporary directories are removed in a `finally` block, also on cancellation.
-- Measure and record peak memory of the FFmpeg process for the longest allowed GIF (in the benchmark).
+- **GIF: two passes, palette on disk.** Pass 1 writes `palette.png` (`fps=F`, `scale=W:H:flags=lanczos`, then
+  `palettegen=stats_mode=diff:max_colors=N`) into the temporary directory. Pass 2 reads the media, the palette and
+  (when captioned) the caption PNG as separate inputs and uses
+  `paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle`. **Never the single-pass `split` graph:** it buffers
+  every frame in memory and can exceed a 2 GB container; a test asserts that no built command contains `split`.
+  The palette pass uses a plain input seek: `palettegen` emits its one frame at the end of the stream with an early
+  timestamp, so an output-side `-ss` (the second half of a hybrid seek) would discard it.
+- **Size loop:** after encoding, compare with the preset budget. If over, re-encode with a smaller width (attempt 2),
+  then a smaller width, a lower frame rate and, for GIF, 128 colours (attempt 3). At most three attempts in all; the
+  result reports `attempts`; if the last is still over it is returned with `over_budget=True`.
+- **Cache:** `DiskCache`, keyed on the file fingerprint and every parameter. The cached name records the result
+  (`<key>.<W>x<H>.<fps>fps.a<attempts>[.approx][.over].<fmt>`), so a hit reports the same fields. Identical concurrent
+  requests share one scratch directory and one run per step (runner `key`).
+- **Dolby Vision profile 5** follows the same placebo-then-plain rule as stills and marks `approximate_colour`.
+- **Clean-up:** the scratch directory is removed in a `finally`, on success, error, timeout and cancellation; the
+  runner returns only once a stopped process is gone.
+- **Poster:** `ClipResult.poster` is a captioned JPEG cut from the middle of the clip (a cached still), so the saved
+  gallery can show a thumbnail for an MP4 that Pillow cannot read; `None` if the frame cannot be cut.
+- Peak memory of the FFmpeg process for the longest allowed GIF is recorded by the benchmark.
 
 ## `media/history.py` : saved gallery
 
 ```python
-def save(con, cfg, *, kind: str, title: str, item_id: int | None, params: dict, data: bytes | Path, mime: str) -> int
+def save(con, cfg, *, kind: str, title: str, item_id: int | None, params: dict, data: bytes | Path, mime: str,
+         thumb: bytes | Path | None = None) -> int
 def listing(con, *, limit: int = 60, before_id: int | None = None) -> list[dict]
 def get(con, cfg, saved_id: int) -> tuple[dict, Path]
 def delete(con, cfg, saved_id: int) -> bool
 ```
 
-Files live under `<data>/saved/` and are never evicted. A small JPEG thumbnail is written for each entry.
+Files live under `<data>/saved/` and are never evicted. A small JPEG thumbnail is written for each entry. Pillow cannot read an MP4, so a clip passes
+`thumb` (the poster frame from `render_clip`, as bytes or a file); other types may pass one too.
 
 ## Web API (added to `web/api.py`)
 
@@ -181,6 +216,9 @@ that is set when the client disconnects, so an abandoned request stops its FFmpe
 
 ## `bench/media_bench.py`
 
-For a list of items: time one accurate still at three positions (cold, then cached), one preview, one
-nine-frame strip, and one clip per format with the `universal` preset; report per codec and HDR kind, plus the
-peak FFmpeg memory for the longest GIF. These numbers go in the pull request.
+`python bench/media_bench.py --data-dir DIR (--items 1,2 | --auto N) [--json FILE]` or `--lavfi` (generated sources,
+no library). For each item: probe and crop (cold), one accurate still at three positions (cold, then cached), one
+keyframe preview, one nine-frame strip, one 6 second clip per format with the `universal` preset, and the longest
+GIF the settings allow with the peak resident memory of the FFmpeg process sampled every 50 ms through the runner's
+`on_start` hook. Output is a Markdown table grouped by codec, HDR kind and interlacing, labelled by codec and
+resolution only (no paths or titles), and optionally JSON. These numbers go in the pull request.
