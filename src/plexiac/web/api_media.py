@@ -168,8 +168,6 @@ def _translate(e: Exception) -> JSONResponse:
         return _fail(404, "There is no such item.")
     if isinstance(e, MediaMissing):
         return _fail(404, "The media file for this item is not available.")
-    if isinstance(e, history.GalleryFull):
-        return _fail(507, str(e))
     if isinstance(e, MediaOutsideRoots):
         return _fail(409, "The media file for this item is outside the folders Plexiac may read.")
     if isinstance(e, ValueError):
@@ -583,10 +581,7 @@ async def _store_upload(request: Request, cfg: Any, data: Path, mime: str, kind:
             return None
         label = title or (_item_label(con, item) if item else None) or "Saved item"
         return _save(con, cfg, kind=kind, title=label, item_id=item, params=params, data=data, mime=mime)
-    try:
-        entry = await _db(request, work)
-    except history.GalleryFull as e:
-        return _translate(e)
+    entry = await _db(request, work)
     if entry is None:
         return _fail(404, "There is no such item.")
     return JSONResponse(entry, status_code=201)
@@ -606,6 +601,10 @@ async def _save_render(request: Request, raw: dict) -> Response:
         return _fail(422, "The value for 'title' is not valid: at most 200 characters.")
     cfg = _ctx(request).cfg
     params = body.model_dump()
+    first_item = body.panels[0].item if isinstance(body, StripIn) else body.item
+    same = await _db(request, lambda con: history.find_same(con, kind=source, item_id=first_item, params=params))
+    if same is not None:                    # the same piece is already saved: answer with that entry, render nothing
+        return JSONResponse(_entry(same), status_code=200)
 
     async def work(cancel: asyncio.Event) -> Response:
         thumb = None

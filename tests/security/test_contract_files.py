@@ -96,6 +96,8 @@ WRITE_ALLOWLIST: dict[tuple[str, str, str, str], str] = {
      'cfg.saved_dir.mkdir(parents=True, exist_ok=True)'): 'the saved-gallery folder, under the data folder',
     ('media/history.py', 'save', '.unlink',
      'path.unlink(missing_ok=True)'): 'removes pending files when the save fails',
+    ('media/history.py', 'save', '.unlink',
+     '_inside(cfg, rel).unlink(missing_ok=True)'): 'removes the files of the oldest entries to make room, path checked by _inside()',
     ('media/history.py', 'save', '.write_bytes',
      'pending.write_bytes(data)'): 'a gallery file into a pending name',
     ('media/history.py', 'save', 'os.replace',
