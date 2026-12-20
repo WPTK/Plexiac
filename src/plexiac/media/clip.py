@@ -262,7 +262,7 @@ async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms
                   caption_png=str(caption_png) if caption_png else None)
     timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
     out = work / f"clip-{shape.width}x{shape.height}-{shape.fps}-{shape.colors}.{fmt}"
-    weight = admission.estimate_mb(f, kind="clip", threads=plan.threads, out_height=shape.height)
+    weight = admission.estimate_mb(f, kind="clip", threads=plan.threads)
     if fmt == "gif":
         palette = work / f"palette-{shape.width}x{shape.height}-{shape.fps}-{shape.colors}.png"
         await ctx.runner.run(gif_palette_cmd(f, start_ms, dur_ms, str(palette), **common),
@@ -350,7 +350,7 @@ async def _poster_for(ctx: MediaContext, item_id: int, key: str, start: int, dur
     hold = ctx.cache.holder()
     try:
         try:
-            frame = await frames.still(ctx, item_id, start + dur_ms // 2, height=height, hold=hold)
+            frame = await frames.still(ctx, item_id, start + dur_ms // 2, height=height, wait_for_crop=True, hold=hold)
         except FFmpegError:
             return None
 

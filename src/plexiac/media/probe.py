@@ -19,6 +19,7 @@ INTERLACED_ORDERS = frozenset({"tt", "bb", "tb", "bt"})
 DV_BY_COMPATIBILITY = {1: "DV-HDR10", 4: "DV-HLG", 6: "DV-HDR10", 2: "DV-SDR"}   # bl_signal_compatibility_id
 
 CROP_SAMPLES = 8                 # single keyframes, spread through the file
+CROP_PARALLEL = 3                # samples of one detection in the FFmpeg line together (the default worker count)
 CROP_THREADS = 2                 # decoder threads for one keyframe: more only multiplies frame buffers
 CROP_BOUND_S = 12                # input bound of one sample: about one keyframe interval, never the rest of the file
 CROP_MIN_AGREE = 3               # distinct frames whose rectangle matches the answer
@@ -172,9 +173,14 @@ async def detect_crop(runner: Runner, f: MediaFacts) -> str | None:
     (within a few pixels), so a dark source whose frames each show a different part gives no crop, and so does one odd
     frame with content in the bars. It must remove at least 4 percent of the height or the width.
     """
+    turn = asyncio.Semaphore(CROP_PARALLEL)    # one detection must not put eight jobs in the wait queue at once
+
+    async def one(index: int):
+        async with turn:
+            return await _sample(runner, f, index)
     try:
         async with asyncio.TaskGroup() as group:
-            tasks = [group.create_task(_sample(runner, f, i)) for i in range(CROP_SAMPLES)]
+            tasks = [group.create_task(one(i)) for i in range(CROP_SAMPLES)]
     except ExceptionGroup as group_error:
         raise group_error.exceptions[0] from None
     frames: list[tuple[float, tuple[int, int, int, int]]] = []       # samples that decoded one keyframe vote once

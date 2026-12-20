@@ -15,7 +15,7 @@ from PIL import Image
 
 from plexiac import db, settings
 from plexiac.config import Config
-from plexiac.media import chains, frames, probe
+from plexiac.media import admission, chains, frames, probe
 from plexiac.media.cache import DiskCache
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import Cancelled, FFmpegError, Runner
@@ -362,8 +362,8 @@ class FailingToneMapRunner(Runner):
 
 
 def test_dv5_attempt_ladder() -> None:
-    assert chains.render_modes("DV5", True) == ["placebo", "plain", "none"]
-    assert chains.render_modes("DV5", False) == ["plain", "none"]
+    assert chains.render_modes("DV5", True) == ["placebo", "none"]
+    assert chains.render_modes("DV5", False) == ["none"]
     assert chains.render_modes("HDR10", True) == ["plain"]
     assert chains.render_modes("SDR", False) == ["plain"]
 
@@ -384,7 +384,7 @@ async def test_dv5_with_an_unsignalled_transfer_ends_with_no_tone_mapping_and_sa
     mark_as(ctx, item, "DV5")
     result = await frames.still(ctx, item, 1000, height=100)
     assert result.approximate_colour is True and result.path.is_file()
-    assert runner.attempts == ["placebo", "plain", "none"]
+    assert runner.attempts == ["placebo", "none"]
 
 
 async def test_concurrent_identical_stills_each_get_the_same_file(tmp_path, sources) -> None:
@@ -403,3 +403,59 @@ async def test_a_pinned_still_survives_a_tight_cap_until_released(tmp_path, sour
     hold.release()
     await frames.still(ctx, item, 5000, height=100)
     assert not first.path.is_file()
+
+
+class CountingRunner(Runner):
+    """Records every FFmpeg start of a render with the real FFmpeg behind it."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.started: list[list[str]] = []
+
+    async def run(self, args, **kwargs):
+        self.started.append(args)
+        return await super().run(args, **kwargs)
+
+
+async def test_dv5_without_a_signalled_transfer_is_rendered_by_one_job_not_two(tmp_path, sources) -> None:
+    """Profile 5 never signals a usable transfer, so the zscale chain fails after a full decode on every still
+    (measured on real files: "no path between colorspaces"); the doomed first attempt doubled the time and the
+    queue load of every Dolby Vision still and could by itself exhaust the timeout."""
+    runner = CountingRunner(workers=2)
+    ctx, item = make_ctx(tmp_path, sources["h264"], runner=runner)
+    await facts_of(ctx, item)
+    mark_as(ctx, item, "DV5")
+    runner.started.clear()
+    result = await frames.still(ctx, item, 1000, height=100)
+    assert result.approximate_colour is True and result.path.is_file()
+    assert len([a for a in runner.started if "-frames:v" in a]) == 1
+    assert not any("zscale" in " ".join(a) for a in runner.started)
+
+
+class WeighingRunner(Runner):
+    """Records the memory weight and the arguments of every start."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.seen: list[tuple[int, list[str]]] = []
+
+    async def run(self, args, *, weight_mb, **kwargs):
+        self.seen.append((weight_mb, args))
+        return await super().run(args, weight_mb=weight_mb, **kwargs)
+
+
+async def test_a_probe_that_reports_no_frame_size_is_planned_as_the_largest_class(tmp_path, sources) -> None:
+    """Width or height 0 used to be estimated at the smallest size with every decoder thread."""
+    runner = WeighingRunner(workers=2)
+    ctx, item = make_ctx(tmp_path, sources["h264"], runner=runner)
+    await facts_of(ctx, item)
+    largest = replace(await facts_of(ctx, item), width=3840, height=2160, codec="hevc")      # 2160p, 10-bit
+    con = ctx.connect()
+    row = con.execute("SELECT facts FROM probe WHERE item_id = ?", (item,)).fetchone()
+    con.execute("UPDATE probe SET facts = ? WHERE item_id = ?",
+                (json.dumps({**json.loads(row[0]), "width": 0, "height": 0}), item))
+    con.close()
+    await frames.still(ctx, item, 1000, height=100)
+    weight, args = runner.seen[-1]
+    assert weight == admission.estimate_mb(largest, kind="still", threads=admission.BIG_FRAME_THREADS)
+    assert args[args.index("-threads") + 1] == str(admission.BIG_FRAME_THREADS)
