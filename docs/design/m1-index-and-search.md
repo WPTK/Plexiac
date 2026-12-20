@@ -94,7 +94,11 @@ def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the
   settle: when each of a candidate's clumps, at every `k`, has a gap inside or right beside it, only positions tell a
   match from a non-match, so those are always read. Work per query: at most 6 FTS5 statements; at most 500 transcript
   reads unless every step was tried, and in the worst case (words that meet only across scene gaps, or long items
-  dense with both the words and gaps) every candidate is read, about 0.2 to 0.5 ms each. Every candidate is decided,
+  dense with both the words and gaps) every candidate is read. The cost of one read grows with how often the query
+  words and gaps occur in the transcript: about 0.2 to 0.5 ms on ordinary dialogue, but about 3.5 ms on dense
+  6,000-token items, where 5,000 such items whose words meet only across scene gaps took about 17.8 s for one query.
+  There is no ceiling on this adversarial case (a follow-up issue tracks a time or read budget); real dialogue does
+  not look like it. Every candidate is decided,
   all inside one savepoint, so the result never depends on how many there are or which ones a filter keeps.
   `match_near` returns `(ids, scores)` for every match; there is no cap and no lower-bound flag.
 - `term_docs(term)`: the number of items containing the term (0 when absent), from the same `fts5vocab` table.
