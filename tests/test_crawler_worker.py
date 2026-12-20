@@ -134,7 +134,7 @@ async def test_manual_pause_and_resume(path, con):
 async def test_three_streams_pause_everything(path, con):
     add_item(con, add_library(con), "A")
     fake = FakeDeps()
-    client = FakeClient([{"state": "playing", "video_decision": "directplay"}] * 3)
+    client = FakeClient([{"rating_key": "1", "state": "playing", "transcode": False, "video_decision": "directplay"}] * 3)
     crawler = make(path, fake, client)
     async with running(crawler):
         await until(lambda: crawler.status()["state"] == "paused")
@@ -148,7 +148,7 @@ async def test_one_stream_slows_embedded_to_one_worker_with_readrate(path, con):
     for t in "ABC":
         add_item(con, lib, t, lane="embedded")
     fake = FakeDeps()
-    client = FakeClient([{"state": "playing", "video_decision": "directplay"}])
+    client = FakeClient([{"rating_key": "1", "state": "playing", "transcode": False, "video_decision": "directplay"}])
     async with running(make(path, fake, client)):
         await until(lambda: len(fake.extract_calls) == 3)
     assert {c[2] for c in fake.extract_calls} == {16.0}

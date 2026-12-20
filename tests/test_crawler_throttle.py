@@ -11,7 +11,7 @@ S = ThrottleSettings()
 
 
 def play(decision: str = "directplay", state: str = "playing") -> dict:
-    return {"state": state, "video_decision": decision}
+    return {"rating_key": "1", "state": state, "transcode": decision == "transcode", "video_decision": decision}
 
 
 @pytest.mark.parametrize(("sessions", "action", "api"), [

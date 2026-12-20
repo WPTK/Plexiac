@@ -236,3 +236,5 @@ async def _run_sync(app: Any, client: Any) -> None:
         app.state.sync = {"running": False, "error": f"The sync failed: {e}", "stats": None}
     finally:
         con.close()
+        if hasattr(client, "aclose"):
+            await client.aclose()

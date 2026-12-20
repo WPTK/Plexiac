@@ -28,7 +28,7 @@ class _Transcript:
         """Build Occurrences for (first cue index, last cue index) pairs, reading the cue rows once."""
         wanted = sorted({int(s) for a, b in spans for s in self.seqs[a:b + 1]})
         if not wanted:
-            return []
+            return []   # an item that vanished or was re-indexed since the caller looked: nothing to place
         marks = ",".join("?" * len(wanted))
         rows = {r["seq"]: r for r in self.con.execute(
             f"SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? AND seq IN ({marks})",
@@ -36,6 +36,8 @@ class _Transcript:
         out = []
         for a, b in spans:
             seqs = [int(s) for s in self.seqs[a:b + 1]]
+            if any(s not in rows for s in seqs):   # the item was re-indexed between reading its transcript and its cues
+                continue
             first, last = rows[seqs[0]], rows[seqs[-1]]
             out.append(Occurrence(seq=seqs[0], seq_end=seqs[-1], start_ms=first["start_ms"] + self.offset_ms,
                                   end_ms=last["end_ms"] + self.offset_ms,
@@ -43,11 +45,11 @@ class _Transcript:
         return out
 
 
-def locate(con: sqlite3.Connection, item_id: int, words: list[str], *, prefix: bool = False, max_span: int = 3,
+def locate(con: sqlite3.Connection, item_id: int, words: list[str], *, prefix: bool = False, max_span: int | None = 3,
            limit: int = 50) -> tuple[int, list[Occurrence]]:
     """Every place the word run occurs in the item: (how many, the first `limit` of them).
 
-    A match that runs across more than `max_span` cues is rejected. GAP tokens cannot be inside a match
+    A match that runs across more than `max_span` cues is rejected (None: no limit). GAP tokens cannot be inside a match
     because query words never contain one."""
     t = _Transcript(con, item_id)
     needle = " " + " ".join(words) + ("" if prefix else " ")
@@ -61,7 +63,7 @@ def locate(con: sqlite3.Connection, item_id: int, words: list[str], *, prefix: b
         return 0, []
     first = t.cue_index(np.array([f[0] for f in found]))
     last = t.cue_index(np.array([f[1] for f in found]))
-    spans = [(int(a), int(b)) for a, b in zip(first, last, strict=True) if b - a + 1 <= max_span]
+    spans = [(int(a), int(b)) for a, b in zip(first, last, strict=True) if max_span is None or b - a + 1 <= max_span]
     return len(spans), t.occurrences(spans[:limit])
 
 

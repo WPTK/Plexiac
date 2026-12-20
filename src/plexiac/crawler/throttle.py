@@ -52,11 +52,11 @@ def _streams(n: int) -> str:
 
 
 def decide(sessions: list[dict], now: datetime, s: ThrottleSettings) -> Decision:
-    """Sessions are Plex playback sessions: `state` (playing, paused, buffering) and `video_decision`
-    (directplay, copy, transcode). Paused sessions do not load the server, so they are ignored."""
+    """Sessions are `PlexClient.sessions()` dicts: `rating_key`, `state` (playing, paused, buffering), `transcode`
+    (bool) and `video_decision`. Paused sessions do not load the server, so they are ignored."""
     active = [x for x in sessions if x.get("state") != "paused"]
     n = len(active)
-    if s.pause_on_transcode and any(x.get("video_decision") == "transcode" for x in active):
+    if s.pause_on_transcode and any(x["transcode"] for x in active):
         return Decision("pause", "Plex is transcoding a video, so indexing is paused.", api=False)
     if n >= s.pause_at_streams:
         return Decision("pause", f"{_streams(n)} playing, so indexing is paused.", api=False)

@@ -67,8 +67,8 @@ def test_phrase_across_cues_is_found_but_not_across_a_scene_gap_or_four_cues(con
     assert ids(r) == [spans] and (r.hits[0].best.seq, r.hits[0].best.seq_end) == (0, 2)
     across = s.search("scene a new", {})                       # the words are close, but not as a phrase
     assert across.mode == "near" and ids(across) == [gap_item]
-    r = s.search("one two three four", {})                     # the engine finds it, the locator cannot place it
-    assert ids(r) == [four] and r.hits[0].best is None and r.hits[0].occurrences == 0
+    r = s.search("one two three four", {})                     # wider than max_cue_span: retried without a limit
+    assert ids(r) == [four] and (r.hits[0].best.seq, r.hits[0].best.seq_end) == (0, 3) and r.hits[0].occurrences == 1
 
 
 def test_item_with_five_occurrences_reports_five_with_best_and_more(con, engine, lib):
@@ -174,10 +174,23 @@ def test_second_search_with_a_different_filter_does_not_call_the_engine_again(co
 
 def test_cache_is_dropped_when_the_index_changes(con, engine, lib):
     film(con, engine, lib, "A", "hello world")
-    s = Searcher(con, engine)
+    now = [0.0]
+    s = Searcher(con, engine, clock=lambda: now[0])
     assert s.search("hello world", {}).total_items == 1
     film(con, engine, lib, "B", "hello world again")
+    assert s.search("hello world", {}).total_items == 1     # inside index_refresh_s the old view is kept
+    now[0] = 6.0
     assert s.search("hello world", {}).total_items == 2
+
+
+def test_hit_for_an_item_that_vanished_is_skipped(con, engine, lib):
+    a = film(con, engine, lib, "A", "hello world")
+    film(con, engine, lib, "B", "hello world")
+    s = Searcher(con, engine)
+    assert s.search("hello world", {}).total_items == 2
+    con.execute("DELETE FROM transcript WHERE item_id = ?", (a,))
+    r = s.search("hello world", {})
+    assert [h.item_id for h in r.hits] != [] and a not in [h.item_id for h in r.hits]
 
 
 def test_removed_gone_and_disabled_items_do_not_appear(con, engine, lib):

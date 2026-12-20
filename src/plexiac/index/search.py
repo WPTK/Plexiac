@@ -4,6 +4,7 @@ from __future__ import annotations
 import sqlite3
 import time
 from collections import OrderedDict
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -33,8 +34,10 @@ _NO_MATCH = _Match("none", [], np.empty(0, np.int64), np.empty(0, np.int32))
 
 
 class Searcher:
-    def __init__(self, con: sqlite3.Connection, engine: TextIndex):
+    def __init__(self, con: sqlite3.Connection, engine: TextIndex, *, clock: Callable[[], float] = time.monotonic):
         self.con, self.engine = con, engine
+        self._clock = clock
+        self._checked_at = float("-inf")
         self._generation = -1
         self._facets: ItemFacets | None = None
         self._cache: OrderedDict[tuple, _Match] = OrderedDict()
@@ -42,7 +45,12 @@ class Searcher:
         self._speller_generation = -1
 
     def _refresh(self) -> ItemFacets:
-        """Reload facets and drop cached matches when sync or indexing changed anything."""
+        """Reload facets and drop cached matches when sync or indexing changed anything. The generation is read at
+        most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search."""
+        now = self._clock()
+        if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
+            return self._facets
+        self._checked_at = now
         generation = settings.generation(self.con)
         if self._facets is None or generation != self._generation:
             self._facets = ItemFacets.load(self.con)
@@ -138,7 +146,9 @@ class Searcher:
 
         # locate, for the requested page only
         page_rows = rows[(page - 1) * page_size: page * page_size]
-        hits = [self._hit(int(facets.ids[r]), match, prefix, max_span, near_distance, more_per_item) for r in page_rows]
+        located = (self._hit(int(facets.ids[r]), match, prefix, max_span, near_distance, more_per_item)
+                   for r in page_rows)
+        hits = [h for h in located if h is not None]
         t_locate = time.perf_counter()
 
         total_occurrences = (int(occurrences[rows].sum())
@@ -152,7 +162,8 @@ class Searcher:
                         "total": (t_locate - t0) * ms})
 
     def _hit(self, item_id: int, match: _Match, prefix: bool, max_span: int, near_distance: int,
-             more_per_item: int) -> Hit:
+             more_per_item: int) -> Hit | None:
+        """None when the engine matched the item but its transcript is gone (it vanished since the last refresh)."""
         if match.mode == "none":
             return Hit(item_id, 0, None, [])
         if match.mode == "near":
@@ -160,4 +171,9 @@ class Searcher:
         else:
             total, found = locator.locate(self.con, item_id, match.words, prefix=prefix, max_span=max_span,
                                           limit=more_per_item + 1)
+            if not found:   # only wide placements: retry with no span limit so the hit still has a timestamp
+                total, found = locator.locate(self.con, item_id, match.words, prefix=prefix, max_span=None,
+                                              limit=more_per_item + 1)
+        if not found:
+            return None
         return Hit(item_id, total, found[0] if found else None, found[1:])

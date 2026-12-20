@@ -6,6 +6,7 @@ imports nothing heavy until a real crawler is built.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
 import sqlite3
@@ -135,13 +136,16 @@ class Crawler:
         try:
             with transaction(con):
                 con.execute("UPDATE job SET state = 'pending' WHERE state = 'running'")
-            self._engine = deps.engine_factory(con)
             while True:
                 await self._tick(con)
         finally:
             self._state, self._reason = "stopped", "The crawler is not running."
             self._con = None
             con.close()
+            client, self._client = self._client, None
+            if client is not None and hasattr(client, "aclose"):
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(client.aclose())
 
     def _set(self, state: str, reason: str) -> None:
         self._state, self._reason = state, reason
@@ -176,14 +180,14 @@ class Crawler:
         readrate = float(s["slow_readrate"]) if decision.action == "slow" else None
         await asyncio.gather(*(self._process(con, lane, item_id, readrate, s) for lane, item_id in jobs))
         if self._since_vocab >= VOCAB_EVERY:
-            self._refresh_vocab(con)
+            await self._refresh_vocab()
 
     def _announce(self, decision: Decision) -> None:
         self._set({"run": "running", "slow": "slowed", "pause": "paused"}[decision.action], decision.reason)
 
     async def _idle(self, con: sqlite3.Connection, decision: Decision) -> None:
         if con.execute("SELECT 1 FROM job WHERE state = 'pending' LIMIT 1").fetchone() is None:
-            self._refresh_vocab(con)
+            await self._refresh_vocab()
             self._set("idle", "Nothing is waiting to be indexed.")
         else:
             self._announce(decision)
@@ -199,10 +203,17 @@ class Crawler:
             log.warning("could not read Plex sessions: %s", e)
             self._sessions = []
 
-    def _refresh_vocab(self, con: sqlite3.Connection) -> None:
+    async def _refresh_vocab(self) -> None:
         if self._since_vocab:
-            self._deps.refresh_vocab(con, self._engine)
+            await asyncio.to_thread(self._rebuild_vocab)
             self._since_vocab = 0
+
+    def _rebuild_vocab(self) -> None:
+        con = self._con_factory()
+        try:
+            self._deps.refresh_vocab(con, self._deps.engine_factory(con))
+        finally:
+            con.close()
 
     # -- jobs ----------------------------------------------------------------------------------------------------
 
@@ -226,17 +237,7 @@ class Crawler:
         self._active[item_id] = row["title"]
         try:
             cues, source = await self._fetch(lane, row, readrate, s)
-            with transaction(con):
-                self._deps.index_item(con, self._engine, item_id, cues, gap_ms=int(s["scene_gap_ms"]))
-                if cues:
-                    con.execute("UPDATE item SET sub_state = 'indexed', sub_source = ? WHERE id = ?", (source, item_id))
-                else:
-                    detail = json.dumps({"reason": "The subtitle track had no usable lines."})
-                    con.execute("UPDATE item SET sub_state = 'none', sub_source = NULL, sub_detail = ? WHERE id = ?",
-                                (detail, item_id))
-                con.execute("UPDATE job SET state = 'done', last_error = NULL, updated_at = ? WHERE item_id = ?",
-                            (int(time.time()), item_id))
-                settings.bump_generation(con)
+            await asyncio.to_thread(self._write, item_id, cues, source, int(s["scene_gap_ms"]))
             self._retry_at.pop(item_id, None)
             self._since_vocab += 1
             self._done.append(time.monotonic())
@@ -248,6 +249,36 @@ class Crawler:
             self._fail(con, item_id, e)
         finally:
             self._active.pop(item_id, None)
+
+    def _write(self, item_id: int, cues: list, source: str, gap_ms: int) -> None:
+        """Index one item in one transaction on this thread's own connection (WAL: readers are not blocked).
+
+        The crawler owns the outcome states of a job (indexed, none after an empty parse, failed); the sync owns
+        pending and the no-track states (see plex/sync.py)."""
+        con = self._con_factory()
+        try:
+            engine = self._deps.engine_factory(con)
+            with transaction(con):
+                self._deps.index_item(con, engine, item_id, cues, gap_ms=gap_ms)
+                if cues:
+                    con.execute("UPDATE item SET sub_state = 'indexed', sub_source = ? WHERE id = ?", (source, item_id))
+                else:
+                    self._set_outcome(con, item_id, "none", "The subtitle track had no usable lines.")
+                    con.execute("UPDATE item SET sub_state = 'none', sub_source = NULL WHERE id = ?", (item_id,))
+                con.execute("UPDATE job SET state = 'done', last_error = NULL, updated_at = ? WHERE item_id = ?",
+                            (int(time.time()), item_id))
+                settings.bump_generation(con)
+        finally:
+            con.close()
+
+    @staticmethod
+    def _set_outcome(con: sqlite3.Connection, item_id: int, state: str, reason: str) -> None:
+        """Rewrite sub_detail in the shape the sync writes ({state, reason, track}), keeping the track."""
+        row = con.execute("SELECT sub_detail FROM item WHERE id = ?", (item_id,)).fetchone()
+        detail = json.loads(row[0]) if row and row[0] else {}
+        detail.update({"state": state, "reason": reason})
+        detail.setdefault("track", None)
+        con.execute("UPDATE item SET sub_detail = ? WHERE id = ?", (json.dumps(detail), item_id))
 
     async def _fetch(self, lane: str, row: sqlite3.Row, readrate: float | None, s: dict[str, Any]) -> tuple[list, str]:
         track = (json.loads(row["sub_detail"]) if row["sub_detail"] else {}).get("track") or {}
@@ -273,8 +304,8 @@ class Crawler:
             con.execute("UPDATE job SET state = ?, attempts = ?, last_error = ?, updated_at = ? WHERE item_id = ?",
                         ("failed" if failed else "pending", attempts, reason, int(time.time()), item_id))
             if failed:
-                con.execute("UPDATE item SET sub_state = 'failed', sub_detail = ? WHERE id = ?",
-                            (json.dumps({"reason": reason}), item_id))
+                self._set_outcome(con, item_id, "failed", reason)
+                con.execute("UPDATE item SET sub_state = 'failed' WHERE id = ?", (item_id,))
         if failed:
             self._retry_at.pop(item_id, None)
         else:
