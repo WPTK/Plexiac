@@ -109,10 +109,12 @@ version that is already in the registry is never built or pushed again, so a sec
 have pinned. Only the latest release moves the `latest` image tag, and only while the tagged commit is still the head
 of `main`.
 
-**Once, after the very first release.** GitHub makes a new container package private, and only the owner can change
-that, by hand. The workflow's last step fails until it is done, and says so. On GitHub open the package `plexiac`
-(the repository's Packages box), then Package settings, Change visibility, Public. Run the workflow again for the
-same tag: it rebuilds nothing and the last step passes.
+**If the image is not public.** The workflow's last step pulls the image without signing in and fails when that does
+not work, because a container package can be private and only the owner can change that, by hand: on GitHub open the
+package `plexiac` (the repository's Packages box), then Package settings, Change visibility, Public, and run the
+workflow again for the same tag. (The first release of this repository did not need it: the package was created
+public. Its very first push was refused once with `denied` while the registry was creating the package, and the
+second run went through.)
 
 The changelog commit above merges with an empty `## Unreleased`: CI accepts that only when the section was emptied by
 `cut`, with the version heading straight after it.

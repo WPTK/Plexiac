@@ -31,6 +31,11 @@ RATE_WINDOW_S = 300
 EXTRACT_TIMEOUT_S = 1800.0
 STALE_RUNNING_S = EXTRACT_TIMEOUT_S + 600.0   # a job 'running' longer than this, and not ours, is put back to pending
 LANES = ("api", "embedded")
+# The jobs the crawler may count and work on: the item is still in Plex and its library is switched on. A library
+# switched off keeps its jobs, so nothing is lost if it is switched on again, but none of it is fetched or read.
+WORKABLE = ("FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
+            "JOIN library l ON l.id = i.library_id AND l.enabled = 1 ")
+WAITING = WORKABLE + "WHERE j.state IN ('pending', 'running') "     # not yet read; finished and failed jobs are not
 EMBEDDED_OFF = "Reading subtitles inside video files is switched off."
 
 
@@ -116,7 +121,7 @@ class Crawler:
         try:
             embedded_on = settings.get(con, "embedded_lane_enabled")
             lanes = {lane: {"pending": 0, "running": 0, "done": 0, "failed": 0} for lane in LANES}
-            for lane, state, n in con.execute("SELECT lane, state, COUNT(*) FROM job GROUP BY lane, state"):
+            for lane, state, n in con.execute("SELECT j.lane, j.state, COUNT(*) " + WORKABLE + "GROUP BY j.lane, j.state"):
                 lanes[lane][state] = n
         finally:
             if con is not self._con:
@@ -234,7 +239,7 @@ class Crawler:
         self._set({"run": "running", "slow": "slowed", "pause": "paused"}[decision.action], decision.reason)
 
     async def _idle(self, con: sqlite3.Connection, decision: Decision) -> None:
-        if con.execute("SELECT 1 FROM job WHERE state = 'pending' LIMIT 1").fetchone() is None:
+        if con.execute("SELECT 1 " + WAITING + "AND j.state = 'pending' LIMIT 1").fetchone() is None:
             await self._refresh_vocab()
             self._set("idle", "Nothing is waiting to be indexed.")
         else:
@@ -303,7 +308,7 @@ class Crawler:
     def _claim(self, con: sqlite3.Connection, lane: str, n: int, waiting: set[int]) -> list[Claim]:
         """Mark up to n pending jobs of the lane as running, highest priority first, skipping ones backing off.
         Each claim remembers the item's subtitle fingerprint and the job's stamp, so a stale result can be spotted."""
-        rows = con.execute("SELECT j.item_id FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
+        rows = con.execute("SELECT j.item_id " + WORKABLE +
                            "WHERE j.lane = ? AND j.state = 'pending' ORDER BY j.priority DESC, j.item_id LIMIT ?",
                            (lane, n + len(waiting))).fetchall()
         ids = [r[0] for r in rows if r[0] not in waiting][:n]
