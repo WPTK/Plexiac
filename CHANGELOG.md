@@ -8,6 +8,14 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- Searching no longer pauses for about two seconds on a large library while it is still being indexed. The filter
+  tables are now rebuilt in the background and a search is answered from the previous tables meanwhile, so a freshly
+  indexed item can take a few seconds longer to show up in results and filter counts.
+
+## 2026.12.20.a782dc938b44 (2026-12-20)
+
+### Fixed
+
 - A library that is switched off is no longer read. Its waiting jobs used to run anyway, so subtitles of a library
   switched off after the first sync were still fetched and indexed (though never shown in results). The jobs are
   kept, and run if the library is switched on again. The Status page no longer counts them as waiting.

@@ -47,6 +47,14 @@ def _item_values(row: sqlite3.Row, facets: dict, lib_title: str) -> dict[str, li
     return out
 
 
+# Only the columns `_item_values` and the title sort read: `media` and `sub_detail` are large JSON blobs that the
+# facets never use, and `item` has more columns besides.
+_LOAD_SQL = (
+    "SELECT i.id, i.title, i.show_title, i.season, i.episode, i.kind, i.year, i.resolution, i.hdr, i.watched, "
+    "i.sub_source, i.facets, i.n_tokens, l.title AS library_title "
+    "FROM item i JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND l.enabled = 1 ORDER BY i.id")
+
+
 class ItemFacets:
     """All items that can appear in results (not gone, library enabled), one row each, ordered by item id.
 
@@ -61,9 +69,7 @@ class ItemFacets:
 
     @classmethod
     def load(cls, con: sqlite3.Connection) -> ItemFacets:
-        rows = con.execute(
-            "SELECT i.*, l.title AS library_title FROM item i JOIN library l ON l.id = i.library_id "
-            "WHERE i.gone = 0 AND l.enabled = 1 ORDER BY i.id").fetchall()
+        rows = con.execute(_LOAD_SQL).fetchall()
         n = len(rows)
         per_row: dict[str, list[list[str]]] = {f: [] for f in FACETS}
         for row in rows:

@@ -1,6 +1,7 @@
 """The public search entry point: exact, then typo-corrected, then near matches, ranked, filtered and located."""
 from __future__ import annotations
 
+import logging
 import re
 import sqlite3
 import threading
@@ -20,6 +21,8 @@ from .speller import Speller, candidates, did_you_mean
 from .store import vocab_generation
 
 K1 = 1.2
+log = logging.getLogger(__name__)
+
 CACHE_SIZE = 64
 MAX_QUERY_CHARS = 200     # a longer query is cut; the result says so (`truncated`)
 MAX_QUERY_WORDS = 32
@@ -67,8 +70,14 @@ class Searcher:
         self._generation = -1
         self._facets: ItemFacets | None = None
         self._cache: OrderedDict[tuple, _Match] = OrderedDict()
+        self._epoch = 0                         # counts the times the cache was dropped (under _lock)
         self._speller: Speller | None = None
         self._speller_generation = -1
+        self._reloading = False                 # a background facet reload is queued or running (under _lock)
+        self._reload_idle = threading.Event()
+        self._reload_idle.set()
+        self._reload_wake = threading.Event()
+        self._reload_thread: threading.Thread | None = None
 
     @property
     def con(self) -> sqlite3.Connection:
@@ -91,18 +100,79 @@ class Searcher:
 
     def _refresh(self) -> ItemFacets:
         """Reload facets and drop cached matches when sync or indexing changed anything. The generation is read at
-        most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search."""
+        most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search.
+
+        The first load is synchronous. After that a change starts one background reload and the search is answered
+        from the table already loaded (an item the old table does not know is dropped from the match). Two cases
+        still load on the spot: no connection factory, and an empty table, because answering from it would say
+        "nothing found" for the first search after the first sync."""
         with self._lock:
             now = self._clock()
             if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
                 return self._facets
             self._checked_at = now
             generation = settings.generation(self.con)
-            if self._facets is None or generation != self._generation:
+            changed = generation != self._generation
+            if self._facets is None or (changed and (self._connections is None or len(self._facets) == 0)):
                 self._facets = ItemFacets.load(self.con)
-                self._cache.clear()
+                self._drop_matches()
                 self._generation = generation
+            elif changed and not self._reloading:
+                self._reloading = True
+                self._reload_idle.clear()
+                if self._reload_thread is None or not self._reload_thread.is_alive():
+                    self._reload_thread = threading.Thread(target=self._reload_loop, name="facet-reload", daemon=True)
+                    self._reload_thread.start()
+                self._reload_wake.set()
             return self._facets
+
+    def _reload_loop(self) -> None:
+        """One long-lived thread, so its read connection (from `connections`, closed with the others at shutdown)
+        is made once. The generation is read before the load, on the same connection: a change during the load
+        leaves the stored generation behind and the next check reloads again."""
+        while True:
+            self._reload_wake.wait()
+            self._reload_wake.clear()
+            try:
+                con = self._connections()
+                generation = settings.generation(con)
+                facets = ItemFacets.load(con)
+            except Exception:
+                log.exception("Reloading the search facets failed; the old table stays in use")
+            else:
+                with self._lock:
+                    self._facets = facets
+                    self._drop_matches()
+                    self._generation = generation
+            finally:
+                with self._lock:
+                    self._reloading = False
+                    self._reload_idle.set()
+
+    def wait_reload(self, timeout: float) -> bool:
+        """Wait until no background reload is queued or running; False on timeout."""
+        return self._reload_idle.wait(timeout)
+
+    def _drop_matches(self) -> None:
+        """Forget every cached match. Call with `_lock` held."""
+        self._cache.clear()
+        self._epoch += 1
+
+    def _cached(self, key: tuple, compute: Callable[[], _Match]) -> _Match:
+        """The cached match for `key`, or a new one. A match is kept only when the cache was not dropped while it
+        was being computed: one made from the index as it was before a swap must not outlive the swap."""
+        with self._lock:
+            if key in self._cache:
+                self._cache.move_to_end(key)
+                return self._cache[key]
+            epoch = self._epoch
+        match = compute()
+        with self._lock:
+            if epoch == self._epoch:
+                self._cache[key] = match
+                if len(self._cache) > CACHE_SIZE:
+                    self._cache.popitem(last=False)
+        return match
 
     def _get_speller(self) -> Speller:
         with self._lock:
@@ -117,16 +187,7 @@ class Searcher:
         engine call."""
         # The vocabulary generation is part of the key: a "no correction found" outcome must not outlive a refresh.
         key = (tuple(words), prefix, near_distance, vocab_generation(self.con), exact)
-        with self._lock:
-            if key in self._cache:
-                self._cache.move_to_end(key)
-                return self._cache[key]
-        match = self._match(words, prefix, near_distance, exact)
-        with self._lock:
-            self._cache[key] = match
-            if len(self._cache) > CACHE_SIZE:
-                self._cache.popitem(last=False)
-        return match
+        return self._cached(key, lambda: self._match(words, prefix, near_distance, exact))
 
     def _match(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False) -> _Match:
         ids, counts = self.engine.match_phrase(words, prefix)
@@ -241,15 +302,7 @@ class Searcher:
         fixed, changes = found
         fixed = fixed + words[len(doubted):]
         key = ("suggest", tuple(fixed), prefix, vocab_generation(self.con))
-        with self._lock:
-            cached = self._cache.get(key)
-        if cached is None:
-            ids, counts = self.engine.match_phrase(fixed, prefix)
-            cached = _Match("exact", fixed, ids, counts, prefix)
-            with self._lock:
-                self._cache[key] = cached
-                if len(self._cache) > CACHE_SIZE:
-                    self._cache.popitem(last=False)
+        cached = self._cached(key, lambda: _Match("exact", fixed, *self.engine.match_phrase(fixed, prefix), prefix))
         rows = facets.rows(cached.ids)
         rows = rows[rows >= 0]
         n = int(np.count_nonzero(mask[rows])) if mask is not None else len(rows)
