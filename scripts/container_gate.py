@@ -14,10 +14,13 @@ import concurrent.futures
 import contextlib
 import hashlib
 import http.client
+import itertools
 import json
 import math
 import os
+import select
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -62,9 +65,9 @@ BUDGETS: list[dict[str, Any]] = [
     {"name": "sigterm_exit", "limit": 10.0, "unit": "s", "what": "time for the container to exit after SIGTERM"},
     {"name": "sigterm_exit_code", "limit": 0, "unit": "code", "what": "container exit code after SIGTERM"},
     {"name": "ffmpeg_after_sigterm", "limit": 0, "unit": "count", "what": "samples with FFmpeg running after the app was gone or 10 s after SIGTERM"},
-    {"name": "http_5xx", "limit": 0, "unit": "count", "what": "responses with a 5xx status, anywhere in the run"},
+    {"name": "http_5xx", "limit": 0, "unit": "count", "what": "responses with a 5xx status, anywhere in the run except the answers to requests sent during shutdown"},
     {"name": "pressure_bad_answers", "limit": 0, "unit": "count", "what": "pressure answers that were not a result or a 429 with Retry-After"},
-    {"name": "rootfs_stray_writes", "limit": 0, "unit": "count", "what": "changed paths outside /data and /tmp (docker diff) plus successful writes to the read-only root"},
+    {"name": "rootfs_stray_writes", "limit": 0, "unit": "count", "what": "changed paths outside /data and /tmp (docker diff, after the ones present at start) plus successful writes to the read-only root"},
     {"name": "media_changes", "limit": 0, "unit": "count", "what": "fixture files whose hash changed"},
 ]
 
@@ -72,10 +75,14 @@ BUDGETS: list[dict[str, Any]] = [
 CHECKS: list[str] = [
     "seed_subtitle_ingest", "shape_interlaced", "shape_anamorphic", "shape_vfr", "meme_renders", "search_hit_still_matches",
     "gif_palette_from_clip_m20", "gif_palette_from_clip_m1", "still_colour_matches_scene", "limits_endpoint",
-    "all_formats_valid", "pressure_ran", "read_only_root",
+    "all_formats_valid", "pressure_ran", "cancel_had_live_ffmpeg", "sigterm_had_live_ffmpeg", "shutdown_answers", "sampler_healthy",
+    "read_only_root",
 ]
 
 P95 = 0.95
+MIN_CONCURRENT_FFMPEG = 2   # memory admission lets two 2160p HDR renders run together and makes a third wait
+MAX_SAMPLE_AGE_S = 3.0      # the newest sampler line may be this much older than the end of the run
+MAX_SAMPLE_GAP_S = 5.0      # and no two neighbouring lines may be further apart than this
 RATIO_FLOOR_S = 0.5   # a minute-1 render faster than this counts as this long, so timer noise cannot trip the ratio
 
 
@@ -200,6 +207,90 @@ def ffmpeg_left_after(samples: list[dict[str, Any]], t_signal: float, grace_s: f
     return sum(1 for s in samples if s["ffmpeg"] and s["ts"] >= t_signal and (s["app_kb"] == 0 or s["ts"] > t_signal + grace_s))
 
 
+def max_concurrent_ffmpeg(samples: list[dict[str, Any]]) -> int:
+    """The most ffmpeg processes (ffprobe not counted) any one sample saw at once."""
+    return max((int(s.get("ffn", 0)) for s in samples), default=0)
+
+
+def pressure_verdict(answers: list[Any], samples: list[dict[str, Any]], gifs: int) -> tuple[bool, str]:
+    """The pressure step proves its claim only when renders really overlapped. `answers` holds one status per request (the first
+    `gifs` are the GIF renders) or the string "dropped"."""
+    peak = max_concurrent_ffmpeg(samples)
+    problems = []
+    if len(answers) != 12:
+        problems.append(f"{len(answers)} answers, expected 12")
+    odd = [a for a in answers if a not in (200, 429)]
+    if odd:
+        problems.append(f"answers other than 200 or 429: {odd}")
+    if answers[:gifs].count(200) == 0:
+        problems.append("no GIF render finished")
+    if peak < MIN_CONCURRENT_FFMPEG:
+        problems.append(f"at most {peak} ffmpeg process(es) at once, need {MIN_CONCURRENT_FFMPEG}, so the memory figures say nothing about load")
+    return not problems, "; ".join(problems) or f"peak {peak} ffmpeg at once, statuses {answers}"
+
+
+def render_alive(sample: dict[str, Any] | None) -> tuple[bool, str]:
+    """True when the sample, taken just before the cancel or the signal, shows an ffmpeg (not ffprobe) process."""
+    if sample is None:
+        return False, "no sampler line was taken just before the act"
+    if int(sample.get("ffn", 0)) < 1:
+        return False, f"no ffmpeg process alive just before the act ({len(sample['ffmpeg'])} ffprobe/ffmpeg entries, none ffmpeg)"
+    return True, f"{sample['ffn']} ffmpeg process(es) alive just before the act"
+
+
+def sampler_health(samples: list[dict[str, Any]], t_end: float, alive: bool) -> tuple[bool, str]:
+    """The sampler must still be running at `t_end`, its newest line must be fresh and no gap between lines may be long."""
+    if not samples:
+        return False, "the sampler produced no lines"
+    problems = []
+    if not alive:
+        problems.append("the sampler process had already exited")
+    newest = max(s["ts"] for s in samples)
+    if t_end - newest > MAX_SAMPLE_AGE_S:
+        problems.append(f"newest sample is {t_end - newest:.1f} s older than the end of the run (limit {MAX_SAMPLE_AGE_S:g} s)")
+    stamps = sorted(s["ts"] for s in samples)
+    gap = max((b - a for a, b in itertools.pairwise(stamps)), default=0.0)
+    if gap > MAX_SAMPLE_GAP_S:
+        problems.append(f"a {gap:.1f} s hole between two samples (limit {MAX_SAMPLE_GAP_S:g} s)")
+    return not problems, "; ".join(problems) or f"{len(samples)} samples, newest {t_end - newest:.2f} s old, longest gap {gap:.2f} s"
+
+
+def parse_oom_kill(events: str) -> int | None:
+    """The oom_kill counter from the text of a cgroup memory.events file."""
+    for line in events.splitlines():
+        key, _, value = line.partition(" ")
+        if key == "oom_kill" and value.strip().isdigit():
+            return int(value)
+    return None
+
+
+def total_oom_kills(sampler_max: float | None, state_oom_killed: bool | None, final_events: int | None) -> float | None:
+    """Every place that can say the kernel killed something: the sampler's counter, docker's OOMKilled flag and the last read of
+    memory.events. None (not run) when the sampler or the daemon could not say."""
+    if sampler_max is None or state_oom_killed is None:
+        return None
+    return float(max(sampler_max, final_events or 0, 1 if state_oom_killed else 0))
+
+
+def shutdown_answer_ok(answer: dict[str, Any]) -> bool:
+    """A request in flight when the stop signal came: finished (200), or told to come back later (503 with Retry-After)."""
+    return answer.get("status") == 200 or (answer.get("status") == 503 and bool(answer.get("retry_after")))
+
+
+def stray_diff(diff: list[str], baseline: list[str]) -> list[str]:
+    """`docker diff` lines that are outside /data and /tmp and were not already there before the app served a request (entries the
+    daemon itself creates when it starts a container, which differ between storage drivers)."""
+    return [ln for ln in diff if ln not in baseline and not any(ln[2:].startswith(p) for p in ("/data", "/tmp"))]
+
+
+def root_mount_readonly(proc_mounts: str) -> bool:
+    for line in proc_mounts.splitlines():
+        f = line.split()
+        if len(f) >= 4 and f[1] == "/":
+            return "ro" in f[3].split(",")
+    return False
+
+
 # ---- docker and http plumbing ----------------------------------------------------------------------------------------
 
 def docker(*args: str, check: bool = True, timeout: float = 600, input: bytes | None = None) -> subprocess.CompletedProcess:
@@ -219,7 +310,9 @@ class Http:
         self.log: list[dict[str, Any]] = []
         self._lock = threading.Lock()
 
-    def call(self, method: str, path: str, body: Any = None, timeout: float = 240) -> tuple[int, dict[str, str], bytes, float]:
+    def call(self, method: str, path: str, body: Any = None, timeout: float = 240, tag: str | None = None
+             ) -> tuple[int, dict[str, str], bytes, float]:
+        """`tag` names a phase whose answers are judged on their own (shutdown): they are logged but not counted as 5xx."""
         data = json.dumps(body).encode() if body is not None else None
         headers = {"Content-Type": "application/json"} if body is not None else {}
         t0 = time.monotonic()
@@ -236,9 +329,10 @@ class Http:
             raise
         dt = time.monotonic() - t0
         with self._lock:
-            if status >= 500:
+            if status >= 500 and tag is None:
                 self.five_xx += 1
-            self.log.append({"method": method, "path": path[:90], "status": status, "s": round(dt, 3), "bytes": len(payload)})
+            self.log.append({"method": method, "path": path[:90], "status": status, "s": round(dt, 3), "bytes": len(payload),
+                             **({"phase": tag} if tag else {})})
         return status, hdrs, payload, dt
 
 
@@ -270,6 +364,9 @@ class Sampler:
             time.sleep(0.05)
         return None
 
+    def alive(self) -> bool:
+        return self.proc.poll() is None
+
     def stop(self) -> None:
         if self.proc.poll() is None:
             self.proc.terminate()
@@ -277,6 +374,7 @@ class Sampler:
             self.proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             self.proc.kill()
+        self._t.join(timeout=5)
 
 
 def in_container(container: str, cmd: list[str], data: bytes | None = None, timeout: float = 120) -> subprocess.CompletedProcess:
@@ -333,6 +431,10 @@ def nearest_hue(u: int, v: int, palette: list[tuple[int, int]]) -> int:
 
 # ---- the run -----------------------------------------------------------------------------------------------------------
 
+class GateRefused(RuntimeError):
+    """The gate will not start: something it must not touch is in the way."""
+
+
 class Gate:
     def __init__(self, a: argparse.Namespace) -> None:
         self.a = a
@@ -349,6 +451,12 @@ class Gate:
         self.sampler: Sampler | None = None
         self.data_dir = Path(tempfile.mkdtemp(prefix="plexiac-gate-data-"))
         os.chmod(self.data_dir, 0o777)
+        self.cid_dir = Path(tempfile.mkdtemp(prefix="plexiac-gate-cid-"))
+        self.cid: str | None = None             # the id of the container under test; everything after creation goes by id
+        self.owned: list[Path] = []             # cidfiles of every container this run created: the only ones it may remove
+        self.diff_baseline: list[str] = []      # docker diff right after start: what the daemon itself put there
+        self.state_oom_killed: bool | None = None
+        self.final_oom: int | None = None
         self.media_hash0 = self._media_hash()
 
     # -- bookkeeping
@@ -380,12 +488,47 @@ class Gate:
     def item(self, name: str) -> int:
         return self.ids[name]
 
+    # -- containers this run creates: tracked by cidfile, removed by id, never by name
+    def run_container(self, *args: str, **kw: Any) -> subprocess.CompletedProcess:
+        """`docker run` with a cidfile, so the id is on record even if the call is interrupted or times out."""
+        cidfile = self.cid_dir / f"{len(self.owned)}.cid"
+        self.owned.append(cidfile)
+        return docker("run", "--cidfile", str(cidfile), *args, **kw)
+
+    def owned_ids(self) -> list[str]:
+        ids = []
+        for f in self.owned:
+            with contextlib.suppress(OSError):
+                text = f.read_text(encoding="ascii").strip()
+                if text:
+                    ids.append(text)
+        return ids
+
+    def cleanup(self) -> None:
+        """Remove what this run created and nothing else: its containers by id, then its data directory (whose files belong to the
+        container's user, so a short container of the same image deletes them first)."""
+        if self.sampler:
+            self.sampler.stop()
+        for cid in dict.fromkeys([*self.owned_ids(), *([self.cid] if self.cid else [])]):
+            docker("rm", "-f", cid, check=False)
+        if self.data_dir.exists() and any(self.data_dir.iterdir()):
+            with contextlib.suppress(Exception):
+                self.run_container("--rm", "--read-only", "--user", "10001:10001", "--cap-drop", "ALL", "--security-opt",
+                                   "no-new-privileges", "-v", f"{self.data_dir}:/data", "--entrypoint", "sh", self.a.image, "-c",
+                                   "rm -rf /data/* /data/.[!.]*", timeout=60)
+            for cid in self.owned_ids():
+                docker("rm", "-f", cid, check=False)
+        shutil.rmtree(self.data_dir, ignore_errors=True)
+        shutil.rmtree(self.cid_dir, ignore_errors=True)
+        if self.data_dir.exists():
+            print(f"  warning: could not remove {self.data_dir}", file=sys.stderr, flush=True)
+
     # -- stages
     def seed(self) -> None:
-        r = docker("run", "--rm", "--name", f"{self.name}-seed", "--read-only", "--tmpfs", "/tmp", "--user", "10001:10001", "--cap-drop", "ALL",
-                   "--security-opt", "no-new-privileges", "-v", f"{GATE_DIR}:/tmp/gate:ro", "-v", f"{self.fx}:/media:ro",
-                   "-v", f"{self.data_dir}:/data", "--entrypoint", "python", self.a.image, "/tmp/gate/seed_library.py", "--media", "/media",
-                   "--data", "/data")
+        r = self.run_container("--rm", "--read-only", "--tmpfs", "/tmp", "--user", "10001:10001", "--cap-drop", "ALL",
+                               "--security-opt", "no-new-privileges", "-v", f"{GATE_DIR}:/tmp/gate:ro", "-v", f"{self.fx}:/media:ro",
+                               "-v", f"{self.data_dir}:/data", "--entrypoint", "python", self.a.image, "/tmp/gate/seed_library.py",
+                               "--media", "/media", "--data", "/data")
         info = json.loads(r.stdout.decode().strip().splitlines()[-1])
         self.ids = info["items"]
         n = info["ingest"].get("subs_ass_srt.mkv", 0)
@@ -394,13 +537,14 @@ class Gate:
         self.ok("seed_subtitle_ingest", n == expect and n_ass == expect, f"embedded SRT cues {n}, ASS cues {n_ass}, expected {expect}")
 
     def start(self) -> None:
-        docker("rm", "-f", self.name, check=False)
-        docker("run", "-d", "--name", self.name, "--memory=2g", "--memory-swap=2g", "--read-only", "--tmpfs", "/tmp", "--user", "10001:10001",
-               "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-v", f"{self.fx}:/media:ro", "-v", f"{self.data_dir}:/data",
-               "-v", f"{GATE_DIR}:/tmp/gate:ro", "-p", f"127.0.0.1:{self.a.port}:7539", self.a.image)
+        r = self.run_container("-d", "--name", self.name, "--memory=2g", "--memory-swap=2g", "--read-only", "--tmpfs", "/tmp",
+                               "--user", "10001:10001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-v", f"{self.fx}:/media:ro",
+                               "-v", f"{self.data_dir}:/data", "-v", f"{GATE_DIR}:/tmp/gate:ro", "-p", f"127.0.0.1:{self.a.port}:7539",
+                               self.a.image)
+        self.cid = r.stdout.decode().strip().splitlines()[-1] if r.stdout.strip() else self.owned_ids()[-1]
         end = time.monotonic() + 120
         while time.monotonic() < end:
-            state = docker("inspect", "-f", "{{.State.Health.Status}} {{.State.Running}}", self.name, check=False).stdout.decode().split()
+            state = docker("inspect", "-f", "{{.State.Health.Status}} {{.State.Running}}", self.cid, check=False).stdout.decode().split()
             if state[:2] == ["healthy", "true"]:
                 break
             if state[1:2] == ["false"]:
@@ -408,8 +552,9 @@ class Gate:
             time.sleep(1)
         else:
             raise RuntimeError("the container never became healthy")
-        self.sampler = Sampler(self.name)
+        self.sampler = Sampler(self.cid)
         time.sleep(4)      # let the app settle, then call it idle
+        self.diff_baseline = docker("diff", self.cid).stdout.decode().splitlines()
 
     def idle(self) -> None:
         assert self.sampler
@@ -461,7 +606,7 @@ class Gate:
         if st != 200:
             raise RuntimeError(f"accurate still answered {st}")
         self.m["still_cold_long"] = dt
-        _, u, v = mean_chroma(self.name, body, ".jpg")
+        _, u, v = mean_chroma(self.cid, body, ".jpg")
         want = (1230 // 120) % 7
         got = nearest_hue(u, v, pal)
         self.ok("still_colour_matches_scene", got == want, f"scene colour index {got}, expected {want}")
@@ -479,7 +624,12 @@ class Gate:
         notes = []
         for fmt in ("gif", "webp", "mp4"):
             times = {}
-            for label, start in (("m20", 1_200_000), ("m1", 60_000)):
+            # a throwaway render first (encoder start-up, cold page cache), then minute 1, then minute 20, so the first render of a
+            # format never lands on the minute-20 time and inflates the ratio
+            st, _, _, _ = self.post("/api/clip", {"item": long_id, "start": 300_000, "end": 304_000, "format": fmt})
+            if st != 200:
+                raise RuntimeError(f"{fmt} warm-up clip answered {st}")
+            for label, start in (("m1", 60_000), ("m20", 1_200_000)):
                 st, _, body, dt = self.post("/api/clip", {"item": long_id, "start": start, "end": start + 4000, "format": fmt})
                 if st != 200:
                     raise RuntimeError(f"{fmt} clip at {label} answered {st}")
@@ -489,12 +639,12 @@ class Gate:
                     good = body[:4] == b"RIFF" and body[8:12] == b"WEBP" and frames > 1
                     notes.append(f"webp@{label}: {frames} frames, {len(body)} bytes")
                 else:
-                    pr = probe_bytes(self.name, body, f".{fmt}")
+                    pr = probe_bytes(self.cid, body, f".{fmt}")
                     good = bool(pr["frames"]) and 3.0 <= (pr["duration"] or 4.0) <= 5.5
                     notes.append(f"{fmt}@{label}: {pr['codec']} {pr['width']}x{pr['height']} {pr['frames']}f {pr['duration']:.1f}s")
                 valid &= good
                 if fmt == "gif":
-                    _, u, v = mean_chroma(self.name, body, ".gif")
+                    _, u, v = mean_chroma(self.cid, body, ".gif")
                     want = ((1200 if label == "m20" else 60) // 120) % 7
                     got = nearest_hue(u, v, pal)
                     self.ok(f"gif_palette_from_clip_{label}", got == want, f"gif colour index {got}, expected {want}")
@@ -532,8 +682,8 @@ class Gate:
             if st != 200 or st2 != 200:
                 self.ok(check, False, f"still {st}, clip {st2}")
                 continue
-            ps = probe_bytes(self.name, still, ".jpg")
-            pc = probe_bytes(self.name, clip, ".mp4")
+            ps = probe_bytes(self.cid, still, ".jpg")
+            pc = probe_bytes(self.cid, clip, ".mp4")
             expect_frames = 2.0 * pc["fps"]
             problems = []
             for label, pr in (("still", ps), ("clip", pc)):
@@ -559,7 +709,7 @@ class Gate:
             if st != 200:
                 bad.append(f"still answered {st}")
                 continue
-            _, u, v = mean_chroma(self.name, jpg, ".jpg")
+            _, u, v = mean_chroma(self.cid, jpg, ".jpg")
             got = nearest_hue(u, v, cols)
             if start // 1000 != sec or got != sec:
                 bad.append(f"hit at {start} ms, picture shows second {got}, expected {sec}")
@@ -596,9 +746,11 @@ class Gate:
             if not (st == 200 or (st == 429 and "retry-after" in hd)):
                 bad += 1
         self.m["pressure_bad_answers"] = float(bad)
+        window = self.sampler.since(t0)
         self.detail["pressure"] = {"statuses": statuses, "seconds": round(time.time() - t0, 2),
-                                   "peak_ffmpeg_sum_mib": round(max((sum(s["ffmpeg"]) for s in self.sampler.since(t0)), default=0) / 1024, 1)}
-        self.ok("pressure_ran", len(results) == 12 and statuses.count(200) > 0, f"statuses {statuses}")
+                                   "peak_ffmpeg_sum_mib": round(max((sum(s["ffmpeg"]) for s in window), default=0) / 1024, 1),
+                                   "peak_concurrent_ffmpeg": max_concurrent_ffmpeg(window)}
+        self.ok("pressure_ran", *pressure_verdict(statuses, window, 6))
 
     def cancel(self) -> None:
         assert self.sampler
@@ -606,13 +758,23 @@ class Gate:
         body = json.dumps({"item": hdr, "start": 10, "end": 2900, "format": "gif", "preset": "full"}).encode()
         t_start = time.time()
         sock = socket.create_connection(("127.0.0.1", self.a.port), timeout=30)
-        sock.sendall(b"POST /api/clip HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
-                     + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
-        seen = self.sampler.wait_for(lambda s: bool(s["ffmpeg"]), t_start, 20)
-        if seen is None:
-            sock.close()
-            raise RuntimeError("no FFmpeg process appeared for the long render, so there was nothing to cancel")
-        sock.close()                                    # what a browser does when the request is aborted
+        try:
+            sock.sendall(b"POST /api/clip HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                         + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
+            seen = self.sampler.wait_for(lambda s: s.get("ffn", 0) > 0, t_start, 20)
+            if seen is None:
+                self.ok("cancel_had_live_ffmpeg", False, "no ffmpeg (ffprobe does not count) appeared for the long render")
+                raise RuntimeError("no FFmpeg render process appeared, so there was nothing to cancel")
+            t_pre = time.time()
+            probe = self.sampler.wait_for(lambda s: True, t_pre, 5)       # the first line taken after this moment: alive right now
+            alive, why = render_alive(probe)
+            if select.select([sock], [], [], 0)[0]:                      # readable: the app already answered or closed
+                alive, why = False, "the app had already answered the request when it was cancelled"
+            self.ok("cancel_had_live_ffmpeg", alive, why)
+            if not alive:
+                raise RuntimeError(why)
+        finally:
+            sock.close()                                    # what a browser does when the request is aborted
         t_cancel = time.time()
         after = self.sampler.wait_for(lambda s: s["ts"] >= t_cancel + 2.0, t_cancel, 10)
         if after is None:
@@ -621,70 +783,112 @@ class Gate:
         time.sleep(1)
 
     def filesystem(self) -> None:
-        diff = docker("diff", self.name).stdout.decode().splitlines()
-        stray = [ln for ln in diff if not any(ln[2:].startswith(p) for p in ("/data", "/tmp"))]
-        w = in_container(self.name, ["sh", "-c", "touch /usr/gate-write-test 2>/dev/null && echo wrote"])
-        wrote = b"wrote" in (w.stdout or b"")
+        diff = docker("diff", self.cid).stdout.decode().splitlines()
+        stray = stray_diff(diff, self.diff_baseline)
+        # Three independent proofs that the root is read-only: the daemon's own setting, the root mount's options, and a write by
+        # root (which owns /usr, so the write succeeds on a normal root and fails only for want of a writable filesystem).
+        host_ro = docker("inspect", "-f", "{{.HostConfig.ReadonlyRootfs}}", self.cid, check=False).stdout.decode().strip() == "true"
+        mount_ro = root_mount_readonly(in_container(self.cid, ["cat", "/proc/mounts"]).stdout.decode(errors="replace"))
+        w = docker("exec", "--user", "0", self.cid, "sh", "-c", "touch /usr/gate-write-test; echo rc=$?", check=False)
+        out = (w.stdout + w.stderr).decode(errors="replace")
+        wrote = "rc=0" in out
+        refused_by_fs = "Read-only file system" in out
         self.m["rootfs_stray_writes"] = float(len(stray) + (1 if wrote else 0))
-        self.ok("read_only_root", not wrote, "a write to /usr " + ("succeeded" if wrote else "was refused"))
+        self.ok("read_only_root", host_ro and mount_ro and refused_by_fs and not wrote,
+                f"HostConfig.ReadonlyRootfs {host_ro}, root mount ro {mount_ro}, write to /usr by root "
+                + ("succeeded" if wrote else "refused: read-only file system" if refused_by_fs else "refused for another reason"))
         self.detail["docker_diff_stray"] = stray[:20]
+        self.detail["docker_diff_baseline"] = self.diff_baseline[:20]
         self.m["media_changes"] = float(sum(1 for k, v in self._media_hash().items() if self.media_hash0.get(k) != v))
 
     def shutdown(self) -> None:
         assert self.sampler
         hdr = self.item("uhd_hdr10.mkv")
         ex = concurrent.futures.ThreadPoolExecutor(2)
-        for i in range(2):      # the answers are ignored: the container goes away under them
-            ex.submit(lambda i=i: self._quiet(lambda: self.post("/api/clip", {"item": hdr, "start": 300 + i * 50, "end": 2800, "format": "gif",
-                                                                           "preset": "full"}, timeout=60)))
+        futures = [ex.submit(self._shutdown_request, hdr, i) for i in range(2)]
         t_wait = time.time()
-        self.sampler.wait_for(lambda s: bool(s["ffmpeg"]), t_wait, 20)
+        seen = self.sampler.wait_for(lambda s: s.get("ffn", 0) > 0, t_wait, 20)
+        t_pre = time.time()
+        probe = self.sampler.wait_for(lambda s: True, t_pre, 5) if seen is not None else None   # alive right before the signal
+        alive, why = render_alive(probe)
+        self.ok("sigterm_had_live_ffmpeg", alive, why if seen is not None else "no ffmpeg (ffprobe does not count) appeared for the renders")
+        events = in_container(self.cid, ["cat", "/sys/fs/cgroup/memory.events"])
+        self.final_oom = parse_oom_kill(events.stdout.decode(errors="replace")) if events.returncode == 0 else None
+        self.ok("sampler_healthy", *sampler_health(self.sampler.samples, time.time(), self.sampler.alive()))
         t0 = time.time()
-        r = docker("stop", "-t", "30", self.name, check=False, timeout=60)
+        r = docker("stop", "-t", "30", self.cid, check=False, timeout=60)
         took = time.time() - t0
-        code = int(docker("inspect", "-f", "{{.State.ExitCode}}", self.name).stdout.decode().strip())
+        code = int(docker("inspect", "-f", "{{.State.ExitCode}}", self.cid).stdout.decode().strip())
+        killed = docker("inspect", "-f", "{{.State.OOMKilled}}", self.cid, check=False).stdout.decode().strip()
+        self.state_oom_killed = {"true": True, "false": False}.get(killed)
         time.sleep(0.5)
+        answers = []
+        for f in futures:
+            try:
+                answers.append(f.result(timeout=15))
+            except Exception as e:  # a request that never finished is a bad answer
+                answers.append({"status": "no answer", "error": repr(e)})
         ex.shutdown(wait=False, cancel_futures=True)
+        self.detail["shutdown_answers"] = answers
+        bad = [a for a in answers if not shutdown_answer_ok(a)]
+        self.ok("shutdown_answers", not bad, f"answers {[a.get('status') for a in answers]}"
+                + (f"; expected 200 or 503 with Retry-After, got {bad}" if bad else ""))
         self.m["sigterm_exit"] = took if r.returncode == 0 else None
         self.m["sigterm_exit_code"] = float(code)
-        self.m["ffmpeg_after_sigterm"] = float(ffmpeg_left_after(self.sampler.since(t0), t0))
+        if alive:      # without a render alive at the signal there is nothing to have been left behind
+            self.m["ffmpeg_after_sigterm"] = float(ffmpeg_left_after(self.sampler.since(t0), t0))
 
-    @staticmethod
-    def _quiet(fn: Callable) -> None:
-        with contextlib.suppress(Exception):
-            fn()
+    def _shutdown_request(self, item: int, i: int) -> dict[str, Any]:
+        """A render in flight when the stop comes. Its answer is judged on its own and is not counted among the 5xx."""
+        try:
+            st, hd, _, _ = self.post("/api/clip", {"item": item, "start": 300 + i * 50, "end": 2800, "format": "gif", "preset": "full"},
+                                     timeout=60, tag="shutdown")
+        except (OSError, http.client.HTTPException) as e:
+            return {"status": "dropped", "error": repr(e)}
+        return {"status": st, "retry_after": "retry-after" in hd}
+
+    def summarise(self) -> None:
+        """Run-wide figures from the sampler, taken once the container has stopped, so the shutdown window is included."""
+        assert self.sampler
+        sm = summarise_samples(self.sampler.samples)
+        self.m.update({k: v for k, v in sm.items() if k != "oom_kill"})
+        self.m["oom_kill"] = total_oom_kills(sm["oom_kill"], self.state_oom_killed, self.final_oom)
 
     # -- orchestration
     def run(self) -> dict[str, Any]:
-        digest = docker("inspect", "-f", "{{.Id}}", self.a.image, check=False).stdout.decode().strip()
-        ffv = docker("run", "--rm", "--entrypoint", "ffmpeg", self.a.image, "-hide_banner", "-version", check=False).stdout.decode().splitlines()
-        print(f"gate: image {self.a.image} {digest[:19]}", file=sys.stderr, flush=True)
         try:
+            if docker("inspect", "-f", "{{.Id}}", self.name, check=False).returncode == 0:
+                raise GateRefused(f"a container named {self.name} already exists and is not this run's: the name is already in use, "
+                                  "so it is left alone. Pick another with --name.")
+            digest = docker("inspect", "-f", "{{.Id}}", self.a.image, check=False).stdout.decode().strip()
+            ffv = self.run_container("--rm", "--entrypoint", "ffmpeg", self.a.image, "-hide_banner", "-version",
+                                     check=False).stdout.decode().splitlines()
+            print(f"gate: image {self.a.image} {digest[:19]}", file=sys.stderr, flush=True)
             self.step("seed", self.seed)
             self.step("start", self.start)
             if self.sampler is not None:
                 for label, fn in (("idle", self.idle), ("limits", self.limits), ("thumbnails", self.thumbs), ("stills", self.stills),
                                   ("clips", self.clips), ("strips", self.strips_and_meme), ("shapes", self.shapes), ("search", self.search),
-                                  ("pressure", self.pressure), ("cancel", self.cancel), ("filesystem", self.filesystem)):
+                                  ("pressure", self.pressure), ("cancel", self.cancel), ("filesystem", self.filesystem),
+                                  ("shutdown", self.shutdown)):
                     self.step(label, fn)
-                sm = summarise_samples(self.sampler.samples)
-                self.m.update({k: v for k, v in sm.items() if k != "oom_kill"})
-                self.m["oom_kill"] = sm["oom_kill"]
-                self.step("shutdown", self.shutdown)
                 self.sampler.stop()
-            self.m["http_5xx"] = float(self.http.five_xx) if self.http.log else None
+                self.step("summary", self.summarise)
+            self.m["http_5xx"] = float(self.http.five_xx) if self.http.log else None      # answers during shutdown are judged on their own
             self.detail["dropped_connections_outside_pressure"] = self.http.dropped
             self.detail["requests"] = self.http.log
             self.detail["sample_count"] = len(self.sampler.samples) if self.sampler else 0
-            logs = docker("logs", "--tail", "40", self.name, check=False)
-            self.detail["container_log_tail"] = (logs.stdout + logs.stderr).decode(errors="replace").splitlines()[-40:]
+            logs = docker("logs", "--tail", "40", self.cid, check=False) if self.cid else None
+            self.detail["container_log_tail"] = (logs.stdout + logs.stderr).decode(errors="replace").splitlines()[-40:] if logs else []
+            return build_report(image=self.a.image, digest=digest, ffmpeg=(ffv[0] if ffv else ""), key=self.manifest.get("key", ""),
+                                calibrate=self.a.calibrate, measurements=self.m, checks=self.c, detail=self.detail)
         finally:
-            if self.sampler:
-                self.sampler.stop()
-            docker("rm", "-f", self.name, check=False)
-            shutil.rmtree(self.data_dir, ignore_errors=True)
-        return build_report(image=self.a.image, digest=digest, ffmpeg=(ffv[0] if ffv else ""), key=self.manifest.get("key", ""),
-                            calibrate=self.a.calibrate, measurements=self.m, checks=self.c, detail=self.detail)
+            self.cleanup()
+
+
+def _unwind(signum: int, frame: Any) -> None:
+    """A stop from the CI runner or a Ctrl-C: raise, so the `finally` that removes this run's containers runs."""
+    raise SystemExit(128 + signum)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -697,7 +901,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--name", default="plexiac-gate")
     a = ap.parse_args(argv)
     Path(a.out).mkdir(parents=True, exist_ok=True)
-    report = Gate(a).run()
+    signal.signal(signal.SIGTERM, _unwind)
+    signal.signal(signal.SIGINT, _unwind)
+    try:
+        report = Gate(a).run()
+    except GateRefused as e:
+        print(f"gate: {e}", file=sys.stderr)
+        return 2
     out = Path(a.out)
     (out / "gate-metrics.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     md = markdown(report)

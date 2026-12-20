@@ -3,6 +3,7 @@
 One JSON line per sample on stdout, and the same lines in /tmp/gate-samples.jsonl:
   ts        wall clock seconds
   ffmpeg    resident set size in KiB of every ffmpeg and ffprobe process (a list, empty when none)
+  ffn       how many of those are ffmpeg itself (ffprobe not counted): the number of renders in flight
   app_kb    resident set size in KiB of the app process (0 when it is gone)
   cur, peak container cgroup memory.current / memory.peak in bytes (null when the file is missing)
   oom_kill  the oom_kill counter from memory.events (null when missing)
@@ -52,6 +53,7 @@ def _rss_kb(pid: str) -> int:
 
 def sample() -> dict:
     ffmpeg: list[int] = []
+    ffn = 0
     app = 0
     me = str(os.getpid())
     for pid in os.listdir("/proc"):
@@ -66,6 +68,7 @@ def sample() -> dict:
             kb = _rss_kb(pid)
             if kb:
                 ffmpeg.append(kb)
+                ffn += comm == "ffmpeg"
         elif comm.startswith("python") or comm == "plexiac":
             try:
                 with open(f"/proc/{pid}/cmdline", "rb") as f:
@@ -74,7 +77,7 @@ def sample() -> dict:
                 continue
             if "plexiac" in cmd and "serve" in cmd:
                 app = max(app, _rss_kb(pid))
-    return {"ts": time.time(), "ffmpeg": ffmpeg, "app_kb": app, "cur": _int(f"{CG}/memory.current"),
+    return {"ts": time.time(), "ffmpeg": ffmpeg, "ffn": ffn, "app_kb": app, "cur": _int(f"{CG}/memory.current"),
             "peak": _int(f"{CG}/memory.peak"), "oom_kill": _oom_kill()}
 
 

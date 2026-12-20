@@ -15,12 +15,24 @@ shaped like real ones, and measures what happens. A run takes about three minute
 - Correctness of shape: the right picture comes back (colours identify the scene, so a palette or thumbnail taken from the
   wrong place is caught), a search hit lines up with the picture at that second, and interlaced, non-square-pixel and
   variable-frame-rate sources come back with the right display aspect and frame count.
-- Pressure: 6 concurrent 4K GIF renders plus 6 thumbnails answer with a result or `429` with `Retry-After`; never a 5xx and
-  never a dropped connection.
+- Pressure: 6 concurrent 4K GIF renders plus 6 thumbnails answer `200`, or `429` with `Retry-After`; never a 5xx and
+  never a dropped connection. The step only counts if the sampler saw at least 2 ffmpeg processes at the same moment
+  (memory admission lets two 2160p HDR renders run together and a third wait) and at least one GIF finished. Without that the
+  memory figures would describe one render at a time.
 - Lifecycle: cancelling a render (closing the connection, as a browser does) leaves no FFmpeg process 2 s later; SIGTERM
-  (`docker stop -t 30`) exits with code 0 within 10 s with no FFmpeg left behind.
-- Containment: the root filesystem is read-only, `docker diff` shows nothing outside `/data` and `/tmp`, and the media
-  files hash the same before and after.
+  (`docker stop -t 30`) exits with code 0 within 10 s with no FFmpeg left behind. Both only count if an ffmpeg process (not
+  ffprobe) of the render was alive in the sample taken just before the cancel or the signal, and, for the cancel, if the app
+  had not already answered. Requests in flight at the stop are judged on their own: each must finish (`200`) or be turned
+  away with `503` and `Retry-After`. They are not counted in the 5xx budget.
+- Containment: the root filesystem is read-only (proved three ways: `HostConfig.ReadonlyRootfs`, the root mount's options and
+  a write to `/usr` by uid 0, which succeeds on a normal root and must fail with "Read-only file system"), `docker diff`
+  shows nothing outside `/data` and `/tmp` beyond what was already listed when the container had just started (entries the
+  daemon makes itself; none on Docker 29 with the containerd snapshotter, which is the only daemon this was observed on),
+  and the media files hash the same before and after.
+- The measurement itself: the in-container sampler was running when the container was stopped, its newest line is at most
+  3 s older than that moment, and no two lines are more than 5 s apart. The OOM figure is the larger of the sampler's
+  `memory.events` counter, the last read of `memory.events` before the stop, and `docker inspect` `State.OOMKilled` read after the
+  stop. If any of them cannot be read, the budget fails as not run.
 
 A check that cannot run counts as a failure. Nothing is skipped quietly.
 
@@ -63,10 +75,13 @@ budget means "the measured value must be at most the limit".
 | FFmpeg processes 2 s after a cancel | 0 |
 | SIGTERM exit time / exit code | 10 s / 0 |
 | FFmpeg left after SIGTERM | 0 |
-| 5xx responses | 0 |
+| 5xx responses (not counting answers to requests sent at shutdown) | 0 |
 | Pressure answers that were not a result or a 429 with `Retry-After` | 0 |
-| Paths changed outside `/data` and `/tmp`, plus writes to the read-only root | 0 |
+| Paths changed outside `/data` and `/tmp` (after the ones present at start), plus writes to the read-only root | 0 |
 | Media files changed | 0 |
+
+Each format's minute-20 and minute-1 clips are preceded by a throwaway render at another time, and minute 1 is measured first, so
+start-up cost never lands on the minute-20 time.
 
 p95 is nearest-rank: with 20 samples it is the 19th value, so the single slowest one is not in it. That is why the very
 first thumbnail of an item has its own budget.
@@ -82,8 +97,13 @@ python3 scripts/container_gate.py plexiac:gate /tmp/fixtures /tmp/gate-out [--ca
 ```
 
 Fixtures built inside the image use the same FFmpeg as the shipped one. The gate uses a free port (default 7590, change
-with `--port`) and a container name (`--name`). It removes its container and data directory when it ends. Exit code 0
-means every budget held and every check passed.
+with `--port`) and a container name (`--name`). Exit code 0 means every budget held and every check passed; exit code 2
+means the gate refused to start because a container with that name already exists (it is never touched, so two runs on one
+host need different `--name` and `--port` values).
+
+Cleanup: every container the gate creates is started with `--cidfile`, and only those ids are removed (never by name), also
+when a step fails or the gate gets SIGTERM or SIGINT (the runner cancelling the job). The data directory holds files owned
+by the container's user, so a short container of the same image empties it before the host deletes it.
 
 `--calibrate` still fails on any miss; it also lists each budget with more than 2x slack and the tighter value it suggests
 (1.5x the measured figure).
