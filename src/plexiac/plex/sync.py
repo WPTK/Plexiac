@@ -77,7 +77,7 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
         raise KeyError(f"no library {library_id}")
     prefer_sdh = settings.get(con, "prefer_sdh")
     existing = {r["rating_key"]: r for r in con.execute(
-        "SELECT id, rating_key, sub_fingerprint, " + ", ".join(_META) + " FROM item WHERE library_id = ?", (library_id,))}
+        "SELECT id, rating_key, sub_fingerprint, indexed_at, " + ", ".join(_META) + " FROM item WHERE library_id = ?", (library_id,))}
     stats = SyncStats()
     seen: set[str] = set()
     async for item in client.items(lib["plex_key"], "episode" if lib["kind"] == "show" else "movie"):
@@ -103,6 +103,10 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
                 con.execute("UPDATE item SET " + ", ".join(f"{c} = ?" for c in _META) + " WHERE id = ?", (*values, item_id))
                 stats.changed += 1
             if redecide:
+                if row is not None and row["indexed_at"] is not None:
+                    # The old text belongs to a track that is gone or changed: out of search in this transaction.
+                    engine = engine if engine is not None else _default_engine(con)
+                    remove(con, engine, item_id)
                 _decide(con, item_id, item, choice, fingerprint)
             settings.bump_generation(con)
     gone_rows = [r for k, r in existing.items() if k not in seen and not r["gone"]]
@@ -176,16 +180,37 @@ def check_paths(con: sqlite3.Connection, cfg) -> dict[int, bool]:
         samples, want_dir = [r["f"] for r in rows], False
         if not samples:
             samples, want_dir = json.loads(lib["locations"]), True
-        ok = any(_readable(_local(p, mappings, cfg.media_root), want_dir) for p in samples)
+        ok = any((path := local_path(cfg, mappings, p)) is not None and _readable(path, want_dir) for p in samples)
         result[lib["id"]] = ok
         if lib["path_ok"] != int(ok):
             con.execute("UPDATE library SET path_ok = ? WHERE id = ?", (int(ok), lib["id"]))
     return result
 
 
-def _local(plex_path: str, mappings: list[tuple[str, str]], media_root: Path) -> Path:
-    path = map_path(plex_path, mappings) or Path(plex_path)   # no mapping: Plex and Plexiac may share paths
-    return path if path.anchor else media_root / path
+def local_path(cfg, mappings: list[tuple[str, str]], plex_path: str) -> Path | None:
+    """The one translation from a Plex path to a file on this machine, shared by the crawler and the coverage page.
+
+    The mapped path when a mapping matches, else the Plex path as given (Plex and Plexiac may share paths). A relative
+    result lives under the media root. The answer is None for a path with `..` components and for anything that
+    resolves outside the allowed roots: the media root (when set) and every mapping target.
+    """
+    if ".." in re.split(r"[\/]", plex_path):
+        return None
+    root = getattr(cfg, "media_root", None)
+    root_path = Path(root) if root else None
+
+    def anchored(p: Path) -> Path:
+        return p if p.anchor or root_path is None else root_path / p
+
+    path = anchored(map_path(plex_path, mappings) or Path(plex_path))
+    roots = [root_path] if root_path else []
+    roots += [anchored(Path(target)) for _, target in mappings]
+    try:
+        resolved = path.resolve()
+        allowed = [r.resolve() for r in roots]
+    except (OSError, RuntimeError):
+        return None
+    return resolved if any(resolved.is_relative_to(r) for r in allowed) else None
 
 
 def _readable(path: Path, directory: bool) -> bool:

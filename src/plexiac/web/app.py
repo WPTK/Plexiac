@@ -17,6 +17,8 @@ from plexiac import db
 from plexiac.config import Config
 from plexiac.crawler.worker import Crawler, Deps, default_client_factory, open_connection
 from plexiac.web.api import ApiError, router
+from plexiac.web.api_media import router as media_router
+from plexiac.web.media_wiring import start_media, stop_media
 
 
 def _default_searcher(con: sqlite3.Connection) -> Any:
@@ -47,9 +49,11 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         app.state.sync = {"running": False, "error": None, "stats": None}
         app.state.sync_task = None
         crawler_task = asyncio.create_task(app.state.crawler.run())
+        await start_media(app, cfg)
         try:
             yield
         finally:
+            await stop_media(app)
             for task in (crawler_task, app.state.sync_task):
                 if task is not None:
                     task.cancel()
@@ -59,10 +63,12 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
 
     app = FastAPI(title="Plexiac", lifespan=lifespan)
     app.include_router(router)
+    app.include_router(media_router)
 
     @app.exception_handler(ApiError)
     async def api_error(_: Request, e: ApiError) -> JSONResponse:
-        return JSONResponse({"error": e.message}, status_code=e.status)
+        body = {"error": e.message, **({"field": e.field} if e.field else {})}
+        return JSONResponse(body, status_code=e.status)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(_: Request, e: StarletteHTTPException) -> JSONResponse:

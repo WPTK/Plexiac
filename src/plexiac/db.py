@@ -99,7 +99,43 @@ CREATE TABLE preset(
 );
 """
 
-MIGRATIONS: list[str] = [SCHEMA_V1]
+SCHEMA_V2 = """
+-- What ffprobe and crop detection found for an item's chosen file. Refreshed when the file changes.
+CREATE TABLE probe(
+    item_id INTEGER PRIMARY KEY,
+    fingerprint TEXT NOT NULL,                -- file path, size and modification time when probed
+    facts TEXT NOT NULL,                      -- JSON, see media/probe.py MediaFacts
+    crop TEXT,                                -- "w:h:x:y" when black bars were found, else NULL
+    probed_at INTEGER NOT NULL
+);
+
+-- Bounded disk cache of frames and renders. Files live under <data>/cache/.
+CREATE TABLE cache_entry(
+    key TEXT PRIMARY KEY,                     -- sha256 of everything that determines the bytes
+    path TEXT NOT NULL,                       -- relative to the cache directory
+    kind TEXT NOT NULL,                       -- still | preview | strip | clip | meme
+    bytes INTEGER NOT NULL,
+    created_at INTEGER NOT NULL,
+    last_used INTEGER NOT NULL
+);
+CREATE INDEX cache_lru ON cache_entry(last_used);
+
+-- Things the user chose to keep. Files live under <data>/saved/ and are never evicted.
+CREATE TABLE saved(
+    id INTEGER PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('meme', 'strip', 'clip')),
+    item_id INTEGER,
+    title TEXT NOT NULL,
+    params TEXT NOT NULL,                     -- JSON: enough to rebuild or re-edit
+    path TEXT NOT NULL,                       -- relative to the saved directory
+    thumb_path TEXT,
+    mime TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    created_at INTEGER NOT NULL
+);
+"""
+
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2]
 
 
 class UnsupportedSqlite(RuntimeError):

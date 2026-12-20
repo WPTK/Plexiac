@@ -8,6 +8,7 @@ from collections.abc import Iterator
 import numpy as np
 
 from .. import textnorm
+from . import locator
 
 # FTS5's built-in bm25() constants. They cannot be changed, which is why ranking is redone in search.py.
 FTS_K1 = 1.2
@@ -23,6 +24,13 @@ def _varint(buf: bytes, pos: int = 0) -> tuple[int, int]:
         if byte < 0x80:
             return value, pos + i + 1
     return (value << 8) | buf[pos + 8], pos + 9
+
+
+def _idf(n_docs: int, n_hit: int) -> float:
+    """FTS5's idf for a phrase found in n_hit of n_docs rows, floored like FTS5 does. The statistics of a contentless
+    table can be stale after deletes (n_hit above n_docs), which would put a non-positive number under the log."""
+    ratio = (n_docs - n_hit + 0.5) / (n_hit + 0.5)
+    return max(1e-6, math.log(ratio)) if ratio > 0 else 1e-6
 
 
 def _quote(words: list[str]) -> str:
@@ -65,14 +73,21 @@ class SqliteTextIndex:
         hundreds of times in one item the unrounded value drifts, so very large counts are approximate.
         """
         match = _quote(words) + (" *" if prefix else "")
-        rows = self.con.execute(
-            "SELECT doc.rowid, bm25(doc), z.sz FROM doc JOIN doc_docsize z ON z.id = doc.rowid WHERE doc MATCH ?",
-            (match,)).fetchall()
+        # One read snapshot for the hits and the statistics: a crawler thread may commit between two separate reads,
+        # and the count recovery needs the statistics bm25() used. A savepoint starts a deferred transaction when none
+        # is open (WAL readers keep their first snapshot) and nests inside one that is.
+        self.con.execute("SAVEPOINT match_phrase")
+        try:
+            rows = self.con.execute(
+                "SELECT doc.rowid, bm25(doc), z.sz FROM doc JOIN doc_docsize z ON z.id = doc.rowid WHERE doc MATCH ?",
+                (match,)).fetchall()
+            n_docs, avgdl = self._averages() if rows else (0, 1.0)
+        finally:
+            self.con.execute("RELEASE match_phrase")
         if not rows:
             return np.empty(0, np.int64), np.empty(0, np.int32)
-        n_docs, avgdl = self._averages()
         n_hit = len(rows)
-        idf = max(1e-6, math.log((n_docs - n_hit + 0.5) / (n_hit + 0.5)))
+        idf = _idf(n_docs, n_hit)
         ids = np.fromiter((r[0] for r in rows), np.int64, n_hit)
         score = np.fromiter((-r[1] for r in rows), np.float64, n_hit)
         dl = np.fromiter((_varint(bytes(r[2]))[0] for r in rows), np.float64, n_hit)
@@ -82,9 +97,20 @@ class SqliteTextIndex:
         return ids, np.maximum(1, np.rint(tf)).astype(np.int32)
 
     def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
+        """Items with all the words within `distance` tokens, in any order, inside one scene.
+
+        FTS5's NEAR counts the scene-gap token like any other token, so it can match across a gap. Each candidate is
+        therefore checked against the stored transcript with the locator, and kept only when at least one gap-free
+        window exists. shortcut: one transcript read per candidate, fine for a fallback that runs only when exact
+        and corrected matching found nothing; cache or batch if near results ever number in the thousands.
+        """
         phrases = " ".join(f'"{w}"' for w in words)
-        query = f"NEAR({phrases}, {int(distance)})" if len(words) > 1 else phrases
+        query = f"NEAR({phrases}, {max(0, int(distance))})" if len(words) > 1 else phrases
         rows = self.con.execute("SELECT rowid, bm25(doc) FROM doc WHERE doc MATCH ?", (query,)).fetchall()
+        if len(words) > 1 and rows:
+            stored = {r[0] for r in self.con.execute("SELECT item_id FROM transcript")}
+            rows = [r for r in rows
+                    if r[0] not in stored or locator.locate_near(self.con, r[0], words, distance, limit=1)[0] > 0]
         ids = np.fromiter((r[0] for r in rows), np.int64, len(rows))
         scores = np.fromiter((-r[1] for r in rows), np.float32, len(rows))
         return ids, scores

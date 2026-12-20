@@ -74,11 +74,11 @@ class FakeDeps:
         self.vocab_calls += 1
         return 0
 
-    def map_path(self, plex_path, mappings):
+    def local_path(self, cfg, mappings, plex_path):
         from pathlib import Path
         return Path(plex_path)
 
     def deps(self):
         from plexiac.crawler.worker import Deps
         return Deps(self.parse, self.extract_embedded, self.index_item, self.refresh_vocab,
-                    lambda con: FakeEngine(), self.map_path)
+                    lambda con: FakeEngine(), self.local_path)

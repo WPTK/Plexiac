@@ -1,0 +1,230 @@
+"""Caption rendering: layout, outline, fallback font, composition. Pillow only, no FFmpeg."""
+from __future__ import annotations
+
+import io
+
+import numpy as np
+import pytest
+from PIL import Image
+
+from plexiac.assets import font_path
+from plexiac.media import caption
+from plexiac.models import CaptionBox, CaptionStyle
+
+STYLE = CaptionStyle()
+SIZE = (640, 360)
+
+
+def ink_bbox(layer: Image.Image) -> tuple[int, int, int, int]:
+    box = layer.getchannel("A").getbbox()
+    assert box is not None, "nothing was drawn"
+    return box
+
+
+def pixels(img: Image.Image) -> list[tuple[int, ...]]:
+    arr = np.asarray(img)
+    return [tuple(int(v) for v in p) for p in arr.reshape(-1, arr.shape[-1])]
+
+
+def frame_bytes(size=SIZE, colour=(128, 128, 128), fmt="PNG") -> bytes:
+    out = io.BytesIO()
+    Image.new("RGB", size, colour).save(out, fmt)
+    return out.getvalue()
+
+
+def test_fonts_are_bundled() -> None:
+    assert font_path("anton").is_file()
+    assert font_path("noto").is_file()
+    assert font_path("anton").parent.joinpath("OFL-Anton.txt").is_file()
+    assert font_path("noto").parent.joinpath("OFL-NotoSans.txt").is_file()
+
+
+def test_empty_caption_list_gives_transparent_layer_and_same_size_frame() -> None:
+    layer = caption.caption_layer(SIZE, [], STYLE)
+    assert layer.size == SIZE and layer.getchannel("A").getbbox() is None
+    out = Image.open(io.BytesIO(caption.compose_still(frame_bytes(), [], STYLE)))
+    assert out.size == SIZE
+
+
+def test_blank_text_draws_nothing() -> None:
+    assert caption.caption_layer(SIZE, [CaptionBox("   ")], STYLE).getchannel("A").getbbox() is None
+
+
+def test_layer_is_transparent_away_from_text() -> None:
+    layer = caption.caption_layer(SIZE, [CaptionBox("HELLO", position="bottom")], STYLE)
+    _x0, y0, _x1, y1 = ink_bbox(layer)
+    alpha = layer.getchannel("A")
+    assert alpha.crop((0, 0, SIZE[0], y0)).getbbox() is None          # above the text
+    assert alpha.crop((0, y1, SIZE[0], SIZE[1])).getbbox() is None    # below the text
+    assert alpha.getpixel((0, 0)) == 0
+
+
+def test_long_line_wraps_then_shrinks_inside_image_and_max_width() -> None:
+    text = "this is a very long line of dialogue " * 12
+    layer = caption.caption_layer(SIZE, [CaptionBox(text, position="bottom")], STYLE)
+    x0, y0, x1, y1 = ink_bbox(layer)
+    assert x0 >= 0 and y0 >= 0 and x1 <= SIZE[0] and y1 <= SIZE[1]
+    assert x1 - x0 <= SIZE[0] * STYLE.max_width
+    assert y1 - y0 <= SIZE[1] * caption.MAX_BLOCK + 1
+    short = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("HI")], STYLE))
+    assert (y1 - y0) > (short[3] - short[1])      # it wrapped onto several lines
+
+
+def test_single_unbreakable_word_shrinks_rather_than_overflows() -> None:
+    layer = caption.caption_layer(SIZE, [CaptionBox("W" * 60)], STYLE)
+    x0, _, x1, _ = ink_bbox(layer)
+    assert x1 - x0 <= SIZE[0] * STYLE.max_width
+
+
+def test_narrower_max_width_is_respected() -> None:
+    style = CaptionStyle(max_width=0.5)
+    x0, _, x1, _ = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("a fairly long caption for a narrow block")], style))
+    assert x1 - x0 <= SIZE[0] * 0.5
+
+
+def test_top_and_bottom_land_in_their_thirds() -> None:
+    top = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("TOP LINE", position="top")], STYLE))
+    bottom = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("BOTTOM LINE", position="bottom")], STYLE))
+    assert top[3] <= SIZE[1] / 3
+    assert bottom[1] >= SIZE[1] * 2 / 3
+    assert abs((top[0] + top[2]) / 2 - SIZE[0] / 2) < 6           # centred
+
+
+def test_long_top_and_bottom_captions_stay_in_their_thirds() -> None:
+    text = "words to fill several lines of the caption block " * 6
+    top = ink_bbox(caption.caption_layer(SIZE, [CaptionBox(text, position="top")], STYLE))
+    bottom = ink_bbox(caption.caption_layer(SIZE, [CaptionBox(text, position="bottom")], STYLE))
+    assert top[3] <= SIZE[1] / 3 + 1
+    assert bottom[1] >= SIZE[1] * 2 / 3 - 1
+
+
+def test_custom_position_is_centred_on_x_y() -> None:
+    box = CaptionBox("MIDDLE", position="custom", x=0.25, y=0.5)
+    x0, y0, x1, y1 = ink_bbox(caption.caption_layer(SIZE, [box], STYLE))
+    assert abs((x0 + x1) / 2 - SIZE[0] * 0.25) < 6
+    assert abs((y0 + y1) / 2 - SIZE[1] * 0.5) < 8
+
+
+def test_custom_position_is_clamped_inside_the_image() -> None:
+    box = CaptionBox("CORNER", position="custom", x=1.0, y=1.0)
+    _x0, _y0, x1, y1 = ink_bbox(caption.caption_layer(SIZE, [box], STYLE))
+    assert x1 <= SIZE[0] and y1 <= SIZE[1]
+
+
+def test_alignment_moves_lines_within_the_block() -> None:
+    text = "a much longer first line\nhi"
+    def second_line_left(align: str) -> int:
+        layer = caption.caption_layer(SIZE, [CaptionBox(text, align=align)], CaptionStyle(uppercase=False))
+        _x0, y0, _x1, y1 = ink_bbox(layer)
+        lower = layer.crop((0, (y0 + y1) // 2 + 4, SIZE[0], y1))
+        return lower.getchannel("A").getbbox()[0]
+    assert second_line_left("left") < second_line_left("center") < second_line_left("right")
+
+
+def test_outline_surrounds_fill() -> None:
+    style = CaptionStyle(fill="#ffffff", stroke="#000000")
+    layer = caption.caption_layer(SIZE, [CaptionBox("OUTLINE")], style).convert("RGBA")
+    px = list(pixels(layer))
+    fill = sum(1 for r, g, b, a in px if a == 255 and (r, g, b) == (255, 255, 255))
+    stroke = sum(1 for r, g, b, a in px if a == 255 and (r, g, b) == (0, 0, 0))
+    assert fill > 200 and stroke > 200
+    # every opaque stroke pixel sits within a few pixels of fill; fill never touches transparent pixels directly
+    w = layer.width
+    a = layer.getchannel("A")
+    for i, (r, g, b, alpha) in enumerate(px):
+        if (r, g, b) == (255, 255, 255) and alpha == 255:
+            x, y = i % w, i // w
+            for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
+                assert a.getpixel((nx, ny)) > 0
+            break
+
+
+def test_stroke_colour_and_fill_colour_follow_style() -> None:
+    style = CaptionStyle(fill="#ff0000", stroke="#0000ff")
+    layer = caption.caption_layer(SIZE, [CaptionBox("COLOUR")], style)
+    px = list(pixels(layer))
+    assert any(p == (255, 0, 0, 255) for p in px)
+    assert any(p == (0, 0, 255, 255) for p in px)
+
+
+def test_zero_stroke_ratio_draws_no_outline() -> None:
+    layer = caption.caption_layer(SIZE, [CaptionBox("PLAIN")], CaptionStyle(stroke_ratio=0.0))
+    assert not any(p[3] == 255 and p[:3] == (0, 0, 0) for p in pixels(layer))
+
+
+def test_uppercase_option() -> None:
+    upper = caption.caption_layer(SIZE, [CaptionBox("quiet words")], CaptionStyle(uppercase=True))
+    expected = caption.caption_layer(SIZE, [CaptionBox("QUIET WORDS")], CaptionStyle(uppercase=False))
+    plain = caption.caption_layer(SIZE, [CaptionBox("quiet words")], CaptionStyle(uppercase=False))
+    assert upper.tobytes() == expected.tobytes()
+    assert upper.tobytes() != plain.tobytes()
+
+
+def test_size_multiplier_makes_text_larger() -> None:
+    small = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("TEXT", size=0.5)], STYLE))
+    big = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("TEXT", size=1.0)], STYLE))
+    assert (big[3] - big[1]) > (small[3] - small[1])
+
+
+def test_font_size_scales_with_image_height() -> None:
+    a = ink_bbox(caption.caption_layer((320, 180), [CaptionBox("SCALE")], STYLE))
+    b = ink_bbox(caption.caption_layer((1280, 720), [CaptionBox("SCALE")], STYLE))
+    assert (b[3] - b[1]) > 3 * (a[3] - a[1])
+
+
+def test_anton_lacks_cyrillic_and_fallback_draws_real_glyphs() -> None:
+    assert not caption._has_glyph("anton", "Ж")
+    assert caption._has_glyph("noto", "Ж")
+    word = "ПРИВЕТ"
+    layer = caption.caption_layer(SIZE, [CaptionBox(word)], STYLE)
+    boxes = caption.caption_layer(SIZE, [CaptionBox("￿" * len(word))], STYLE)
+    assert layer.tobytes() != boxes.tobytes()      # not the missing-glyph boxes
+    x0, y0, x1, y1 = ink_bbox(layer)
+    assert x1 - x0 > 100 and y1 - y0 > 20
+
+
+def test_greek_letters_are_drawn() -> None:
+    layer = caption.caption_layer(SIZE, [CaptionBox("αβγδ", )], STYLE)
+    assert layer.getchannel("A").getbbox() is not None
+
+
+def test_mixed_script_line_keeps_latin_in_anton() -> None:
+    runs = caption._runs("HI Ж", "anton", 40)
+    assert [s for _, s in runs] == ["HI ", "Ж"]
+    assert runs[0][0] is not runs[1][0]
+
+
+def test_noto_as_primary_font() -> None:
+    layer = caption.caption_layer(SIZE, [CaptionBox("Plain text")], CaptionStyle(font="noto"))
+    assert layer.getchannel("A").getbbox() is not None
+
+
+@pytest.mark.parametrize("fmt, magic", [("jpeg", "JPEG"), ("png", "PNG")])
+def test_compose_still_decodes_at_frame_size(fmt: str, magic: str, tmp_path) -> None:
+    frame = frame_bytes((500, 281))
+    out = caption.compose_still(frame, [CaptionBox("CAPTION")], STYLE, fmt=fmt)
+    img = Image.open(io.BytesIO(out))
+    assert img.format == magic and img.size == (500, 281)
+    path = tmp_path / "frame.png"
+    path.write_bytes(frame)
+    assert Image.open(io.BytesIO(caption.compose_still(path, [CaptionBox("CAPTION")], STYLE, fmt=fmt))).size == (500, 281)
+
+
+def test_compose_still_changes_pixels_where_text_is() -> None:
+    plain = Image.open(io.BytesIO(caption.compose_still(frame_bytes(), [], STYLE, fmt="png"))).convert("RGB")
+    out = Image.open(io.BytesIO(caption.compose_still(frame_bytes(), [CaptionBox("CAPTION")], STYLE, fmt="png"))).convert("RGB")
+    assert plain.getpixel((0, 0)) == out.getpixel((0, 0)) == (128, 128, 128)
+    assert any(p == (255, 255, 255) for p in pixels(out))
+
+
+def test_unknown_format_is_rejected() -> None:
+    with pytest.raises(ValueError):
+        caption.compose_still(frame_bytes(), [], STYLE, fmt="bmp")
+
+
+def test_multiple_boxes_are_all_drawn() -> None:
+    layer = caption.caption_layer(SIZE, [CaptionBox("UP", position="top"), CaptionBox("DOWN", position="bottom")], STYLE)
+    alpha = layer.getchannel("A")
+    assert alpha.crop((0, 0, SIZE[0], SIZE[1] // 3)).getbbox() is not None
+    assert alpha.crop((0, SIZE[1] * 2 // 3, SIZE[0], SIZE[1])).getbbox() is not None
+    assert alpha.crop((0, SIZE[1] // 3, SIZE[0], SIZE[1] * 2 // 3)).getbbox() is None

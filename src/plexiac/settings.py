@@ -1,6 +1,7 @@
 """Settings a user can change at runtime. Stored as JSON values in the meta table; defaults live here."""
 from __future__ import annotations
 
+import builtins
 import json
 import sqlite3
 from typing import Any
@@ -26,6 +27,16 @@ DEFAULTS: dict[str, Any] = {
     "idle_workers": 2,
     "quiet_hours": [],                 # ["18:00-23:30", ...]: the embedded lane does not run in these ranges
     "sessions_poll_s": 20,
+    # media
+    "ffmpeg_workers": 3,               # FFmpeg processes allowed to run at once
+    "ffmpeg_threads": 4,               # decoder threads per process
+    "still_timeout_s": 20,
+    "clip_timeout_s": 120,
+    "cache_cap_mb": 5000,              # frames and renders; saved history is not counted
+    "auto_crop": True,                 # remove black bars when detection is confident
+    "tonemap": "hable",                # hable | mobius | reinhard
+    "still_height": 720,
+    "clip_max_s": {"gif": 8, "webp": 10, "mp4": 20},
 }
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
@@ -40,11 +51,52 @@ def get(con: sqlite3.Connection, name: str) -> Any:
     return DEFAULTS[name]
 
 
-def set(con: sqlite3.Connection, name: str, value: Any) -> None:
+# name -> (smallest, largest) for numbers. A bound is a plain-language promise: the message names it.
+BOUNDS: dict[str, tuple[float, float]] = {
+    "scene_gap_ms": (0, 3_600_000),
+    "near_distance": (1, 100),
+    "rank_length_normalisation": (0, 1),
+    "max_cue_span": (1, 10),
+    "index_refresh_s": (0, 3600),
+    "slow_at_streams": (0, 50),
+    "pause_at_streams": (1, 50),
+    "slow_readrate": (1, 1000),
+    "idle_workers": (1, 16),
+    "sessions_poll_s": (1, 3600),
+}
+
+
+def validate(name: str, value: Any) -> Any:
+    """The value to store, or TypeError (wrong kind of value) / ValueError (right kind, not allowed) with a plain
+    message. Every setting is checked here so no caller can store something that breaks search or the crawler."""
     if name not in DEFAULTS:
         raise KeyError(name)
-    if type(value) is not type(DEFAULTS[name]) and not (isinstance(value, int | float) and isinstance(DEFAULTS[name], int | float) and not isinstance(DEFAULTS[name], bool)):
-        raise TypeError(f"{name} expects {type(DEFAULTS[name]).__name__}")
+    default = DEFAULTS[name]
+    if type(value) is not type(default) and not (isinstance(value, int | float) and isinstance(default, int | float)
+                                                 and not isinstance(default, bool) and not isinstance(value, bool)):
+        raise TypeError(f"{name} expects {type(default).__name__}")
+    if name in BOUNDS:
+        low, high = BOUNDS[name]
+        if not low <= value <= high:
+            raise ValueError(f"{name} must be between {low:g} and {high:g}.")
+    if name == "quiet_hours":
+        if not isinstance(value, list) or not builtins.all(isinstance(x, str) for x in value):
+            raise ValueError("quiet_hours expects a list of ranges like 22:00-06:00.")
+        from plexiac.crawler.throttle import parse_range
+        for text in value:
+            parse_range(text)      # ValueError with a plain message
+    if name == "path_mappings":
+        ok = isinstance(value, list) and builtins.all(
+            isinstance(m, list | tuple) and len(m) == 2 and builtins.all(isinstance(x, str) and x.strip() for x in m)
+            for m in value)
+        if not ok:
+            raise ValueError("path_mappings expects a list of [Plex folder, folder here] pairs, both filled in.")
+        return [[a.strip(), b.strip()] for a, b in value]
+    return value
+
+
+def set(con: sqlite3.Connection, name: str, value: Any) -> None:
+    value = validate(name, value)
     con.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 ("setting:" + name, json.dumps(value)))
 

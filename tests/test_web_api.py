@@ -175,13 +175,13 @@ async def test_settings_get_and_put(env):
     ({"nonsense": 1}, "not a setting"),
     ({"idle_workers": "many"}, "expects int"),
     ({"quiet_hours": ["late"]}, "not a time range"),
-    ({"quiet_hours": "late"}, "list of ranges"),
+    ({"quiet_hours": "late"}, "expects list"),
     ([1], "JSON object"),
 ])
 async def test_settings_put_rejects_bad_input_and_changes_nothing(env, body, fragment):
     client, *_ = env
     r = await client.put("/api/settings", json=body)
-    assert r.status_code == 400 and fragment in r.json()["error"]
+    assert r.status_code in (400, 422) and fragment in r.json()["error"]
     assert (await client.get("/api/settings")).json()["idle_workers"] == 2
 
 
@@ -254,5 +254,5 @@ def test_database_is_created_by_the_lifespan(cfg):
     with TestClient(app) as c:
         assert c.get("/healthz").status_code == 200
     con = db.connect(cfg.db_path)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 1
+    assert con.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     con.close()

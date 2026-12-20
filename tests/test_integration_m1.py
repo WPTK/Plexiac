@@ -127,9 +127,9 @@ async def test_sync_crawl_search(cfg):
             assert hit["item"]["title"] == "Pilot Voyage"
             assert (hit["best"]["seq"], hit["best"]["seq_end"], hit["best"]["start_ms"]) == (0, 1, 1000)
 
-            # a phrase does not match across a scene gap
+            # neither a phrase nor the near fallback matches across a scene gap
             r = await search("look at the ships are boring")
-            assert r["mode"] == "near"
+            assert r["mode"] == "none"
             assert (await search("ships are boring"))["mode"] == "exact"
 
             # several occurrences: the best one and the others

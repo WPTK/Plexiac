@@ -1,0 +1,68 @@
+"""Pure functions that build FFmpeg arguments: same inputs, same list. Nothing here runs a process."""
+from __future__ import annotations
+
+from plexiac.models import MediaFacts
+
+RUN_IN_MS = 10_000                       # decoder run-in for hybrid seeks
+HYBRID_CODECS = frozenset({"mpeg2video", "vc1"})
+TONEMAPPED = frozenset({"HDR10", "HLG", "DV-HDR10", "DV-HLG"})
+CURVES = frozenset({"hable", "mobius", "reinhard"})
+
+DEINTERLACE = "bwdif=mode=send_frame:parity=auto:deint=interlaced"
+PLACEBO = ("libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:"
+           "format=yuv420p")
+
+
+def _seconds(ms: int) -> str:
+    return f"{ms / 1000:.3f}"
+
+
+def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True) -> tuple[list[str], list[str]]:
+    """Arguments to place before `-i` and after it.
+
+    Interlaced, MPEG-2 and VC-1 sources get a ten-second decoder run-in so the frame at `t_ms` is exact.
+    Scrub previews take the nearest keyframe instead.
+    """
+    t_ms = max(0, t_ms)
+    if not accurate:
+        return ["-noaccurate_seek", "-ss", _seconds(t_ms)], []
+    if f.interlaced or f.codec in HYBRID_CODECS:
+        return ["-ss", _seconds(max(0, t_ms - RUN_IN_MS))], ["-ss", _seconds(min(t_ms, RUN_IN_MS))]
+    return ["-ss", _seconds(t_ms)], []
+
+
+def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonemap: str = "hable",
+                  dv5_placebo: bool = False) -> str:
+    """The `-vf` string: deinterlace, crop, square pixels, scale down, tone map, yuv420p."""
+    if tonemap not in CURVES:
+        raise ValueError(f"unknown tone map curve: {tonemap}")
+    parts: list[str] = []
+    if f.interlaced:
+        parts.append(DEINTERLACE)
+    current_height = f.height
+    if crop:
+        parts.append(f"crop={crop}")
+        current_height = int(crop.split(":")[1])
+    if abs(f.sar - 1.0) > 1e-3:
+        parts.append(f"scale=trunc(iw*{f.sar:.6g}/2)*2:ih,setsar=1")
+    if height is not None and height < current_height:
+        parts.append(f"scale=-2:{height}")
+    if f.hdr == "DV5" and dv5_placebo:
+        parts.append(PLACEBO)
+    elif f.hdr == "DV5" or f.hdr in TONEMAPPED:
+        parts.append(f"zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap={tonemap}:desat=0,"
+                     "zscale=t=bt709:m=bt709:r=tv")
+    parts.append("format=yuv420p")
+    return ",".join(parts)
+
+
+def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: str | None, accurate: bool = True,
+              tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False) -> list[str]:
+    """Arguments for one JPEG frame. The media path appears only after `-i`."""
+    before, after = seek_args(f, t_ms, accurate=accurate)
+    vf = video_filters(f, height=height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo)
+    return [*before, "-threads", str(threads), "-i", f.path, *after,
+            "-map", "0:v:0", "-an", "-sn", "-dn",
+            "-vf", vf + ",scale=out_range=pc",      # JPEG is full range; newer encoders refuse limited range
+            "-fps_mode", "passthrough",             # else a keyframe seek makes FFmpeg pad the timeline with copies
+            "-frames:v", "1", "-q:v", "3", "-update", "1", "-y", out]

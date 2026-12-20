@@ -68,7 +68,12 @@ def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the
   FTS5 keeps its row count and average length in one statistics record that a delete from a contentless table does
   not update, so after heavy churn (many items replaced or removed) that record is stale. The count recovery reads
   the same record, so it stays exact; only FTS5's own ranking would drift, and Plexiac does not use it.
-- `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`.
+- `match_phrase` reads the hits and the statistics record inside one savepoint (one read snapshot), so a crawler commit
+  between the two cannot skew the recovered counts; the idf is floored when stale statistics would put a non-positive
+  number under the log.
+- `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`. FTS5 counts the gap token as an ordinary token, so
+  each candidate is checked with `locator.locate_near` and kept only when a gap-free window exists (items without a
+  stored transcript row are kept: nothing to check against).
 - `has_term`, `terms`: through an `fts5vocab` table (`row` type). Exclude `textnorm.GAP`.
 
 ### `index/facets.py` : `ItemFacets`
@@ -122,7 +127,8 @@ Reads the item's `transcript` row, finds every occurrence of the word run in `no
 spaces), maps each to its cue with a binary search on `starts`, and rejects a match that runs across more than
 `max_span` cues (`None`: no limit). A GAP token can never be inside a match because query words cannot contain it. Each
 `Occurrence` carries the start cue, the end cue, the start and end times (with the item's `sub_offset_ms`
-applied) and the display text of the cues involved.
+applied) and the display text of the cues involved. `locate_near` works one scene at a time: its window resets at a
+GAP token, so no near match spans a gap.
 
 It has its own benchmark (`bench/`): time per item and per 20-item page.
 
@@ -210,6 +216,7 @@ async def servers(client_id: str, token: str) -> list[dict]             # the ac
 # sync.py
 async def sync_library(con, client: PlexClient, library_id: int) -> SyncStats   # added, changed, gone, unchanged
 def map_path(plex_path: str, mappings: list[tuple[str, str]]) -> Path | None    # Plex's path -> path under the media mount
+def local_path(cfg, mappings, plex_path: str) -> Path | None                    # the one rule the crawler and check_paths share
 def check_paths(con, cfg) -> dict[int, bool]                                    # per library: is a sample file readable
 ```
 
@@ -231,6 +238,10 @@ def check_paths(con, cfg) -> dict[int, bool]                                    
   no lines, `failed`). `index_item` touches neither column.
 - Items needing subtitles get a `job` row: lane `api` or `embedded`; priority from last viewed and added dates.
 - Path mapping handles Plex servers on any OS (backslashes, drive letters) and is a setting (`path_mappings`).
+- `local_path` is the only way a Plex path becomes a local file, for the crawler's extraction and for `check_paths`: the
+  mapped path when a mapping matches, else the Plex path as given (a relative one lives under `media_root`). Paths
+  with `..` components, and anything that resolves outside the allowed roots (`media_root` when set, and every
+  mapping target), give None. The coverage page and the crawler therefore always agree.
 - Never send the server's own token to plex.tv, and never reuse another app's client identifier.
 
 ## `crawler/` : the background indexer
@@ -251,11 +262,22 @@ class Crawler:
   sessions are ignored. A transcode or `pause_at_streams` playing streams pauses both lanes (`Decision.api` is
   false); quiet hours pause only the embedded lane.
 - `Deps` bundles the functions the crawler takes from the other modules (`parse`, `extract_embedded`, `index_item`,
-  `refresh_vocab`, `engine_factory`, `map_path`); `Deps.default()` imports the real ones. Tests pass fakes.
+  `refresh_vocab`, `engine_factory`, `local_path`); `Deps.default()` imports the real ones. Tests pass fakes.
 - Lane `api` (small downloads) drains first, then lane `embedded` (reads whole files).
 - Throttle settings and defaults: `slow_at_streams` 1, `pause_at_streams` 3, `pause_on_transcode` true,
   `slow_readrate` 16 (times real time), `idle_workers` 2, `quiet_hours` (a list of `HH:MM-HH:MM` ranges in
   which the embedded lane does not run; empty by default), `sessions_poll_s` 20.
+- Sessions are polled on their own timer (`sessions_poll_s`) while a batch runs, not only when it starts. When the
+  verdict gets stricter (run to slow, or to pause) the embedded extractions are cancelled (the FFmpeg process dies
+  with the cancellation) and their jobs go back to `pending` without a failed attempt; api downloads already in
+  flight finish. A failed sessions poll counts as `slow`, never `run`, and the status reason says
+  "Cannot see Plex playback".
+- A job is claimed with the item's `sub_fingerprint` and the job's stamp. Inside the write transaction nothing is
+  indexed unless the item is not `gone`, the fingerprint is unchanged and that same job is still `running`;
+  otherwise the result is dropped (sync has queued a fresh `pending` job, or removed the item). The same check
+  guards the failure path: a job sync deleted or replaced is left alone.
+- No single job or loop pass can stop the crawler: each job's errors are caught and logged, an unexpected error in
+  the loop is logged, counted (`status()["errors"]`) and followed by a short pause, and only cancellation ends `run`.
 - A failed job is retried twice with backoff, then marked `failed` with the reason and skipped.
 - Each finished item is indexed in its own transaction, in `asyncio.to_thread`, on a connection of its own from
   the connection factory (SQLite WAL: one writer, readers are not blocked), so indexing never blocks the event
