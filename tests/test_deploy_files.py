@@ -62,7 +62,7 @@ def test_compose_has_no_substitution_no_env_file_and_no_plexiac_variable() -> No
 def test_no_tracked_file_mentions_a_dot_env_file() -> None:
     tracked = subprocess.run(["git", "grep", "-n", "-I", "-e", r"\.env", "--", ".", ":!.gitignore", ":!tests"],
                              cwd=ROOT, capture_output=True, text=True)
-    allowed = ("docs/PROJECT_STATE.md", "CHANGELOG.md")      # history written before the .env file was removed
+    allowed = ("docs/PROJECT_STATE.md",)      # history written before the .env file was removed; the owner's file, not edited here
     hits = [ln for ln in tracked.stdout.splitlines() if not ln.startswith(allowed)]
     assert hits == [], hits
 

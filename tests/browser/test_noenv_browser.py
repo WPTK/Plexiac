@@ -3,12 +3,14 @@ announced, and the two small scripts that replace the server's missing time zone
 from __future__ import annotations
 
 import re
+from datetime import datetime
+from zoneinfo import ZoneInfo
 
 import pytest
 from axe_playwright_python.sync_playwright import Axe
 from playwright.sync_api import expect
 
-from .conftest import PAGES, PHONE, WIDE
+from .conftest import PHONE, WIDE
 
 pytestmark = pytest.mark.browser
 
@@ -118,8 +120,31 @@ def test_a_time_element_is_shown_in_the_readers_own_zone_and_keeps_its_plain_tex
         context.close()
 
 
-def test_the_web_address_pages_are_in_the_page_list():
-    assert {"web-address"} <= {c.name for c in PAGES}
+def _png() -> bytes:
+    import io
+
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (64, 36), (20, 90, 160)).save(out, "PNG")
+    return out.getvalue()
+
+
+def test_a_saved_page_shows_its_date_in_the_readers_own_zone(browser, scratch_app_url):
+    # A real item kept at 23:30 UTC shows the next day in Auckland. Without the script the server's UTC date stays.
+    png = _png()
+    context = browser.new_context(timezone_id="Pacific/Auckland", locale="en-US")
+    try:
+        page = context.new_page()
+        page.goto(scratch_app_url + "/saved")
+        made = page.request.post(scratch_app_url + "/api/saved", multipart={
+            "kind": "meme", "title": "Zone check", "file": {"name": "a.png", "mimeType": "image/png", "buffer": png}})
+        assert made.status == 201, made.text()
+        page.goto(scratch_app_url + "/saved")
+        stamp = page.locator("time[data-local]").first
+        local = datetime.fromisoformat(stamp.get_attribute("datetime")).astimezone(ZoneInfo("Pacific/Auckland"))
+        expect(stamp).to_have_text(f"{local:%b} {local.day}, {local.year}")
+    finally:
+        context.close()
 
 
 

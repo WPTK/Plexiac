@@ -107,7 +107,7 @@ document.querySelector("form.find")?.addEventListener("submit", (event) => event
 
 // The server has no time zone of its own. Once, when none is stored, Settings reports the reader's.
 (async () => {
-  if (!document.getElementById("sec-web")) return;
+  if (!document.querySelector("[data-report-zone]")) return;
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   if (!zone) return;
   const url = document.body.dataset.root.replace(/\/?$/, "/") + "api/settings";

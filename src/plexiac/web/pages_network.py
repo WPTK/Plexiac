@@ -5,13 +5,15 @@ holds in memory, so a change applies to the next request with no restart."""
 from __future__ import annotations
 
 from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from plexiac import config, settings
 from plexiac.db import transaction
-from plexiac.web.render import render
+from plexiac.web.render import render, url
 
 router = APIRouter()
+
+MAX_FIELD = 2000     # characters; the longest real value is a few names or ranges
 
 
 def _line(items: list[str]) -> str:
@@ -43,6 +45,9 @@ async def web_address_save(request: Request) -> Response:
     clean: dict[str, object] = {}
     errors: dict[str, str] = {}
     for key, check in checks.items():
+        if len(form[key]) > MAX_FIELD:
+            errors[key] = "This is too long."
+            continue
         try:
             clean[key] = check(form[key])
         except ValueError as e:
@@ -55,4 +60,4 @@ async def web_address_save(request: Request) -> Response:
         settings.set(con, "trusted_proxies", clean["proxies"])
         settings.set(con, "root_path", clean["path"])
     request.app.state.network.load(con)
-    return _page(request, None, None, saved=True)
+    return RedirectResponse(url(request, "/settings/web?saved=1"), status_code=303)

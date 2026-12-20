@@ -6,6 +6,7 @@ import json
 import httpx
 import pytest
 
+from plexiac import settings
 from plexiac.config import Config, parse_allowed_hosts
 from plexiac.web.security import host_allowed, host_name
 from test_web_server import build, request_as, set_network
@@ -197,3 +198,33 @@ async def test_a_tailscale_style_request_is_answered_and_a_foreign_post_is_not(c
         # a name merely containing the suffix is not a tailnet name
         fake = await request_as(app, peer, "GET", "/healthz", Host="box.ts.net.attacker.example")
         assert fake.status_code == 421
+
+
+async def test_requests_never_read_the_settings_and_a_save_reloads_them_once(cfg, monkeypatch):
+    app, *_ = await build(cfg)
+    async with app.router.lifespan_context(app):
+        loads = []
+        original = type(app.state.network).load
+        monkeypatch.setattr(type(app.state.network), "load", lambda self, con: (loads.append(1), original(self, con))[1])
+        reads = []
+        real_all = settings.all
+        monkeypatch.setattr(settings, "all", lambda con: (reads.append(1), real_all(con))[1])
+        for _ in range(5):
+            assert (await request_as(app, "192.0.2.50", "GET", "/healthz", Host="nas.local")).status_code == 200
+            assert (await request_as(app, "127.0.0.1", "GET", "/healthz", Host="127.0.0.1")).status_code == 200
+        assert reads == [] and loads == []
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1") as c:
+            assert (await c.put("/api/settings", json={"root_path": "/x"})).status_code == 200
+        assert loads == [1]
+
+
+async def test_a_stored_row_that_is_not_json_cannot_stop_the_app(cfg):
+    app, *_ = await build(cfg)
+    async with app.router.lifespan_context(app):
+        con = app.state.con
+        con.execute("INSERT INTO meta(key, value) VALUES ('setting:allowed_hosts', '{not json') "
+                    "ON CONFLICT(key) DO UPDATE SET value = excluded.value")
+        con.commit()
+        app.state.network.load(con)
+        assert app.state.network.snapshot.allowed_hosts == ()
+        assert (await request_as(app, "192.0.2.50", "GET", "/healthz", Host="nas.local")).status_code == 200

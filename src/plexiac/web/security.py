@@ -102,7 +102,12 @@ class NetworkRules:
         self.snapshot = NetworkSnapshot.build((), (), "")
 
     def load(self, con: sqlite3.Connection) -> None:
-        stored = settings.all(con)
+        try:
+            stored = settings.all(con)
+        except ValueError:
+            log.warning("A stored setting cannot be read; the default web address rules are used.")
+            self.snapshot = NetworkSnapshot.build((), (), "")
+            return
         try:
             hosts = config.parse_allowed_hosts(",".join(x for x in stored["allowed_hosts"] if isinstance(x, str)))
         except (ValueError, TypeError):

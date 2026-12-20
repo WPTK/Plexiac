@@ -44,7 +44,8 @@ async def test_saving_stores_the_values_and_applies_them_at_once(cfg):
         assert (await request_as(app, "192.0.2.50", "GET", "/healthz", Host="plex.example")).status_code == 421
         r = await c.post("/settings/web", data={"hosts": "Plex.Example, .tail.example", "proxies": "10.0.0.0/8",
                                                 "path": "plexiac/"})
-        assert r.status_code == 200 and 'data-announce="Saved."' in r.text
+        assert r.status_code == 303 and r.headers["location"].endswith("/settings/web?saved=1")
+        assert 'data-announce="Saved."' in (await c.get(r.headers["location"])).text
         con = app.state.con
         assert settings.get(con, "allowed_hosts") == ["plex.example", ".tail.example"]
         assert settings.get(con, "trusted_proxies") == ["10.0.0.0/8"] and settings.get(con, "root_path") == "/plexiac"
@@ -88,4 +89,12 @@ async def test_the_page_has_the_origin_check(cfg):
             assert r.status_code == 403
         r = await c.post("/settings/web", data={"hosts": "evil.example"}, headers={"Sec-Fetch-Site": "cross-site"})
         assert r.status_code == 403
+        assert settings.get(app.state.con, "allowed_hosts") == []
+
+
+async def test_a_field_that_is_too_long_is_refused_next_to_its_field(cfg):
+    app, *_ = await build(cfg)
+    async with app.router.lifespan_context(app), await client(app, Origin="http://test") as c:
+        r = await c.post("/settings/web", data={"hosts": "a.example," * 400, "proxies": "", "path": ""})
+        assert r.status_code == 200 and re.search(r'id="w-hosts-err"[^>]*>.*?too long', r.text, re.S)
         assert settings.get(app.state.con, "allowed_hosts") == []
