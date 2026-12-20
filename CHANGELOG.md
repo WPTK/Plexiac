@@ -72,6 +72,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - A file replaced during black-bar detection no longer joins the old file's detection.
 - Once a stop begins cancelling media work, new renders are refused with 503 and `Retry-After`.
 - `GET /api/cache` reports background black-bar detection counts under `crops`.
+- One upload body may take at most 15 minutes in total, whatever its rate.
+- Background black-bar detection is not started once a stop has begun.
 
 ### Maintenance
 
