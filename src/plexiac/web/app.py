@@ -16,7 +16,9 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from plexiac import db
 from plexiac.config import Config
 from plexiac.crawler.worker import Crawler, Deps, default_client_factory, open_connection
+from plexiac.web import pages_admin, pages_make, pages_search
 from plexiac.web.api import ApiError, router
+from plexiac.web.render import static_app
 
 
 def _default_searcher(con: sqlite3.Connection) -> Any:
@@ -59,6 +61,9 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
 
     app = FastAPI(title="Plexiac", lifespan=lifespan)
     app.include_router(router)
+    app.mount("/static", static_app(), name="static")
+    for page_router in (pages_search.router, pages_make.router, pages_admin.router):
+        app.include_router(page_router)
 
     @app.exception_handler(ApiError)
     async def api_error(_: Request, e: ApiError) -> JSONResponse:

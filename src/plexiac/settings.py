@@ -26,6 +26,9 @@ DEFAULTS: dict[str, Any] = {
     "idle_workers": 2,
     "quiet_hours": [],                 # ["18:00-23:30", ...]: the embedded lane does not run in these ranges
     "sessions_poll_s": 20,
+    # web ui: the look every device starts with (a device can override it in its own browser)
+    "default_theme": "amber",
+    "default_layout": "rows",
 }
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it

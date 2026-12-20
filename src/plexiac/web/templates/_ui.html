@@ -1,0 +1,4 @@
+{#- Small macros shared by every template. Import with: {% from "_ui.html" import icon %} -#}
+{% macro icon(name, cls="") -%}
+<svg class="icon{% if cls %} {{ cls }}{% endif %}" aria-hidden="true" focusable="false"><use href="#i-{{ name }}"/></svg>
+{%- endmacro %}

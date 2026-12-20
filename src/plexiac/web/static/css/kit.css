@@ -1,0 +1,37 @@
+/* Only the /_kit page loads this: invented demo pictures and kit page layout. */
+.kit { display: grid; gap: var(--space-5); }
+.kit-section { display: grid; gap: var(--space-3); padding-block-start: var(--space-4); border-block-start: 1px solid var(--hairline); }
+.kit-grid { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr)); align-items: start; }
+.kit-toc { display: flex; flex-wrap: wrap; gap: .4rem .9rem; font-size: .875rem; }
+.kit-label { font-size: .75rem; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.kit-frame { padding: var(--space-3); border: 1px dashed var(--line); border-radius: var(--radius); display: grid; gap: var(--space-3); }
+
+.thumb[data-demo]::after { background: var(--_scene); }
+.thumb[data-demo="1"] {
+  --_scene:
+    radial-gradient(circle at 30% 62%, #d9a888 0 9%, transparent 9.5%),
+    radial-gradient(circle at 70% 58%, #b98463 0 10%, transparent 10.5%),
+    linear-gradient(#8a312b, #8a312b) 66% 100% / 26% 46% no-repeat,
+    linear-gradient(#274a61, #274a61) 24% 100% / 24% 48% no-repeat,
+    linear-gradient(#f1cc8f, #f1cc8f) 14% 12% / 34% 38% no-repeat,
+    linear-gradient(#2b201c, #2b201c) 0 100% / 100% 28% no-repeat,
+    #6d5142;
+}
+.thumb[data-demo="2"] {
+  --_scene:
+    radial-gradient(circle at 50% 52%, #c9936f 0 9%, transparent 9.5%),
+    linear-gradient(#3d4a2f, #3d4a2f) 50% 100% / 34% 44% no-repeat,
+    radial-gradient(circle at 24% 28%, #ffd978 0 2%, transparent 2.5%),
+    radial-gradient(circle at 78% 22%, #ff7a6b 0 2%, transparent 2.5%),
+    linear-gradient(#0a1022, #0a1022) 0 100% / 100% 14% no-repeat,
+    linear-gradient(160deg, #1d3760, #0e1830);
+}
+.thumb[data-demo="3"] {
+  --_scene:
+    radial-gradient(circle at 30% 50%, #e0b395 0 10%, transparent 10.5%),
+    linear-gradient(#2c3440, #2c3440) 28% 100% / 30% 44% no-repeat,
+    repeating-linear-gradient(#eef3ee 0 5px, transparent 5px 9px) 90% 8% / 40% 50% no-repeat,
+    linear-gradient(#6b5a48, #6b5a48) 0 100% / 100% 26% no-repeat,
+    #c9d3cd;
+}
+.thumb[data-demo] .icon { display: none; }
