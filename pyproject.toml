@@ -24,7 +24,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "psutil>=6"]
-browser = ["playwright>=1.48"]   # real-browser tests, see CONTRIBUTING.md
+browser = ["playwright>=1.48", "axe-playwright-python>=0.1.10"]   # real-browser tests, see CONTRIBUTING.md
 
 [project.scripts]
 plexiac = "plexiac.cli:main"
