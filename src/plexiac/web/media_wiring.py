@@ -1,0 +1,83 @@
+"""Start-up and shut-down of the media pipeline for the web app."""
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import dataclasses
+import shutil
+from pathlib import Path
+from typing import Any
+
+from plexiac.config import Config
+from plexiac.media import knobs, paths, selftest
+from plexiac.media.cache import DiskCache
+from plexiac.media.context import MediaContext
+from plexiac.media.runner import Runner
+
+
+async def _probe_vulkan(app: Any, runner: Runner) -> None:
+    """The software Vulkan path is decided in the background; until it answers, Dolby Vision 5 takes the plain path."""
+    if await selftest.dv5_placebo_usable(runner):
+        app.state.media = dataclasses.replace(app.state.media, dv5_placebo=True)
+
+
+def clean_scratch(directory: Path) -> int:
+    """Remove everything inside the scratch directory (left by a crash); never follows a link out of it."""
+    removed = 0
+    if not directory.is_dir():
+        return removed
+    for child in directory.iterdir():
+        try:
+            if child.is_symlink() or child.is_file():
+                child.unlink()
+            else:
+                shutil.rmtree(child, ignore_errors=True)
+            removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def clean_pending(directory: Path) -> int:
+    """Remove `.pending-*` files that a crash left in the saved directory; saved items never have such a name."""
+    removed = 0
+    if not directory.is_dir():
+        return removed
+    for child in directory.glob(".pending-*"):
+        try:
+            if child.is_file() or child.is_symlink():
+                child.unlink()
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+async def start_media(app: Any, cfg: Config) -> None:
+    """Build the runner, cache and context from the settings; needs `app.state.con_factory`."""
+    connect = app.state.con_factory
+    con = connect()
+    try:
+        workers = int(knobs.get(con, "ffmpeg_workers"))
+        cap_bytes = int(knobs.get(con, "cache_cap_mb")) * 1024 * 1024
+    finally:
+        con.close()
+    await asyncio.to_thread(clean_scratch, cfg.data_dir / "tmp")      # before the first request can use it
+    await asyncio.to_thread(clean_pending, cfg.saved_dir)
+    runner = Runner(workers)
+    cache = DiskCache(connect, cfg.cache_dir, cap_bytes)
+    await asyncio.to_thread(cache.reconcile)
+    app.state.media = MediaContext(cfg, connect, runner, cache, paths.resolver(cfg, connect))
+    app.state.media_tasks = set()
+    app.state.media_selftest = asyncio.create_task(_probe_vulkan(app, runner))
+
+
+async def stop_media(app: Any) -> None:
+    """Cancel running requests and the self-test, and wait until every FFmpeg process they started is gone."""
+    await app.state.media.crops.close()
+    tasks = [app.state.media_selftest, *app.state.media_tasks]
+    for task in tasks:
+        task.cancel()
+    for task in tasks:
+        with contextlib.suppress(asyncio.CancelledError, Exception):
+            await task

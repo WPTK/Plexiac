@@ -27,6 +27,10 @@ class Config:
     def cache_dir(self) -> Path:
         return self.data_dir / "cache"
 
+    @property
+    def saved_dir(self) -> Path:
+        return self.data_dir / "saved"
+
 
 def parse_trusted_proxies(text: str | None) -> tuple[str, ...]:
     """Comma-separated addresses or CIDR ranges. An empty value means the default, loopback only."""

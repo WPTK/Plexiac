@@ -1,12 +1,12 @@
 # syntax=docker/dockerfile:1
 # Debian 13 base: its SQLite (3.46) has the FTS5 features the index needs, and its FFmpeg has zscale and libplacebo.
-FROM python:3.13-slim-trixie AS build
+FROM python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
 RUN pip install --no-cache-dir --prefix=/install .
 
-FROM python:3.13-slim-trixie
+FROM python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
 ARG PLEXIAC_VERSION=dev
 ENV PLEXIAC_VERSION=${PLEXIAC_VERSION} \
     PLEXIAC_DATA_DIR=/data \
