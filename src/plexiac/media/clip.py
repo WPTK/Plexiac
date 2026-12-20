@@ -27,6 +27,10 @@ HEADROOM = 0.92                        # the rate cap aims a little under the bu
 PLACEBO_TIMEOUT_FACTOR = 3
 INPUT_MARGIN_MS = 500                  # slack on the input bound; the output side and the palette's trim are exact
 GIF_COLORS = (256, 128)                # first attempt, then the last attempt
+AUDIO_KBPS = 128                       # one stereo AAC track at 48 kHz
+AUDIO_RATE = 48_000
+AUDIO_SHARE = 0.35                     # at most this share of a size preset's rate goes to the sound (small clips)
+MIN_AUDIO_KBPS = 32
 POSTER_SUFFIX = ".poster.jpg"
 Format = Literal["mp4", "webp", "gif"]
 
@@ -111,14 +115,30 @@ def _caption_input(caption_png: str | None) -> list[str]:
     return ["-i", caption_png] if caption_png else []
 
 
+def _sound_args(dur_ms: int, shape: Shape, audio_kbps: int, sound: bool, run_in: str | None) -> list[str]:
+    """`-an`, or the first audio stream as one stereo AAC track (optional map: a silent source gives a silent clip).
+
+    The audio rides the picture's seeks: the input `-ss` and, for the hybrid shape, the output-side `-ss` (FFmpeg
+    applies it to every output stream, after the filters, so the filter sees timestamps still offset by `run_in`).
+    `atrim` keeps exactly the picture's length (whole frames at the output rate) from there, so the input's
+    half-second margin never leaks into the audio. A source whose audio starts late keeps its own offset."""
+    if not sound:
+        return ["-an"]
+    start = float(run_in) if run_in else 0.0
+    length = int(_frames(dur_ms, shape)) / shape.fps
+    return ["-map", "0:a:0?", "-af", f"aresample={AUDIO_RATE},atrim=start={start:.3f}:duration={length:.6f}",
+            "-c:a", "aac", "-b:a", f"{audio_kbps}k", "-ac", "2", "-ar", str(AUDIO_RATE)]
+
+
 def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,
             tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False, caption_png: str | None = None,
-            maxrate_kbps: int | None = None, no_tonemap: bool = False) -> list[str]:
+            maxrate_kbps: int | None = None, no_tonemap: bool = False, sound: bool = False,
+            audio_kbps: int = AUDIO_KBPS) -> list[str]:
     head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png))
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
-    cmd = [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn",
-           "-frames:v", _frames(dur_ms, shape),
+    cmd = [*head, *after, "-filter_complex", graph, "-map", "[o]", *_sound_args(dur_ms, shape, audio_kbps, sound, after[1] if after else None),
+           "-sn", "-dn", "-frames:v", _frames(dur_ms, shape),
            "-c:v", "libx264", "-preset", "medium", "-crf", "23"]
     if maxrate_kbps:
         cmd += ["-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{2 * maxrate_kbps}k"]
@@ -203,10 +223,22 @@ def next_shape(f: MediaFacts, crop: str | None, preset: Preset, current: Shape, 
     return shape_for(f, crop, preset, width=width, fps=min(fps, current.fps), colors=colors)
 
 
-def maxrate_kbps(budget: int | None, dur_ms: int) -> int | None:
+def _total_kbps(budget: int, dur_ms: int) -> int:
+    return int(budget * 8 * HEADROOM / (dur_ms / 1000) / 1000)
+
+
+def audio_kbps(budget: int | None, dur_ms: int) -> int:
+    """The sound's rate: 128k, less on a size preset where it would take over a third of the whole rate."""
+    if budget is None:
+        return AUDIO_KBPS
+    return max(MIN_AUDIO_KBPS, min(AUDIO_KBPS, int(_total_kbps(budget, dur_ms) * AUDIO_SHARE)))
+
+
+def maxrate_kbps(budget: int | None, dur_ms: int, audio: int = 0) -> int | None:
+    """The video's rate cap: the preset's whole rate less the sound's share (`audio` kbit/s, 0 for a silent clip)."""
     if budget is None:
         return None
-    return max(50, int(budget * 8 * HEADROOM / (dur_ms / 1000) / 1000))
+    return max(50, _total_kbps(budget, dur_ms) - audio)
 
 
 # --- rendering ------------------------------------------------------------------------------------------------
@@ -254,7 +286,7 @@ def _from_name(path: Path) -> ClipResult:
 
 
 async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms: int, dur_ms: int, shape: Shape,
-                  caption_png: Path | None, mode: str, preset: Preset) -> Path:
+                  caption_png: Path | None, mode: str, preset: Preset, sound: bool = False) -> Path:
     """One encode of `fmt` at `shape`; returns the file inside `work`."""
     f = plan.facts
     common = dict(shape=shape, crop=plan.crop, tonemap=plan.tonemap, threads=plan.threads,
@@ -273,8 +305,10 @@ async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms
         await ctx.runner.run(webp_cmd(f, start_ms, dur_ms, str(out), **common),
                              weight_mb=weight, timeout_s=timeout)
     else:
-        rate = maxrate_kbps(preset.budget_bytes, dur_ms)
-        await ctx.runner.run(mp4_cmd(f, start_ms, dur_ms, str(out), maxrate_kbps=rate, **common),
+        audio = audio_kbps(preset.budget_bytes, dur_ms)
+        rate = maxrate_kbps(preset.budget_bytes, dur_ms, audio if sound else 0)
+        await ctx.runner.run(mp4_cmd(f, start_ms, dur_ms, str(out), maxrate_kbps=rate, sound=sound, audio_kbps=audio,
+                                     **common),
                              weight_mb=weight, timeout_s=timeout)
     return out
 
@@ -282,7 +316,7 @@ async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms
 async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: int, *, fmt: Format,
                       preset: str = "universal", boxes: list[CaptionBox] | tuple = (),
                       style: CaptionStyle | None = None, cancel: asyncio.Event | None = None,
-                      hold: Pins | None = None) -> ClipResult:
+                      hold: Pins | None = None, sound: bool = False) -> ClipResult:
     """Cut [start_ms, end_ms] (real file time) into a clip, captioned, within the preset's size budget.
 
     The whole render (attempts, size loop, cache put, poster) runs once per cache key however many callers ask at
@@ -293,6 +327,8 @@ async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: in
         raise ValueError(f"unsupported clip format: {fmt}")
     if preset not in PRESETS:
         raise ValueError(f"unknown preset: {preset}")
+    if sound and fmt != "mp4":
+        raise ValueError("sound is only available for mp4 clips")
     boxes = list(boxes)
     style = style or CaptionStyle()
     chosen = PRESETS[preset]
@@ -306,13 +342,14 @@ async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: in
     placebo = f.hdr == "DV5" and ctx.dv5_placebo
     first = shape_for(f, plan.crop, chosen)
     key = ctx.cache.key("clip-v1", f.fingerprint, start, end, fmt, asdict(chosen), plan.crop, plan.tonemap, placebo,
-                        [asdict(b) for b in boxes], asdict(style))
+                        [asdict(b) for b in boxes], asdict(style),
+                    *(["sound"] if sound else []))      # a silent clip keeps its old key
     pkey = ctx.cache.key("clip-poster-v1", key)
 
     async def produce() -> ClipResult:
         hit = await asyncio.to_thread(ctx.cache.get, key)
         if hit is None:
-            hit = await _render(ctx, plan, key, fmt, chosen, start, dur_ms, first, boxes, style, placebo)
+            hit = await _render(ctx, plan, key, fmt, chosen, start, dur_ms, first, boxes, style, placebo, sound)
         result = await asyncio.to_thread(_from_name, hit)
         poster = await _poster_for(ctx, item_id, key, start, dur_ms, result.height, boxes, style)
         return replace(result, poster=poster)
@@ -367,7 +404,7 @@ def _write_caption(path: Path, size: tuple[int, int], boxes: list[CaptionBox], s
 
 
 async def _render(ctx: MediaContext, plan: _Plan, key: str, fmt: str, preset: Preset, start: int, dur_ms: int,
-                  first: Shape, boxes: list[CaptionBox], style: CaptionStyle, placebo: bool) -> Path:
+                  first: Shape, boxes: list[CaptionBox], style: CaptionStyle, placebo: bool, sound: bool = False) -> Path:
     f = plan.facts
     with ctx.scratch() as work:
         shape = first
@@ -382,7 +419,7 @@ async def _render(ctx: MediaContext, plan: _Plan, key: str, fmt: str, preset: Pr
                 await asyncio.to_thread(_write_caption, png, (shape.width, shape.height), boxes, style)
             while True:
                 try:
-                    out = await _encode(ctx, plan, fmt, work, start, dur_ms, shape, png, modes[step], preset)
+                    out = await _encode(ctx, plan, fmt, work, start, dur_ms, shape, png, modes[step], preset, sound)
                     break
                 except FFmpegError:
                     if step == len(modes) - 1:
