@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/search.css') }}">{% endblock %}
+{% block body_class %}p-start{% endblock %}
+{% block main %}
+<div class="start">
+  <h1>Plexiac</h1>
+  <form class="q big" method="get" action="{{ url('/search') }}" role="search">
+    <input id="q" type="search" name="q" placeholder="Search every line" aria-label="Search every line" autocomplete="off" autocapitalize="off" spellcheck="false" enterkeyhint="search" data-search-input>
+    <button class="glass" type="submit" aria-label="Search">{{ icon("search") }}</button>
+  </form>
+  <a class="btn" href="{{ url('/random') }}">Random</a>
+</div>
+<div class="foot">
+  {% if view.note %}<a class="note" href="{{ view.note.url }}">{{ view.note.text }}</a>{% endif %}
+  <nav><a href="{{ url('/saved') }}">Saved</a><a href="{{ url('/settings') }}">Settings</a></nav>
+</div>
+{% endblock %}
