@@ -40,6 +40,13 @@ plus a "Maintenance" section for upkeep that users do not see.
   `cache_cap_mb`, `still_height`, `tonemap`, `clip_max_s`, `saved_cap_mb`) that `PUT /api/settings` enforces, and the
   media code clamps what it reads, so a stored bad value cannot lift a cap or stop start-up.
 
+### Changed
+
+- Black-bar detection decodes eight single keyframes spread through the file instead of four 2-second runs (about
+  3 to 8 s down to 1 to 2 s at 1080p), and also finds side bars. A preview or thumbnail of an item that has never
+  been opened no longer waits for it: it renders without a crop and detection runs afterwards in the background, one
+  at a time and only when FFmpeg is not busy.
+
 ### Fixed
 
 - A saved entry with malformed `params` no longer makes its page answer 500: uploads accept only `t`, `start`, `end`
@@ -51,6 +58,14 @@ plus a "Maintenance" section for upkeep that users do not see.
 - `GET /saved` was registered twice; the dead copy is gone and a test checks that no route is registered twice.
 - The subtitle offset is applied by one helper instead of four copies.
 
+- A detection sample that failed or timed out was counted as "no black bars" and, with enough of them, stored
+  "no crop" for that file for good. Nothing is stored now when a sample could not run.
+- A new cached still, strip, poster or clip could be deleted by the background eviction pass between being stored and
+  being pinned, so a small cache cap made a request fail. Every caller now counts its pin before the render is looked
+  up or produced and confirms it afterwards; the retry loops are gone.
+- A clip was one frame short on FFmpeg 7.1 for a start between two source frames (and for hybrid seeks): its length is
+  now a frame count (`-frames:v`) instead of a time limit. The input limit has a half-second margin, and the GIF
+  palette pass trims to the clip inside the filter graph, so the palette still comes only from the clip.
 - A request cancelled while it pinned a cached file no longer leaves the pin behind (the entry could never be evicted).
   Pins are counted before the first await and undone on cancellation.
 - Releasing a pin no longer waits for an eviction: the pin table has its own lock, and eviction deletes files outside

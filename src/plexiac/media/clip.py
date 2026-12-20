@@ -25,7 +25,7 @@ MIN_FPS = 8
 MIN_CLIP_MS = 100
 HEADROOM = 0.92                        # the rate cap aims a little under the budget
 PLACEBO_TIMEOUT_FACTOR = 3
-PIN_TRIES = 3
+INPUT_MARGIN_MS = 500                  # slack on the input bound; the output side and the palette's trim are exact
 GIF_COLORS = (256, 128)                # first attempt, then the last attempt
 POSTER_SUFFIX = ".poster.jpg"
 Format = Literal["mp4", "webp", "gif"]
@@ -75,6 +75,13 @@ def _secs(ms: int) -> str:
     return f"{ms / 1000:.3f}"
 
 
+def _frames(dur_ms: int, shape: Shape) -> str:
+    """The exact length of the output: whole frames at its rate. A time limit (`-t`) is not exact, because the first
+    frame of the fps filter lands on a grid point that depends on where the seek ended (FFmpeg 7.1 gives one frame
+    less for a start between two frames)."""
+    return str(max(1, round(dur_ms * shape.fps / 1000)))
+
+
 def _graph(f: MediaFacts, shape: Shape, *, crop: str | None, tonemap: str, dv5_placebo: bool,
            caption_input: int | None, no_tonemap: bool = False) -> str:
     """Filters from input 0 to the label `[o]`: shared chain, frame rate, exact size, then the caption overlay."""
@@ -90,14 +97,14 @@ def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list
             hybrid: bool = True) -> tuple[list[str], list[str]]:
     """(arguments up to the last input, output-side seek arguments) so a hybrid seek's second `-ss` follows every input.
 
-    The input carries `-t` (the decoder run-in plus the clip), so no pass can read past the requested range whatever
-    filter follows. A filter that emits only at end of stream (`palettegen`) never sees an output-side limit; this
-    one is what ends its input. The run-in is the part the output-side `-ss` then discards; the output `-t` stays
-    only to pin the exact frame count of an encoder.
+    The input carries `-t` (the decoder run-in, the clip and `INPUT_MARGIN_MS`), so no pass can read more than half
+    a second past the requested range whatever filter follows. It is a safety bound, not the exact one: the margin
+    leaves the fps filter the frames its last output frames repeat. The exact length is the output `-frames:v`, and
+    for the palette a `trim` in the graph. The run-in is the part the output-side `-ss` discards.
     """
     before, after = chains.seek_args(f, start_ms) if hybrid else (["-ss", _secs(max(0, start_ms))], [])
     run_in_ms = int(float(after[1]) * 1000) if after else 0
-    return [*before, "-t", _secs(run_in_ms + dur_ms), "-threads", str(threads), "-i", f.path, *extra], after
+    return [*before, "-t", _secs(run_in_ms + dur_ms + INPUT_MARGIN_MS), "-threads", str(threads), "-i", f.path, *extra], after
 
 
 def _caption_input(caption_png: str | None) -> list[str]:
@@ -110,7 +117,8 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
     head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png))
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
-    cmd = [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
+    cmd = [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn",
+           "-frames:v", _frames(dur_ms, shape),
            "-c:v", "libx264", "-preset", "medium", "-crf", "23"]
     if maxrate_kbps:
         cmd += ["-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{2 * maxrate_kbps}k"]
@@ -123,7 +131,8 @@ def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shap
     head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png))
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
-    return [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
+    return [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn",
+           "-frames:v", _frames(dur_ms, shape),
             "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "60", "-loop", "0", "-y", out]
 
 
@@ -134,12 +143,13 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
 
     Plain input seek, never the hybrid run-in: palettegen emits its single frame at the end of the stream with an
     early timestamp, so an output-side `-ss` would discard it and leave no palette. A few imperfect frames at the
-    start do not matter for a palette.
+    start do not matter for a palette. A filter that emits only at end of stream never sees an output-side limit, so
+    the clip's exact length is a `trim` in the graph, before `palettegen`; the input bound only has its margin.
     """
     head, _ = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png), hybrid=False)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
-    graph += f";[o]palettegen=stats_mode=diff:max_colors={shape.colors}[p]"
+    graph += f";[o]trim=duration={_secs(dur_ms)},palettegen=stats_mode=diff:max_colors={shape.colors}[p]"
     return [*head, "-filter_complex", graph, "-map", "[p]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
             "-frames:v", "1", "-update", "1", "-y", out_png]
 
@@ -152,7 +162,8 @@ def gif_render_cmd(f: MediaFacts, start_ms: int, dur_ms: int, palette: str, out:
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=2 if caption_png else None, no_tonemap=no_tonemap)
     graph += ";[o][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[g]"
-    return [*head, *after, "-filter_complex", graph, "-map", "[g]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
+    return [*head, *after, "-filter_complex", graph, "-map", "[g]", "-an", "-sn", "-dn",
+           "-frames:v", _frames(dur_ms, shape),
             "-loop", "0", "-y", out]
 
 
@@ -298,25 +309,34 @@ async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: in
     pkey = ctx.cache.key("clip-poster-v1", key)
 
     async def produce() -> ClipResult:
-        own = ctx.cache.holder()
-        try:
-            hit = await asyncio.to_thread(ctx.cache.get, key)
-            if hit is None:
-                hit = await _render(ctx, plan, key, fmt, chosen, start, dur_ms, first, boxes, style, placebo)
-            await own.add(key)          # the poster's own writes must not evict the clip they belong to
-            result = await asyncio.to_thread(_from_name, hit)
-            poster = await _poster_for(ctx, item_id, key, start, dur_ms, result.height, boxes, style)
-            return replace(result, poster=poster)
-        finally:
-            own.release()
+        hit = await asyncio.to_thread(ctx.cache.get, key)
+        if hit is None:
+            hit = await _render(ctx, plan, key, fmt, chosen, start, dur_ms, first, boxes, style, placebo)
+        result = await asyncio.to_thread(_from_name, hit)
+        poster = await _poster_for(ctx, item_id, key, start, dur_ms, result.height, boxes, style)
+        return replace(result, poster=poster)
 
-    for _ in range(PIN_TRIES):
+    pins = hold if hold is not None else ctx.cache.holder()   # a clip is always pinned while it renders: the poster's writes must not evict it
+    taken = [key, pkey]
+    for k in taken:
+        pins.reserve(k)                 # every pin is counted before the lookup and the render, never after
+    try:
         result = await ctx.flights.run(key, produce, cancel)
+        if not await pins.confirm(key):
+            raise FFmpegError(0, "the cached clip was removed while pinned", [])
+        if result.poster is None:
+            pins.undo(pkey)
+            taken.remove(pkey)
+        elif not await pins.confirm(pkey):
+            raise FFmpegError(0, "the cached poster was removed while pinned", [])
+        return result
+    except BaseException:
+        for k in taken:
+            pins.undo(k)
+        raise
+    finally:
         if hold is None:
-            return result
-        if await hold.add(key) and (result.poster is None or await hold.add(pkey)):
-            return result
-    raise FFmpegError(0, "the cached clip kept disappearing", [])
+            pins.release()
 
 
 async def _poster_for(ctx: MediaContext, item_id: int, key: str, start: int, dur_ms: int, height: int,

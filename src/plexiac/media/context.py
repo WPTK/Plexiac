@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from plexiac.config import Config
+from plexiac.media.background import BackgroundCrops
 from plexiac.media.cache import DiskCache
 from plexiac.media.flight import Flights
 from plexiac.media.runner import Busy, Runner
@@ -56,6 +57,7 @@ class MediaContext:
     dv5_placebo: bool = False                                  # result of the startup self-test of the Vulkan path
     flights: Flights = field(default_factory=Flights)          # one render per cache key at a time
     gates: Gates = field(default_factory=Gates)
+    crops: BackgroundCrops = field(default_factory=BackgroundCrops)   # black-bar detection after a preview
 
     @property
     def tmp_dir(self) -> Path:

@@ -16,8 +16,6 @@ from plexiac.models import MediaFacts
 APPROX_SUFFIX = ".approx.jpg"       # the cached file's name records that the colours are approximate
 PLACEBO_TIMEOUT_FACTOR = 3          # the software Vulkan path is slow; give it longer before falling back
 
-PIN_TRIES = 3                       # a pin can lose the race with an eviction; render again at most this often
-
 
 @dataclass(frozen=True)
 class FrameResult:
@@ -47,9 +45,11 @@ def _read_plan(ctx: MediaContext, f: MediaFacts, crop: str | None) -> _Plan:
         con.close()
 
 
-async def _plan(ctx: MediaContext, item_id: int) -> _Plan:
+async def _plan(ctx: MediaContext, item_id: int, accurate: bool = True) -> _Plan:
+    """Accurate output waits for black-bar detection. A preview never does: it uses the stored answer, or no crop and
+    starts detection in the background, so a first thumbnail is not held up for seconds."""
     f = await probe.facts(ctx, item_id)
-    crop = await probe.crop(ctx, item_id)
+    crop = await (probe.crop if accurate else probe.stored_crop)(ctx, item_id)
     return await asyncio.to_thread(_read_plan, ctx, f, crop)
 
 
@@ -101,11 +101,17 @@ async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, 
     height = height or plan.still_height
     placebo = f.hdr == "DV5" and ctx.dv5_placebo
     key = ctx.cache.key("frame-v1", f.fingerprint, t_ms, height, plan.crop, accurate, plan.tonemap, placebo)
-    for _ in range(PIN_TRIES):
+    if hold is not None:
+        hold.reserve(key)               # before the lookup and the render: the entry is never unpinned and evictable
+    try:
         done = await ctx.flights.run(key, lambda: _produce(ctx, plan, key, t_ms, height, accurate, placebo), cancel)
-        if hold is None or await hold.add(key):
-            return await asyncio.to_thread(_result, done)
-    raise FFmpegError(0, "the cached frame kept disappearing", [])      # evicted again and again: a cap far too small
+        if hold is not None and not await hold.confirm(key):
+            raise FFmpegError(0, "the cached frame was removed while pinned", [])
+        return await asyncio.to_thread(_result, done)
+    except BaseException:
+        if hold is not None:
+            hold.undo(key)
+        raise
 
 
 async def still(ctx: MediaContext, item_id: int, t_ms: int, *, height: int | None = None, accurate: bool = True,
@@ -114,7 +120,7 @@ async def still(ctx: MediaContext, item_id: int, t_ms: int, *, height: int | Non
 
     With `hold`, the cached file is pinned (kept from eviction) until the caller releases the holder.
     """
-    return await _still(ctx, await _plan(ctx, item_id), t_ms, height, accurate, cancel, hold)
+    return await _still(ctx, await _plan(ctx, item_id, accurate), t_ms, height, accurate, cancel, hold)
 
 
 def strip_times(f: MediaFacts, center_ms: int, span_ms: int, count: int) -> list[int]:
@@ -139,7 +145,7 @@ async def strip(ctx: MediaContext, item_id: int, center_ms: int, *, span_ms: int
 
     The window slides rather than shrinks when it would pass either end of the file.
     """
-    plan = await _plan(ctx, item_id)
+    plan = await _plan(ctx, item_id, accurate=False)
     times = strip_times(plan.facts, center_ms, span_ms, count)
     async with asyncio.TaskGroup() as group:       # one failure or cancellation stops the rest
         tasks = [group.create_task(_still(ctx, plan, t, height, False, cancel, hold)) for t in times]
