@@ -2,7 +2,7 @@
 {% from "_hit.html" import hit with context %}
 {% if append %}
 <div class="more" id="more">
-  {% if view.has_more %}<a class="btn" href="{{ view.next_url }}" hx-get="{{ view.next_url }}" hx-target="#more" hx-swap="outerHTML" hx-push-url="false">More results</a>{% endif %}
+  {% if view.has_more %}<a class="btn" href="{{ view.next_url }}" hx-get="{{ view.next_url }}" hx-target="#more" hx-swap="outerHTML">More results</a>{% endif %}
 </div>
 <ol hx-swap-oob="beforeend:#hit-list">{% for h in view.hits %}{{ hit(h) }}{% endfor %}</ol>
 {% else %}
@@ -30,7 +30,7 @@
     {% for h in view.hits %}{{ hit(h) }}{% endfor %}
   </ol>
   <div class="more" id="more">
-    {% if view.has_more %}<a class="btn" href="{{ view.next_url }}" hx-get="{{ view.next_url }}" hx-target="#more" hx-swap="outerHTML" hx-push-url="false">More results</a>{% endif %}
+    {% if view.has_more %}<a class="btn" href="{{ view.next_url }}" hx-get="{{ view.next_url }}" hx-target="#more" hx-swap="outerHTML">More results</a>{% endif %}
   </div>
 {% elif st == "none" %}
   <div class="empty">{{ icon("search", "icon-lg") }}<h2>Nothing found</h2>
@@ -54,13 +54,13 @@
     <p>No episodes or films have been read from Plex yet. Start a sync and the dialogue will appear here.</p>
     <a class="btn" href="{{ url('/status') }}">Open Status</a></div>
 {% elif st == "warming" %}
-  <div class="state" role="status" hx-get="{{ view.self_url }}" hx-trigger="load delay:2s" hx-target="#results" hx-push-url="false">
+  <div class="state" role="status" hx-get="{{ view.self_url }}" hx-trigger="load delay:2s" hx-target="#results">
     <span class="skeleton skeleton-line"></span><h2>Search is warming up</h2>
     <p>Plexiac is loading its index. This page tries again by itself.</p></div>
 {% else %}
   <div class="state state-error" role="alert">{{ icon("alert", "icon-lg") }}<h2>Search did not work</h2>
     <p>{{ view.message }}</p>
-    <a class="btn" href="{{ view.self_url }}" hx-get="{{ view.self_url }}" hx-target="#results" hx-push-url="false">Try again</a></div>
+    <a class="btn" href="{{ view.self_url }}" hx-get="{{ view.self_url }}" hx-target="#results">Try again</a></div>
 {% endif %}
 {% if oob %}
 {% include "_facets.html" %}
