@@ -8,6 +8,14 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Security
 
+- A Host check on every request stops DNS rebinding: a name that is not an IP address, `localhost`, a single-label
+  name or a `.local`, `.lan`, `.home.arpa` or `.internal` name is refused with 421 and a page that names the
+  setting to add. Other names are allowed with `PLEXIAC_ALLOWED_HOSTS` (a lone `*` turns the check off).
+- State-changing requests with `Sec-Fetch-Site: cross-site` are refused whatever `Origin` says, and every response
+  carries `Cross-Origin-Resource-Policy: same-origin`.
+- Loading `/setup/libraries` or `/setup/files` no longer calls Plex, rewrites the library table or opens media
+  files; "Refresh from Plex" and "Test the files" are buttons that POST.
+
 - Uploads to the saved gallery are bounded while they are read, not only by the `Content-Length` header: a chunked
   upload is cut off at 64 MB, a malformed `Content-Length` is a 400, and only one file and a few small fields are
   accepted.
@@ -18,6 +26,15 @@ plus a "Maintenance" section for upkeep that users do not see.
   media code clamps what it reads, so a stored bad value cannot lift a cap or stop start-up.
 
 ### Fixed
+
+- A saved entry with malformed `params` no longer makes its page answer 500: uploads accept only `t`, `start`, `end`
+  and up to four panels, and a bad stored value gives no scene link.
+- A very large number in any query, path or form value (or a form key with thousands of digits) is a 422 with the
+  normal error page instead of a 500; non-finite numbers in the settings form are a message.
+- Typing a misspelled last word (`are you kiding`) now shows the same "Showing results for ..." answer as pressing
+  Enter, instead of "Nothing found" until then.
+- `GET /saved` was registered twice; the dead copy is gone and a test checks that no route is registered twice.
+- The subtitle offset is applied by one helper instead of four copies.
 
 - A request cancelled while it pinned a cached file no longer leaves the pin behind (the entry could never be evicted).
   Pins are counted before the first await and undone on cancellation.

@@ -217,8 +217,30 @@ the shortcuts in a dialog. Shortcuts never fire while typing in a field. Everyth
 - **Behind a proxy** (`web/security.py`): honour `X-Forwarded-Proto`, `X-Forwarded-Host` and a configured root path only from
   trusted proxy addresses (`PLEXIAC_TRUSTED_PROXIES`, default loopback); every generated URL goes through one
   helper so a sub-path works.
-- Every state-changing request must carry a same-origin `Origin`/`Sec-Fetch-Site` (no login exists, so this is
-  the guard against another page on the LAN driving the app through the browser).
+- **Host check** (every request, reads, static files and `/healthz` included; DNS rebinding makes `Origin` and `Host`
+  agree on the attacker's name, so the same-origin rule alone is not enough). The effective host is the `Host`
+  header, or `X-Forwarded-Host` when the peer is a trusted proxy; the port is dropped, the name lower-cased and a
+  trailing dot removed, IPv6 literals are bracketed. Allowed without setup: IP literals (v4 and v6), `localhost`,
+  single-label names (no dot) and names ending in `.local`, `.lan`, `.home.arpa` or `.internal`; none of these can be
+  pointed at the app by an outside party's public DNS. Allowed by `PLEXIAC_ALLOWED_HOSTS` (comma-separated exact
+  names or `.suffix` entries; a lone `*` turns the check off, documented as unsafe); an HTTPS front with a public
+  suffix, such as a tailnet name, must be listed. A missing, empty, over-long (255) or malformed `Host` is refused.
+  Anything else answers `421 Misdirected Request`: a small page that shows the host seen (escaped) and the exact
+  setting to add, or JSON `{"error", "field": "host"}` under `/api/`, with the security headers.
+- Every state-changing request must carry a same-origin `Origin`; one whose `Sec-Fetch-Site` is `cross-site` is
+  refused whatever `Origin` says (no login exists, so this is the guard against another page driving the app
+  through the browser).
+- Every response, pages, API, frames, static files and errors, carries `Cross-Origin-Resource-Policy: same-origin`.
+- **Numbers.** Every number a client can send is bounded where the route declares it (`web/params.py`: `Whole` is
+  within +-(2^31 - 1)); an out-of-range value is a 422 with the normal error page, never a 500. Form-key row numbers
+  (`map_plex_3`, `ptext-2`) take at most three digits. Settings numbers must be finite.
+- **A page load changes nothing.** `GET /setup/libraries` and `GET /setup/files` show what is stored. Asking Plex for
+  the library list is `POST /setup/libraries/refresh` (also run when the server is chosen); opening a sample file per
+  library is `POST /setup/files/test` (also run after saving a mapping). Both redirect back to the page.
+- **Saved entries.** `params` of an upload may hold only `t`, `start`, `end` (whole milliseconds, 0 to 2^31 - 1) and
+  `panels` (at most four objects with a whole `t`), at most 4096 characters; anything else is a 422 naming `params`.
+  The scene link on a saved entry is left out when a stored value is malformed.
+- The per-item subtitle offset is applied in `index/timing.py` only (`shown`, `item_offset`, `seq_at`).
 
 ## Tests
 
