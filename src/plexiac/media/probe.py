@@ -1,0 +1,150 @@
+"""Facts about a media file (ffprobe) and black-bar detection, both cached in the `probe` table."""
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import os
+import re
+import sqlite3
+import time
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import asdict
+from pathlib import Path
+
+from plexiac import settings
+from plexiac.media.runner import FFmpegError, Runner
+from plexiac.models import MediaFacts
+
+INTERLACED_ORDERS = frozenset({"tt", "bb", "tb", "bt"})
+DV_BY_COMPATIBILITY = {1: "DV-HDR10", 4: "DV-HLG", 6: "DV-HDR10", 2: "DV-SDR"}   # bl_signal_compatibility_id
+
+CROP_FRACTIONS = (0.2, 0.4, 0.6, 0.8)
+CROP_SAMPLE_S = 2
+CROP_MIN_AGREE = 3
+CROP_MIN_REMOVED = 0.04          # of the height
+CROP_FILTER = "cropdetect=limit=24:round=2:reset=0,metadata=mode=print:file=-"
+NO_CROP = ""                     # stored in probe.crop once detection ran and found nothing; NULL means not run yet
+
+PathResolver = Callable[[sqlite3.Row], Path | None]
+
+
+def classify_hdr(transfer: str | None, dv: dict | None) -> str:
+    """HDR kind from the signalled transfer and the Dolby Vision record, never from the file name."""
+    if dv:
+        if dv.get("dv_profile") == 5:
+            return "DV5"
+        if transfer == "smpte2084":
+            return "DV-HDR10"
+        if transfer == "arib-std-b67":
+            return "DV-HLG"
+        return DV_BY_COMPATIBILITY.get(dv.get("dv_bl_signal_compatibility_id"), "DV-SDR")
+    if transfer == "smpte2084":
+        return "HDR10"
+    if transfer == "arib-std-b67":
+        return "HLG"
+    return "SDR"
+
+
+def _ratio(text: str | None, default: float) -> float:
+    """Parse "n/d" or "n:d"; ffprobe says "N/A" or "0:1" when it does not know."""
+    try:
+        num, den = (float(x) for x in re.split(r"[/:]", text or ""))
+    except ValueError:
+        return default
+    return num / den if num > 0 and den > 0 else default
+
+
+def facts_from_ffprobe(data: dict, *, path: str, fingerprint: str, fallback_duration_ms: int = 0) -> MediaFacts:
+    """Turn ffprobe's JSON (`-show_streams -show_format`) into MediaFacts."""
+    video = next((s for s in data.get("streams", [])
+                  if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")), None)
+    if video is None:
+        raise ValueError("the file has no video stream")
+    dv = next((d for d in video.get("side_data_list", []) if "dv_profile" in d), None)
+    seconds = data.get("format", {}).get("duration") or video.get("duration")
+    fps = _ratio(video.get("avg_frame_rate"), 0.0) or _ratio(video.get("r_frame_rate"), 0.0)
+    return MediaFacts(
+        path=path,
+        duration_ms=round(float(seconds) * 1000) if seconds else fallback_duration_ms,
+        width=int(video["width"]),
+        height=int(video["height"]),
+        fps=fps or 25.0,        # shortcut: a stream with no rate at all is rare; 25 keeps step() usable
+        codec=video.get("codec_name", ""),
+        interlaced=video.get("field_order") in INTERLACED_ORDERS,
+        sar=_ratio(video.get("sample_aspect_ratio"), 1.0),
+        hdr=classify_hdr(video.get("color_transfer"), dv),
+        fingerprint=fingerprint,
+    )
+
+
+def _fingerprint(path: Path) -> str:
+    st = os.stat(path)
+    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+
+
+async def facts(con: sqlite3.Connection, runner: Runner, cfg, item_id: int, *, resolve_path: PathResolver) -> MediaFacts:
+    """MediaFacts for an item, from the `probe` table while the file is unchanged, else from one ffprobe call."""
+    item = con.execute("SELECT * FROM item WHERE id = ?", (item_id,)).fetchone()
+    if item is None:
+        raise KeyError(item_id)
+    path = resolve_path(item)
+    if path is None:
+        raise FileNotFoundError(f"item {item_id} has no readable media file")
+    fingerprint = _fingerprint(path)
+    row = con.execute("SELECT fingerprint, facts FROM probe WHERE item_id = ?", (item_id,)).fetchone()
+    if row is not None and row["fingerprint"] == fingerprint:
+        return MediaFacts(**json.loads(row["facts"]))
+    data = await runner.probe_json(["-show_streams", "-show_format", "-i", str(path)])
+    found = facts_from_ffprobe(data, path=str(path), fingerprint=fingerprint, fallback_duration_ms=item["duration_ms"])
+    con.execute("INSERT INTO probe(item_id, fingerprint, facts, crop, probed_at) VALUES (?, ?, ?, NULL, ?) "
+                "ON CONFLICT(item_id) DO UPDATE SET fingerprint = excluded.fingerprint, facts = excluded.facts, "
+                "crop = NULL, probed_at = excluded.probed_at",
+                (item_id, fingerprint, json.dumps(asdict(found)), int(time.time())))
+    return found
+
+
+def _last_crop(text: str) -> str | None:
+    """The final crop rectangle printed by the metadata filter; with reset=0 it covers the whole sample."""
+    values: dict[str, str] = {}
+    for name, number in re.findall(r"lavfi\.cropdetect\.([whxy])=(\d+)", text):
+        values[name] = number
+    return ":".join(values[k] for k in "whxy") if len(values) == 4 else None
+
+
+async def _sample(runner: Runner, f: MediaFacts, index: int, fraction: float) -> str | None:
+    start = f.duration_ms * fraction / 1000
+    args = ["-ss", f"{start:.3f}", "-t", str(CROP_SAMPLE_S), "-i", f.path, "-an", "-sn", "-vf", CROP_FILTER,
+            "-f", "null", "-"]
+    try:
+        out = await runner.run(args, timeout_s=30, key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
+    except FFmpegError:
+        return None     # a bad sample only counts as a vote for "no crop"
+    return _last_crop(out.decode("utf-8", "replace"))
+
+
+async def detect_crop(runner: Runner, f: MediaFacts) -> str | None:
+    """Four samples; the crop wins when three agree and it removes at least 4 percent of the height."""
+    found = await asyncio.gather(*(_sample(runner, f, i, x) for i, x in enumerate(CROP_FRACTIONS)))
+    votes = Counter(c for c in found if c)
+    if not votes:
+        return None
+    best, count = votes.most_common(1)[0]
+    if count < CROP_MIN_AGREE:
+        return None
+    return best if (f.height - int(best.split(":")[1])) / f.height >= CROP_MIN_REMOVED else None
+
+
+async def crop(con: sqlite3.Connection, runner: Runner, cfg, item_id: int, *, resolve_path: PathResolver) -> str | None:
+    """"w:h:x:y" when black bars were found, else None. Honours `auto_crop`; the answer is kept per file version."""
+    if not settings.get(con, "auto_crop"):
+        return None
+    f = await facts(con, runner, cfg, item_id, resolve_path=resolve_path)
+    row = con.execute("SELECT crop FROM probe WHERE item_id = ? AND fingerprint = ?", (item_id, f.fingerprint)).fetchone()
+    if row is not None and row["crop"] is not None:
+        return row["crop"] or None
+    found = await detect_crop(runner, f)
+    con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ?",
+                (found or NO_CROP, item_id, f.fingerprint))
+    return found
