@@ -18,7 +18,8 @@
   <p class="needs-js note" data-nojs>The editor needs JavaScript.</p>
   <section class="stage">
     <figure class="pic">
-      <img id="pic" src="{{ frame_src }}" alt="Frame at {{ data.t|mmss }}" width="1280" height="720" decoding="async" fetchpriority="high">
+      <img id="pic" alt="Frame at {{ data.t|mmss }}" width="1280" height="720" decoding="async">
+      <noscript><img src="{{ frame_src }}" alt="Frame at {{ data.t|mmss }}" width="1280" height="720"></noscript>
       <div class="fail" id="pic-fail" role="alert" hidden>
         <p>Couldn't make this frame.</p>
         <button class="btn" type="button" id="pic-retry">Try again</button>

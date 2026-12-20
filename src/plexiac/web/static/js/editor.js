@@ -91,6 +91,7 @@ function moved({ redraw = true } = {}) {
 
 const scrubber = createScrubber({
   root: document.querySelector("[data-scrub]"), itemId: data.item.id, durationMs: data.item.duration_ms, t: state.t, href,
+  afterFirstPicture: picture.first,
   onPreview: (url) => picture.preview(url),
   onCommit(t) {
     state.t = t;
@@ -146,10 +147,24 @@ send.onAct(() => {
 
 // ---- the back arrow ----------------------------------------------------------------------------------------------------
 
+// The arrow goes back to where this page was opened from when that was another page of this site, else home. The page
+// before is read from the Referer, which the server sends only if its Referrer-Policy allows same-origin referrers, and
+// failing that from the Navigation API (which lists only entries of this site). With neither, the arrow goes home.
+function cameFromThisSite() {
+  const nav = window.navigation;
+  const urls = [document.referrer];
+  try { urls.push(nav?.canGoBack ? nav.entries()[nav.currentEntry.index - 1]?.url : ""); } catch { /* no navigation API */ }
+  for (const raw of urls) {
+    try {
+      const url = raw ? new URL(raw, location.href) : null;
+      if (url && url.origin === location.origin && !url.pathname.startsWith(`${base}/edit/`)) return true;
+    } catch { /* not an address */ }
+  }
+  return false;
+}
+
 document.querySelector("[data-back]")?.addEventListener("click", (event) => {
-  let from = null;
-  try { from = document.referrer ? new URL(document.referrer) : null; } catch { from = null; }
-  if (from && from.origin === location.origin && !from.pathname.startsWith(`${base}/edit/`) && history.length > 1) {
+  if (history.length > 1 && cameFromThisSite()) {
     event.preventDefault();
     history.back();
   }

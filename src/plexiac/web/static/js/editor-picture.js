@@ -16,6 +16,8 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
   let last = null;                   // { path, body } of the newest request
   let timer = 0;
   const waiters = [];                // { resolve, reject } of load() calls, answered by the newest request
+  let firstDone;
+  const first = new Promise((resolve) => { firstDone = resolve; });   // the first picture has arrived (or failed)
 
   function settle(error, value) {
     for (const w of waiters.splice(0)) (error ? w.reject(error) : w.resolve(value));
@@ -35,10 +37,12 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
       shown = number;
       fail.hidden = true;
       onChange?.(blob);
+      firstDone();
       settle(null, blob);
     } catch (error) {
       if (error.aborted || number !== latest) return;
       fail.hidden = false;
+      firstDone();
       settle(error);
     }
   }
@@ -68,6 +72,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
       if (!last) return Promise.reject(new Error("There is no picture yet."));
       return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
     },
+    first,
     setAlt(text) { img.alt = text; },
     retryButton: retry,
     figure,

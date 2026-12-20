@@ -20,7 +20,7 @@ const HOLD_TICK_MS = 90;
 const THUMB_HEIGHT = 120;
 const THUMB_COUNT = 12;
 
-export function createScrubber({ root, itemId, durationMs, t, href, onPreview, onCommit }) {
+export function createScrubber({ root, itemId, durationMs, t, href, onPreview, onCommit, afterFirstPicture = Promise.resolve() }) {
   const range = root.querySelector("#scrubber");
   const clock = root.querySelector("#clock");
   const head = root.querySelector("#head");
@@ -53,6 +53,9 @@ export function createScrubber({ root, itemId, durationMs, t, href, onPreview, o
       times = list.map((p) => p.t);
       urls = list.map((p) => href(p.url));
       if (times.length > 1) { win = { start: times[0], end: times[times.length - 1] }; paint(); }
+      const settled = win;
+      await afterFirstPicture;                 // the big picture is asked for first; the small frames wait their turn
+      if (settled !== win) return;
       thumbs.replaceChildren(...urls.map((src) => {
         const image = new Image();
         image.alt = "";

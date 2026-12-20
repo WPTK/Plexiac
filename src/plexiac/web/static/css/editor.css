@@ -10,6 +10,7 @@
   .stage { position: sticky; top: 60px; z-index: 1; background: var(--bg); }
   figure.pic { position: relative; margin: 0; background: var(--pic); container-type: inline-size; }
   figure.pic img { display: block; width: 100%; height: auto; max-height: 34dvh; object-fit: contain; }
+  figure.pic img:not([src]) { visibility: hidden; aspect-ratio: 16 / 9; }
   .scrub { padding: var(--space-1) var(--space-2) var(--space-2); }
   .clock { display: flex; align-items: center; justify-content: center; }
   .clock.two { justify-content: space-between; }
@@ -89,6 +90,11 @@
   .script li { scroll-margin-block: calc(var(--space-7) + 34dvh) var(--space-4); }
 
   @media (pointer: coarse) { .step { height: 44px; } }
+
+  /* a short window (landscape, 200 % zoom): the stage scrolls with the page so nothing sits under it */
+  @media (max-width: 999px) and (max-height: 520px) {
+    .stage { position: static; }
+  }
 
   /* on a phone the keyboard takes the room: the stage stops sticking and the picture gives height back */
   @media (max-width: 999px) {

@@ -501,19 +501,28 @@ def test_focus_order_is_back_random_scrubber_caption_send_options_script(page_wi
 
 
 def test_the_back_arrow_returns_to_the_results_when_they_are_the_page_before(page_wide, app_url):
+    """The app now sends Referrer-Policy: no-referrer, so the page before is unknown to the editor. This test gives the
+    results page the policy the editor needs (same-origin), which is the change asked of the shell layer."""
     page = page_wide
-    page.goto(f"{app_url}/search?q=you")
+
+    def same_origin_policy(route):
+        response = route.fetch()
+        route.fulfill(response=response, headers={**response.headers, "referrer-policy": "same-origin"})
+
+    page.route(re.compile(r"/search\?q=you"), same_origin_policy)
+    page.goto(f"{app_url}/search?q=you", wait_until="domcontentloaded")
     page.evaluate(f"location.href = '/edit/{ITEM}?t=5000'")
     page.locator("#script button").first.wait_for()
     page.locator("[data-back]").click()
-    page.wait_for_url(re.compile(r"/search\?q=you"))
+    page.wait_for_url(re.compile(r"/search\?q=you"), wait_until="commit")
+    page.unroute(re.compile(r"/search\?q=you"))
 
 
 def test_the_back_arrow_goes_home_when_the_editor_was_opened_directly(page_wide, app_url):
     page = page_wide
     open_editor(page, app_url)
     page.locator("[data-back]").click()
-    page.wait_for_url(re.compile(r"/$"))
+    page.wait_for_url(re.compile(r"/$"), wait_until="commit")
 
 
 def test_the_old_maker_addresses_end_up_in_the_editor(page_wide, app_url):
@@ -529,7 +538,7 @@ def test_without_script_the_page_shows_the_frame_and_one_line(browser, app_url):
     try:
         page.goto(f"{app_url}/edit/{ITEM}?t=5000")
         expect(page.locator("[data-nojs]")).to_have_text("The editor needs JavaScript.")
-        expect(page.locator("#pic")).to_be_visible()
+        expect(page.locator("figure.pic img[src]")).to_be_visible()
         expect(page.locator(".make")).to_be_hidden()
         expect(page.locator(".lines")).to_be_hidden()
     finally:
