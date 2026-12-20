@@ -102,19 +102,21 @@ class Searcher:
         most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search.
 
         The first load is synchronous. After that a change starts one background reload and the search is answered
-        from the table already loaded (an item the old table does not know is dropped from the match). Without a
-        connection factory the reload stays synchronous."""
+        from the table already loaded (an item the old table does not know is dropped from the match). Two cases
+        still load on the spot: no connection factory, and an empty table, because answering from it would say
+        "nothing found" for the first search after the first sync."""
         with self._lock:
             now = self._clock()
             if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
                 return self._facets
             self._checked_at = now
             generation = settings.generation(self.con)
-            if self._facets is None or (generation != self._generation and self._connections is None):
+            changed = generation != self._generation
+            if self._facets is None or (changed and (self._connections is None or len(self._facets) == 0)):
                 self._facets = ItemFacets.load(self.con)
                 self._cache.clear()
                 self._generation = generation
-            elif generation != self._generation and not self._reloading:
+            elif changed and not self._reloading:
                 self._reloading = True
                 self._reload_idle.clear()
                 if self._reload_thread is None:

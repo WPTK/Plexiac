@@ -246,3 +246,13 @@ def test_load_gives_the_same_table_with_fewer_columns(con):
             assert (a is None) == (b is None)
             if a is not None:
                 assert np.array_equal(a, b)
+
+
+def test_an_empty_table_is_reloaded_on_the_spot(rig):
+    """The warm-up before the first sync loads an empty table. The first search after items exist must not be
+    answered from it: on a fresh install that search would say nothing was found."""
+    assert rig.search().total_items == 0
+    rig.film("A")
+    rig.tick()
+    assert rig.search().total_items == 1
+    assert rig.searcher.wait_reload(0)           # nothing was left to a background reload
