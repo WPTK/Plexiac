@@ -127,16 +127,20 @@ async def test_an_accurate_request_during_background_detection_shares_it(tmp_pat
     assert len(fake.commands) == probe.CROP_SAMPLES
 
 
-# --- M3: one overall deadline for reading an upload body -----------------------------------------------------------------
+# --- M3: a body must keep a minimum average rate, however steadily it trickles ---------------------------------------------
 
-async def test_a_dripping_upload_hits_the_overall_deadline_and_frees_its_permit(env, monkeypatch) -> None:  # noqa: F811
-    client, app, _ = env
-    monkeypatch.setattr(api_media, "UPLOAD_IDLE_S", 5.0)       # every drip arrives well inside the idle timeout
-    monkeypatch.setattr(api_media, "UPLOAD_TOTAL_S", 0.6)
-    boundary = "bnd"
+def _multipart(boundary: str) -> tuple[bytes, bytes]:
     head = (f'--{boundary}\r\nContent-Disposition: form-data; name="kind"\r\n\r\nmeme\r\n'
             f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="x.png"\r\n'
             f'Content-Type: image/png\r\n\r\n').encode()
+    return head, f"\r\n--{boundary}--\r\n".encode()
+
+
+async def test_a_dripping_upload_is_ended_as_too_slow_and_frees_its_permit(env, monkeypatch) -> None:  # noqa: F811
+    client, app, _ = env
+    monkeypatch.setattr(api_media, "UPLOAD_IDLE_S", 5.0)       # every drip arrives well inside the idle timeout
+    monkeypatch.setattr(api_media, "UPLOAD_GRACE_S", 0.3)
+    head, _ = _multipart("bnd")
 
     async def body():
         yield head
@@ -144,14 +148,32 @@ async def test_a_dripping_upload_hits_the_overall_deadline_and_frees_its_permit(
             await asyncio.sleep(0.2)
             yield b"x"
 
-    r = await client.post("/api/saved", content=body(),
-                          headers={"content-type": f"multipart/form-data; boundary={boundary}"})
+    r = await client.post("/api/saved", content=body(), headers={"content-type": "multipart/form-data; boundary=bnd"})
     assert r.status_code == 408
+    assert "too slow" in r.json()["error"]
     assert app.state.media.gates.upload.inside == 0
-    monkeypatch.setattr(api_media, "UPLOAD_TOTAL_S", 120.0)
+    monkeypatch.undo()
     ok = await client.post("/api/saved", data={"kind": "meme"}, files={"file": ("x.png", _png(), "image/png")})
     assert ok.status_code == 201
 
+
+async def test_a_slow_but_steady_upload_longer_than_two_minutes_is_accepted(env, monkeypatch) -> None:  # noqa: F811
+    client, app, _ = env
+    now = [1000.0]
+    monkeypatch.setattr(api_media, "_clock", lambda: now[0])
+    head, tail = _multipart("bnd")
+    chunk = int(api_media.UPLOAD_MIN_RATE * 0.1 * 1.1)         # 10 % above the floor, one chunk per simulated 0.1 s
+
+    async def body():
+        yield head + _png()
+        for _ in range(1300):                                  # 130 s of simulated time
+            now[0] += 0.1
+            yield b"\0" * chunk
+        yield tail
+
+    r = await client.post("/api/saved", content=body(), headers={"content-type": "multipart/form-data; boundary=bnd"})
+    assert now[0] - 1000.0 > 120
+    assert r.status_code == 201, r.text
 
 # --- M4: a sweep starts when the last pin goes, not when one key's count does ------------------------------------------
 

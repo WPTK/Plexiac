@@ -43,7 +43,9 @@ UPLOAD_LIMIT = 64 * 1024 * 1024
 UPLOAD_OVERHEAD = 1_000_000            # multipart framing and the small fields, on top of the file
 UPLOAD_MAX_FIELDS = 8
 UPLOAD_IDLE_S = 20.0                   # a body that sends nothing for this long is dropped (408)
-UPLOAD_TOTAL_S = 120.0                # the whole body must arrive within this, however steadily it trickles (408)
+UPLOAD_GRACE_S = 10.0                 # the average rate is not judged before the body has been arriving this long
+UPLOAD_MIN_RATE = 16 * 1024           # bytes/s the body must average after the grace period (131 kbit/s: below any real link,
+                                      # above a one-byte-per-19-seconds trickle, which is then ended within about 20 s) (408)
 UPLOAD_CHUNK = 1024 * 1024
 MAX_BOXES = 6
 MAX_TEXT = 300
@@ -432,15 +434,22 @@ class _UploadStalled(MultiPartException):
     """No chunk arrived for `UPLOAD_IDLE_S` seconds."""
 
 
+class _UploadTooSlow(MultiPartException):
+    """The body averaged less than `UPLOAD_MIN_RATE` once `UPLOAD_GRACE_S` had passed."""
+
+
+_clock = time.monotonic        # a name of its own so a test can run minutes of upload in no time
+
+
 def _bounded(stream: Any, limit: int) -> Any:
     """The request body with a running byte count; reading stops with `_UploadTooLarge` past `limit`."""
     async def chunks() -> Any:
         seen = 0
         source = aiter(stream)
-        deadline = time.monotonic() + UPLOAD_TOTAL_S
+        started = _clock()
         while True:
             try:
-                chunk = await asyncio.wait_for(anext(source), max(0.0, min(UPLOAD_IDLE_S, deadline - time.monotonic())))
+                chunk = await asyncio.wait_for(anext(source), UPLOAD_IDLE_S)
             except StopAsyncIteration:
                 return
             except TimeoutError:
@@ -448,6 +457,9 @@ def _bounded(stream: Any, limit: int) -> Any:
             seen += len(chunk)
             if seen > limit:
                 raise _UploadTooLarge("The file is larger than 64 MB.")
+            elapsed = _clock() - started
+            if elapsed > UPLOAD_GRACE_S and seen / elapsed < UPLOAD_MIN_RATE:
+                raise _UploadTooSlow("The upload is too slow.")
             yield chunk
     return chunks()
 
@@ -478,6 +490,8 @@ async def _read_upload(request: Request) -> FormData | Response:
         return _fail(413, "The file is larger than 64 MB.")
     except _UploadStalled:
         return _fail(408, "The upload stalled and was dropped.")
+    except _UploadTooSlow:
+        return _fail(408, "The upload is too slow (under 16 kB/s) and was dropped.")
     except MultiPartException as e:
         return _fail(422, f"The upload is not valid: {str(e.message).rstrip('.')}.")
 
