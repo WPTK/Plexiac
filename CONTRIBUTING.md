@@ -68,7 +68,7 @@ The demo data needs no Plex server. Browser tests and screenshots start the real
 setup check forced to "done"; that switch (`plexiac.demo.demo_app`) only works on a folder the demo builder made.
 Set `PLEXIAC_SHOTS=folder` to have the browser tests save PNGs. Never commit media; demo titles are invented.
 
-`PLEXIAC_BROWSER_ENGINE` picks the browser engine for `pytest -m browser`: `chromium` (the default) or `webkit`; any other value stops the run. `PLEXIAC_BROWSER_CHANNEL` applies to chromium only. A test marked `chromium_only("reason")` is skipped under WebKit and the reason is shown. Install WebKit with `python -m playwright install webkit`.
+`PLEXIAC_BROWSER_ENGINE` picks the browser engine for `pytest -m browser`: `chromium` (the default) or `webkit`; any other value stops a browser run when the browser launches (an ordinary unit-test run ignores it). `PLEXIAC_BROWSER_CHANNEL` applies to chromium only. A test marked `chromium_only("reason")` is skipped under WebKit and the reason is shown. Install WebKit with `python -m playwright install webkit`.
 
 ## Authorship
 
