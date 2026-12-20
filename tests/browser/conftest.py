@@ -161,8 +161,15 @@ class Guard:
     def __init__(self, page) -> None:
         self.problems: list[str] = []   # tests may read and clear this list
         self._sources: list[tuple[str, str]] = []   # (problem text, url of the resource the console message is about)
+        self._loads_404: dict[str, int] = {}   # main-frame document responses that answered 404, per URL
         page.on("console", self._on_console)
+        page.on("response", self._on_response)
         page.on("pageerror", lambda e: self.problems.append(f"page error: {e}"))
+
+    def _on_response(self, response) -> None:
+        request = response.request
+        if request.resource_type == "document" and request.frame.parent_frame is None and response.status == 404:
+            self._loads_404[response.url] = self._loads_404.get(response.url, 0) + 1
 
     def _on_console(self, message) -> None:
         if message.type == "error":
@@ -171,13 +178,16 @@ class Guard:
             self._sources.append((text, (message.location or {}).get("url", "")))
 
     def expect_document_404(self, response) -> None:
-        """The page's own document answered 404 on purpose, and every engine logs a console error for that (one per
-        load of the document; a test that reloads has two). Check the status of the response, then drop the messages
-        that are about that document's URL, found by URL and not by wording. At least one must exist."""
+        """The page's own document answered 404 on purpose, and every engine logs one console error for each such load
+        (a test that reloads has two). Check the status of the response, then drop at most one console error per 404
+        load of that document, found by URL and not by wording. Any further console error about that URL (a
+        Content-Security-Policy violation on the error page, say) stays in `problems`. At least one must exist."""
         assert response.status == 404, f"the page answered {response.status}, not 404"
+        allowed = self._loads_404.get(response.url, 0)
+        assert allowed, f"no 404 load of {response.url} was seen"
         about = [text for text, url in self._sources if url == response.url and text in self.problems]
         assert about, f"no console error about {response.url} was logged for the 404 document: {self.problems}"
-        for text in about:
+        for text in about[:allowed]:
             self.problems.remove(text)
 
     def check(self) -> None:

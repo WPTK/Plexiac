@@ -89,13 +89,14 @@ def test_nothing_comes_from_another_origin(browser, pages_app_url, case, size, m
     with visit(browser, pages_app_url, case, **size, mobile=mobile) as page:
         header = page.response.headers.get("content-security-policy", "")
         elements = page.evaluate(NONCES)
-        urls = page.evaluate(URLS)
+        urls = list(page.evaluate(URLS))
         # The first load is over. Reload with the listener on so that load's requests count too.
         page.on("request", lambda r: seen.append(r.url))
         page.reload()
         page.wait_for_load_state("networkidle")
         if case.act:
             case.act(page)
+        urls += page.evaluate(URLS)   # again, with the dialogs and sheets open and after the reload
         # The checks run inside the block, before the console guard speaks, so each fails on its own message.
         assert header, f"{case.name}: no Content-Security-Policy header"
         assert not policy_problems(header), f"{case.name}: the policy allows more than the app itself: {policy_problems(header)}\n{header}"
