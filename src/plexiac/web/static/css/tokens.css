@@ -1,0 +1,239 @@
+/* Plexiac design tokens.
+   A theme is a row of seeds on :root[data-theme="<id>"] (the same row also matches [data-theme="<id>"] so a
+   swatch can preview a theme without changing the page). The tokens are derived from the seeds below with
+   oklch() inside light-dark(), so one block serves both modes. A theme that cannot reach the contrast targets
+   gets a per-token override in its own row; tests/test_themes.py checks every theme in both modes.
+
+   Seeds: --bgl / --bgd  page lightness (light / dark)      --nlh / --ndh  neutral hue (light / dark)
+          --nc           neutral chroma                       --ah / --ac    accent hue / chroma
+          --al / --ad    accent fill lightness (light/dark)  --aol / --aod  lightness of text on the fill */
+@layer reset, tokens, base, components, layouts, utilities;
+
+@layer tokens {
+  :root {
+    color-scheme: light dark;
+
+    /* default seeds: the amber theme */
+    --bgl: .975; --bgd: .18;
+    --nlh: 90; --ndh: 265; --nc: .007;
+    --ah: 75; --ac: .16;
+    --al: .78; --ad: .78; --aol: .2; --aod: .2;
+
+    --radius-pill: 999px;
+    --radius: 8px;
+  }
+
+  /* The mode override: the meta is only a hint, so map it back into the property. The root default stays
+     "light dark"; with no script the page follows the system. */
+  :root:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+  :root:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+  /* The derivation. Declared on :root and on any [data-theme] element (the theme grid previews). */
+  :root, [data-theme] {
+    --bg: light-dark(oklch(var(--bgl) var(--nc) var(--nlh)), oklch(var(--bgd) var(--nc) var(--ndh)));
+    --surface: light-dark(oklch(calc(var(--bgl) + .02) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .04) var(--nc) var(--ndh)));
+    --field: light-dark(oklch(calc(var(--bgl) + .03) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .07) var(--nc) var(--ndh)));
+    --nav: light-dark(oklch(calc(var(--bgl) + .025) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .03) var(--nc) var(--ndh)));
+    --line: light-dark(oklch(calc(var(--bgl) - .35) var(--nc) var(--nlh)), oklch(calc(var(--bgd) + .38) var(--nc) var(--ndh)));
+    --text: light-dark(oklch(.22 var(--nc) var(--nlh)), oklch(.95 var(--nc) var(--ndh)));
+    --muted: light-dark(oklch(.45 var(--nc) var(--nlh)), oklch(.76 var(--nc) var(--ndh)));
+    --accent: light-dark(oklch(var(--al) var(--ac) var(--ah)), oklch(var(--ad) var(--ac) var(--ah)));
+    --on-accent: light-dark(oklch(var(--aol) 0 0), oklch(var(--aod) 0 0));
+    --accent-text: light-dark(oklch(.46 calc(var(--ac) * .9) var(--ah)), oklch(.84 var(--ac) var(--ah)));
+    --mark-bg: light-dark(oklch(.9 calc(var(--ac) * .55) var(--ah)), oklch(calc(var(--bgd) + .2) calc(var(--ac) * .7) var(--ah)));
+    --mark-fg: light-dark(oklch(.28 calc(var(--ac) * .6) var(--ah)), oklch(.94 calc(var(--ac) * .35) var(--ah)));
+    --focus: light-dark(oklch(.48 calc(var(--ac) + .05) var(--ah)), oklch(.82 var(--ac) var(--ah)));
+    --danger: light-dark(oklch(.5 .19 27), oklch(.76 .15 27));
+    --ok: light-dark(oklch(.47 .12 150), oklch(.8 .14 150));
+    --warn: light-dark(oklch(.48 .1 65), oklch(.84 .13 85));
+  }
+
+  /* Results layouts change the shape of things, never the colours. */
+  :root[data-layout="rows"] { --radius: 8px; }
+  :root[data-layout="cards"] { --radius: 14px; }
+  :root[data-layout="panels"] { --radius: 10px; }
+}
+
+@layer tokens {
+:root[data-theme="amber"], [data-theme="amber"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 90; --ndh: 265; --nc: 0.007;
+  --ah: 75; --ac: 0.16;
+  --al: 0.78; --ad: 0.78; --aol: 0.2; --aod: 0.2;
+}
+
+:root[data-theme="cobalt"], [data-theme="cobalt"] {
+  --bgl: 0.975; --bgd: 0.17;
+  --nlh: 265; --ndh: 265; --nc: 0.012;
+  --ah: 265; --ac: 0.2;
+  --al: 0.55; --ad: 0.56; --aol: 1; --aod: 1;
+}
+
+:root[data-theme="violet"], [data-theme="violet"] {
+  --bgl: 0.975; --bgd: 0.3;
+  --nlh: 270; --ndh: 270; --nc: 0.01;
+  --ah: 280; --ac: 0.19;
+  --al: 0.55; --ad: 0.58; --aol: 1; --aod: 1;
+  --field: light-dark(oklch(1 var(--nc) var(--nlh)), oklch(calc(var(--bgd) - .08) var(--nc) var(--ndh)));
+}
+
+:root[data-theme="graphite"], [data-theme="graphite"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 250; --ndh: 250; --nc: 0.004;
+  --ah: 250; --ac: 0.03;
+  --al: 0.38; --ad: 0.82; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="slate"], [data-theme="slate"] {
+  --bgl: 0.97; --bgd: 0.22;
+  --nlh: 255; --ndh: 255; --nc: 0.012;
+  --ah: 235; --ac: 0.06;
+  --al: 0.42; --ad: 0.78; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="midnight"], [data-theme="midnight"] {
+  --bgl: 0.975; --bgd: 0.14;
+  --nlh: 260; --ndh: 265; --nc: 0.02;
+  --ah: 255; --ac: 0.14;
+  --al: 0.5; --ad: 0.72; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="forest"], [data-theme="forest"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 150; --ndh: 150; --nc: 0.01;
+  --ah: 150; --ac: 0.11;
+  --al: 0.46; --ad: 0.72; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="teal"], [data-theme="teal"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 195; --ndh: 195; --nc: 0.01;
+  --ah: 195; --ac: 0.1;
+  --al: 0.5; --ad: 0.76; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="mint"], [data-theme="mint"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 165; --ndh: 165; --nc: 0.01;
+  --ah: 165; --ac: 0.1;
+  --al: 0.48; --ad: 0.82; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="lime"], [data-theme="lime"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 125; --ndh: 125; --nc: 0.012;
+  --ah: 125; --ac: 0.16;
+  --al: 0.82; --ad: 0.84; --aol: 0.2; --aod: 0.2;
+}
+
+:root[data-theme="gold"], [data-theme="gold"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 95; --ndh: 95; --nc: 0.012;
+  --ah: 95; --ac: 0.13;
+  --al: 0.82; --ad: 0.84; --aol: 0.2; --aod: 0.2;
+}
+
+:root[data-theme="tangerine"], [data-theme="tangerine"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 55; --ndh: 55; --nc: 0.01;
+  --ah: 55; --ac: 0.17;
+  --al: 0.72; --ad: 0.76; --aol: 0.2; --aod: 0.2;
+}
+
+:root[data-theme="coral"], [data-theme="coral"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 30; --ndh: 25; --nc: 0.01;
+  --ah: 25; --ac: 0.16;
+  --al: 0.55; --ad: 0.74; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="crimson"], [data-theme="crimson"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 20; --ndh: 20; --nc: 0.01;
+  --ah: 20; --ac: 0.2;
+  --al: 0.5; --ad: 0.68; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="rose"], [data-theme="rose"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 5; --ndh: 5; --nc: 0.01;
+  --ah: 5; --ac: 0.15;
+  --al: 0.55; --ad: 0.76; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="magenta"], [data-theme="magenta"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 330; --ndh: 330; --nc: 0.012;
+  --ah: 330; --ac: 0.21;
+  --al: 0.5; --ad: 0.72; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="plum"], [data-theme="plum"] {
+  --bgl: 0.975; --bgd: 0.19;
+  --nlh: 320; --ndh: 320; --nc: 0.02;
+  --ah: 320; --ac: 0.12;
+  --al: 0.45; --ad: 0.76; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="indigo"], [data-theme="indigo"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 275; --ndh: 275; --nc: 0.012;
+  --ah: 275; --ac: 0.2;
+  --al: 0.48; --ad: 0.68; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="sky"], [data-theme="sky"] {
+  --bgl: 0.975; --bgd: 0.18;
+  --nlh: 235; --ndh: 235; --nc: 0.012;
+  --ah: 235; --ac: 0.12;
+  --al: 0.5; --ad: 0.8; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="coffee"], [data-theme="coffee"] {
+  --bgl: 0.965; --bgd: 0.19;
+  --nlh: 60; --ndh: 55; --nc: 0.015;
+  --ah: 55; --ac: 0.08;
+  --al: 0.42; --ad: 0.76; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="sand"], [data-theme="sand"] {
+  --bgl: 0.955; --bgd: 0.2;
+  --nlh: 85; --ndh: 85; --nc: 0.02;
+  --ah: 85; --ac: 0.06;
+  --al: 0.4; --ad: 0.8; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="paper"], [data-theme="paper"] {
+  --bgl: 0.985; --bgd: 0.2;
+  --nlh: 95; --ndh: 95; --nc: 0.01;
+  --ah: 60; --ac: 0.12;
+  --al: 0.45; --ad: 0.8; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="mono"], [data-theme="mono"] {
+  --bgl: 0.975; --bgd: 0.17;
+  --nlh: 0; --ndh: 0; --nc: 0;
+  --ah: 0; --ac: 0;
+  --al: 0.3; --ad: 0.85; --aol: 1; --aod: 0.2;
+}
+
+:root[data-theme="contrast"], [data-theme="contrast"] {
+  --bgl: 0.99; --bgd: 0.1;
+  --nlh: 0; --ndh: 0; --nc: 0;
+  --ah: 265; --ac: 0.2;
+  --al: 0.4; --ad: 0.8; --aol: 1; --aod: 0.2;
+  --bg: light-dark(#fff, #000);
+  --surface: light-dark(#fff, #000);
+  --field: light-dark(#fff, #000);
+  --nav: light-dark(#fff, #000);
+  --text: light-dark(#000, #fff);
+  --muted: light-dark(#262626, #e6e6e6);
+  --line: light-dark(#000, #fff);
+  --accent: light-dark(#0b3fd1, #ffd400);
+  --on-accent: light-dark(#fff, #000);
+  --accent-text: light-dark(#0b3fd1, #ffd400);
+  --mark-bg: light-dark(#ffe94d, #ffd400);
+  --mark-fg: #000;
+  --focus: light-dark(#0b3fd1, #ffd400);
+}
+}

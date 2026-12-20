@@ -37,6 +37,9 @@ DEFAULTS: dict[str, Any] = {
     "tonemap": "hable",                # hable | mobius | reinhard
     "still_height": 720,
     "clip_max_s": {"gif": 8, "webp": 10, "mp4": 20},
+    # web ui: the look every device starts with (a device can override it in its own browser)
+    "default_theme": "amber",
+    "default_layout": "rows",
 }
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
