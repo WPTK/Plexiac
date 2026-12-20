@@ -1,5 +1,5 @@
-"""The near fallback is exact: filtering never loses an item, facet counts agree with the filtered results, and only
-candidates whose words could straddle a scene gap have their transcript read."""
+"""The near fallback is exact: filtering never loses an item, facet counts agree with the filtered results, and
+transcripts are read only for candidates the FTS5 steps leave undecided."""
 from __future__ import annotations
 
 import time
@@ -7,6 +7,7 @@ import time
 import pytest
 
 from plexiac import db
+from plexiac.index import sqlite_engine
 from plexiac.index.search import Searcher
 from plexiac.index.sqlite_engine import SqliteTextIndex
 from test_index_support import add_item, add_library, index, say
@@ -40,6 +41,56 @@ def test_candidates_that_cannot_straddle_a_gap_are_kept_without_reading_them(con
     (ids, _), reads, ms = _reads(con, lambda: corpus.match_near(["the", "you"], 12))
     print(f"near: {reads} transcript queries, {ms:.0f} ms, {len(ids)} items kept")
     assert len(ids) == N_ITEMS and reads == 0
+
+
+class _Counting:
+    """A connection that counts FTS5 statements and transcript rows read through it."""
+
+    def __init__(self, con):
+        self._con, self.fts, self.transcripts = con, 0, 0
+
+    def execute(self, sql, params=()):
+        cur = self._con.execute(sql, params)
+        self.fts += "MATCH" in sql
+        if "FROM transcript" in sql:
+            rows = cur.fetchall()
+            self.transcripts += len(rows)
+            return iter(rows)
+        return cur
+
+
+def _three_word_items(con, n, *lines, pause_ms):
+    engine = SqliteTextIndex(con)
+    lib = add_library(con)
+    for i in range(n):
+        index(con, engine, add_item(con, lib, f"Item {i}"), say(*lines, pause_ms=pause_ms))
+    con.commit()
+
+
+def test_spread_words_next_to_a_scene_gap_are_settled_without_reading_transcripts(con):
+    """Three words two tokens apart, with a scene gap right after them: no single tight or loose FTS5 step settles
+    them, a step in between does."""
+    n = 1500
+    _three_word_items(con, n, "alpha one two beta three four gamma", "later words here", pause_ms={1: 20_000})
+    counting = _Counting(con)
+    ids, _ = SqliteTextIndex(counting).match_near(["alpha", "beta", "gamma"], 12)
+    print(f"near: {counting.fts} FTS5 statements, {counting.transcripts} transcripts read")
+    assert len(ids) == n
+    assert counting.transcripts <= sqlite_engine.READ_BATCH
+    assert counting.fts <= 2 + len(sqlite_engine.SLACK_ORDER)
+
+
+def test_words_that_meet_only_across_a_gap_are_read_after_one_fruitless_step(con):
+    """The worst case: FTS5 cannot tell a clump that holds a gap from a clump beside one, so these candidates are read.
+    A tighter step that settles fewer than READ_BATCH ends the steps, and nothing is returned or lost."""
+    n = sqlite_engine.READ_BATCH + 100
+    _three_word_items(con, n, "alpha beta", "gamma", pause_ms={1: 20_000})
+    counting = _Counting(con)
+    ids, _ = SqliteTextIndex(counting).match_near(["alpha", "beta", "gamma"], 12)
+    print(f"near: {counting.fts} FTS5 statements, {counting.transcripts} transcripts read")
+    assert ids.tolist() == []
+    assert counting.fts == 3             # the candidates, the step at `distance`, one tighter step; none settles any
+    assert counting.transcripts == n
 
 
 def test_search_over_many_candidates_is_complete(con, corpus):

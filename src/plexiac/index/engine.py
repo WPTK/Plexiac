@@ -24,7 +24,8 @@ class TextIndex(Protocol):
         Returns (item ids, int64) and (occurrences of the phrase in each item, int32), same length, any order."""
 
     def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
-        """Items where all the words occur within `distance` tokens of each other, in any order, inside one scene.
+        """Items where every distinct word occurs inside one scene, in any order, with at most `distance` other tokens
+        among them.
         Returns (item ids) and (a relevance score per item, float32, larger is better): every such item."""
 
     def has_term(self, term: str) -> bool:

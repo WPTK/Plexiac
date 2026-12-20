@@ -77,12 +77,24 @@ def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the
 - `match_phrase` reads the hits and the statistics record inside one savepoint (one read snapshot), so a crawler commit
   between the two cannot skew the recovered counts; the idf is floored when stale statistics would put a non-positive
   number under the log.
-- `match_near`: `NEAR(w1 w2 ..., distance)`; score from `bm25`. FTS5 counts the gap token as an ordinary token, so a
-  candidate may match only across a scene gap. FTS5 settles every candidate that has the words within the distance
-  and no scene-gap token among them; only the undecided ones have their stored normalised transcript read,
-  all in one query. Every candidate is decided, so
-  the result never depends on how many there are or which ones a filter keeps. `match_near` returns `(ids, scores)`
-  for every match; there is no cap and no lower-bound flag.
+- `match_near`: the near rule is that every distinct query word occurs inside one scene with at most `distance` other
+  tokens among them (so `m` distinct words fit in `m + distance` tokens); `locator.locate_near` uses the same rule.
+  FTS5's `NEAR(p1 ... pm, k)` holds when one position per phrase fits in a span whose largest minus smallest position
+  is at most `k + 1`, whatever `m` is, and a repeated phrase shares a position. So the candidates are
+  `NEAR(w1 ... wm, distance + m - 2)` over the distinct words, with the score from `bm25`. FTS5 counts the gap token as
+  an ordinary token, so a candidate may match only across a scene gap. A clump of the words within `k` that holds a gap
+  is also a clump of the words and a GAP within `k`, so a candidate in `NEAR(words, k)` and not in
+  `NEAR(words "_", k)`, for any `k` up to the candidate `k`, has a gap-free match. The engine tries the slack
+  `e = k - (m - 2)` (other tokens allowed among the words) in the order `distance`, 4, 2, 7 (`SLACK_ORDER`; values
+  not below `distance` are skipped), one FTS5 statement per value. It stops when at most 500 candidates are undecided
+  (`READ_BATCH`; one statement on common words costs about as much as reading that many transcripts) or when a step
+  after the first settled fewer than 500. The undecided ones have their stored normalised transcript read, all in one
+  query. Some candidates no step can settle: when each of a candidate's clumps, at every `k`, has a gap inside or right
+  beside it, only positions tell a match from a non-match, so those are always read. Work per query: at most 5 FTS5
+  statements; transcript reads are at most 500 unless the steps stopped for settling too few, and in the worst case
+  (words that meet only across scene gaps in many items) every candidate is read, about 0.3 ms each. Every candidate
+  is decided, all inside one savepoint, so the result never depends on how many there are or which ones a filter
+  keeps. `match_near` returns `(ids, scores)` for every match; there is no cap and no lower-bound flag.
 - `term_docs(term)`: the number of items containing the term (0 when absent), from the same `fts5vocab` table.
 - `has_term`, `terms`: through an `fts5vocab` table (`row` type). Exclude `textnorm.GAP`.
 
