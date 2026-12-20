@@ -68,6 +68,7 @@ async def start_media(app: Any, cfg: Config) -> None:
     cache = DiskCache(connect, cfg.cache_dir, cap_bytes)
     await asyncio.to_thread(cache.reconcile)
     app.state.media = MediaContext(cfg, connect, runner, cache, paths.resolver(cfg, connect))
+    app.state.media.crops.reopen()                                    # a reused object must accept requests again
     app.state.media_tasks = set()
     app.state.media_closing = False
     app.state.media_selftest = asyncio.create_task(_probe_vulkan(app, runner))

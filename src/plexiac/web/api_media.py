@@ -47,6 +47,9 @@ UPLOAD_IDLE_S = 20.0                   # a body that sends nothing for this long
 UPLOAD_GRACE_S = 10.0                 # the average rate is not judged before the body has been arriving this long
 UPLOAD_MIN_RATE = 16 * 1024           # bytes/s the body must average after the grace period (131 kbit/s: below any real link,
                                       # above a one-byte-per-19-seconds trickle, which is then ended within about 20 s) (408)
+UPLOAD_MAX_S = 15 * 60                # one body may take this long in all; 64 MB in 15 minutes is about 0.6 Mbit/s, which any
+                                      # link an owner would upload over exceeds, and it stops a body just above the floor
+                                      # from holding one of the two upload slots for over an hour (408)
 UPLOAD_CHUNK = 1024 * 1024
 MAX_BOXES = 6
 MAX_TEXT = 300
@@ -439,7 +442,7 @@ class _UploadStalled(MultiPartException):
 
 
 class _UploadTooSlow(MultiPartException):
-    """The body averaged less than `UPLOAD_MIN_RATE` once `UPLOAD_GRACE_S` had passed."""
+    """The body averaged less than `UPLOAD_MIN_RATE` once `UPLOAD_GRACE_S` had passed, or took longer than `UPLOAD_MAX_S`."""
 
 
 _clock = time.monotonic        # a name of its own so a test can run minutes of upload in no time
@@ -462,7 +465,7 @@ def _bounded(stream: Any, limit: int) -> Any:
             if seen > limit:
                 raise _UploadTooLarge("The file is larger than 64 MB.")
             elapsed = _clock() - started
-            if elapsed > UPLOAD_GRACE_S and seen / elapsed < UPLOAD_MIN_RATE:
+            if elapsed > UPLOAD_MAX_S or (elapsed > UPLOAD_GRACE_S and seen / elapsed < UPLOAD_MIN_RATE):
                 raise _UploadTooSlow("The upload is too slow.")
             yield chunk
     return chunks()
