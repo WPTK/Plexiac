@@ -33,7 +33,7 @@
   <p class="muted">Filters appear once there is something to search.</p>
   {% endif %}
   <div class="facet-actions">
-    <button class="btn btn-primary" type="submit" form="search-form" data-apply>Apply filters</button>
+    <noscript><button class="btn btn-primary" type="submit" form="search-form">Apply filters</button></noscript>
     {% if view.active %}<a class="btn btn-quiet" href="{{ view.clear_filters_url }}" data-clear-filters>Clear all</a>{% endif %}
   </div>
 </div>
