@@ -20,6 +20,7 @@ addEventListener('pageshow', (e) => window.__shows.push(e.persisted));
 """
 
 
+@pytest.mark.chromium_only("the back/forward cache is switched back on with a Chromium launch argument")
 def test_typing_after_back_from_a_scene_keeps_the_search_entry_the_person_left(bfcache_browser, app_url):
     """With the back/forward cache on, the page comes back with its module state; the entry it returns to is settled,
     so the next typed letter adds an entry instead of rewriting the one the person left."""
