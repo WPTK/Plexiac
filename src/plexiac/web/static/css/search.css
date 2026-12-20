@@ -48,11 +48,18 @@
     border: 1px solid var(--hairline);
   }
   .scene-frame img { position: absolute; inset: 0; inline-size: 100%; block-size: 100%; object-fit: contain; }
+  /* While a new frame is on its way the old one stays, calmer, with a line along its foot that sweeps. */
+  .scene-frame img { transition: opacity .2s; }
+  .scene-frame[aria-busy="true"] img { opacity: .55; }
   .scene-frame[aria-busy="true"]::after {
-    content: ""; position: absolute; inset-inline: 0; inset-block-end: 0; block-size: 3px;
+    content: ""; position: absolute; inset-inline: 0; inset-block-end: 0; block-size: 4px;
     background: var(--accent); animation: scene-busy 1s ease-in-out infinite alternate;
   }
   @keyframes scene-busy { from { inline-size: 10%; } to { inline-size: 100%; } }
+  @media (prefers-reduced-motion: reduce) {
+    .scene-frame img { transition: none; }
+    .scene-frame[aria-busy="true"]::after { animation: none; inline-size: 100%; }
+  }
   .scrub { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2); }
   .scrub-group { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: .15rem; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); }
   .scrub-group .btn { border-color: transparent; background: transparent; }
@@ -70,7 +77,8 @@
   .cues a:hover { background: color-mix(in oklab, transparent, var(--text) 6%); }
   .cues a[aria-current] { background: var(--surface); border-inline-start-color: var(--accent); font-weight: 600; }
   .cues .tc { color: var(--muted); font-size: .8125rem; font-variant-numeric: tabular-nums; }
-  .cues li { scroll-margin-block: 15rem 6rem; }
+  .cues li { scroll-margin-block: calc(var(--pin-h, 11rem) + var(--space-3)) 6rem; }
+  .scene-text-head { scroll-margin-block-start: calc(var(--pin-h, 11rem) + var(--space-3)); }
   .cue-text { white-space: pre-line; overflow-wrap: anywhere; }
   .scene-pin, .scene-tools { display: grid; gap: var(--space-3); }
   @media (max-width: 899.98px) {
@@ -80,6 +88,7 @@
   }
   .timing .timing-body { display: grid; gap: var(--space-2); padding-block: var(--space-2); }
   .timing .btn { min-block-size: 44px; }
+  .timing-now { color: var(--muted); font-weight: 400; }
   .timing-state { font-size: var(--step-0); }
   .notice-error { color: var(--danger); font-weight: 600; font-size: var(--step--1); }
   /* Wide: the picture, the scrub controls and the actions are one block that sticks beside the transcript (sticking

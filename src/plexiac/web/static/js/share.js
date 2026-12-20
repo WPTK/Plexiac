@@ -69,6 +69,11 @@ function flash(button, ok, doneText, failText) {
   announce(ok ? doneText : failText);
 }
 
+/** Another action is starting: whatever the live region still says belongs to an earlier one. */
+function clearStatus() {
+  announce("");
+}
+
 function absolute(path) {
   return new URL(path, window.location.href).href;
 }
@@ -135,6 +140,7 @@ export function initOutputBar(root, options) {
   }
 
   copy?.addEventListener("click", async () => {
+    clearStatus();
     const wasReady = ready !== null;
     try {
       // Safari needs the ClipboardItem built inside the tap, from a promise for the picture.
@@ -148,6 +154,11 @@ export function initOutputBar(root, options) {
   });
 
   share?.addEventListener("click", async () => {
+    clearStatus();
+    if (!capabilities(opts.mime || "image/png", opts.fileName || "picture").share) {
+      flash(share, false, "", "Sharing is not available here");
+      return;
+    }
     const wasReady = ready !== null;
     try {
       const blob = ready ?? await blobNow();      // when ready, nothing is awaited before navigator.share
@@ -155,13 +166,14 @@ export function initOutputBar(root, options) {
       await navigator.share({ files: [file] });
       flash(share, true, "Shared", "");
     } catch (error) {
-      if (error?.name === "AbortError") return;      // the person closed the share sheet
+      if (error?.name === "AbortError") { flash(share, false, "", "Not shared"); return; }      // the person closed the share sheet
       if (error?.name === "NotAllowedError" && !wasReady) flash(share, true, "Ready. Tap Share again.", "");
       else flash(share, false, "", "Could not share");
     }
   });
 
   save?.addEventListener("click", async (event) => {
+    clearStatus();
     if (isStaticSave() || saveUrl) { flash(save, true, "Saving", ""); return; }   // the link already points at the file
     event.preventDefault();
     try {
@@ -176,6 +188,7 @@ export function initOutputBar(root, options) {
   let keeping = false;
   keep?.addEventListener("click", async () => {
     if (!opts.keepBody || keeping) return;
+    clearStatus();
     keeping = true;
     keep.setAttribute("aria-busy", "true");          // not disabled: a disabled button would drop keyboard focus
     try {
@@ -198,6 +211,7 @@ export function initOutputBar(root, options) {
   });
 
   link?.addEventListener("click", async () => {
+    clearStatus();
     const target = absolute(typeof opts.linkUrl === "function" ? opts.linkUrl() : opts.linkUrl);
     const caps = capabilities();
     if (caps.copyText) {

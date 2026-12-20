@@ -3,6 +3,7 @@ says it once and a keyboard user can skip the filters."""
 from __future__ import annotations
 
 import re
+import time
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -11,7 +12,20 @@ from playwright.sync_api import expect
 pytestmark = pytest.mark.browser
 
 QUERY = "are you kidding"
-MAX_FRAMES_AT_ONCE = 4
+MAX_FRAMES_AT_ONCE = 3      # thumbs.js MAX_IN_FLIGHT
+TINY_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8ffff3f0005fe02fea7"
+    "35816a0000000049454e44ae426082")
+
+
+def tiny_frames(page) -> None:
+    """Answer every /api/frame with a fixed one-pixel picture: a test about scheduling must not wait for real renders."""
+    page.route("**/api/frame*", lambda route: route.fulfill(status=200, content_type="image/png", body=TINY_PNG))
+
+
+def blobs_shown(page, minimum: int = 1) -> None:
+    page.wait_for_function(
+        "(n) => document.querySelectorAll('#results img[src^=\"blob:\"]').length >= n", arg=minimum, timeout=60_000)
 
 
 class Wire:
@@ -50,7 +64,6 @@ class Wire:
 
 def wait_list(page) -> None:
     page.locator("#results li.hit").first.wait_for(state="visible")
-    page.wait_for_load_state("networkidle")
 
 
 def frame_keys(urls) -> set[str]:
@@ -64,6 +77,7 @@ def frame_keys(urls) -> set[str]:
 def test_typing_asks_for_no_thumbnail_of_a_list_that_is_replaced(page_wide, app_url):
     page = page_wide
     wire = Wire(page)
+    tiny_frames(page)
     page.goto(app_url + "/search")
     page.locator("#q").click()
     lists: list[str] = []
@@ -84,22 +98,81 @@ def test_typing_asks_for_no_thumbnail_of_a_list_that_is_replaced(page_wide, app_
     assert wire.peak <= MAX_FRAMES_AT_ONCE
     assert wire.refused == [] and wire.failed == []
     assert final
-    expect(page.locator("#results img[src^='blob:']").first).to_be_visible()
+    blobs_shown(page)
 
 
 def test_twelve_keys_with_no_delay_start_no_thumbnail_before_the_list_settles(page_wide, app_url):
     page = page_wide
     wire = Wire(page)
+    tiny_frames(page)
     page.goto(app_url + "/search")
     page.locator("#q").click()
     page.keyboard.type("are you kidd", delay=0)       # twelve keys, one at a time, no pause
     page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'are you kidd'")
     wait_list(page)
+    blobs_shown(page)
     items_now = {re.search(r"/scene/(\d+)", h).group(1) for h in page.locator("#results li.hit [data-hit-link]").evaluate_all("(a) => a.map((x) => x.href)")}
     items_asked = {parse_qs(urlsplit(u).query)["item"][0] for u in wire.started}
     assert items_asked <= items_now
     assert len(wire.started) <= len(items_now)        # one request per final result at most, none for abandoned lists
     assert wire.peak <= MAX_FRAMES_AT_ONCE and wire.refused == [] and wire.failed == []
+
+
+class Held:
+    """Holds every /api/frame request until the test lets it go, so how many are open at once is the page's own choice."""
+
+    def __init__(self, page) -> None:
+        self.page = page
+        self.pending: list = []
+        self.seen = 0
+        page.route("**/api/frame*", self._hold)
+
+    def _hold(self, route) -> None:
+        self.seen += 1
+        self.pending.append(route)
+
+    def until(self, condition, what: str, seconds: float = 30) -> None:
+        """Let the page run until `condition()` holds (a poll of the event loop, not a fixed wait)."""
+        deadline = time.monotonic() + seconds
+        while not condition():
+            assert time.monotonic() < deadline, f"timed out waiting for {what}: seen {self.seen}, held {len(self.pending)}"
+            self.page.wait_for_timeout(20)
+
+    def release_one(self) -> None:
+        self.pending.pop(0).fulfill(status=200, content_type="image/png", body=TINY_PNG)
+
+
+def test_exactly_three_thumbnails_are_in_flight_and_a_freed_slot_starts_the_next(page_wide, app_url):
+    page = page_wide
+    wire = Wire(page)
+    held = Held(page)
+    page.set_viewport_size({"width": 1280, "height": 3000})     # every picture is near the viewport, so only the limit holds them
+    page.goto(app_url + "/search?q=the")
+    wait_list(page)
+    assert page.locator("#results img").count() > 3, "the test needs more pictures than slots"
+    held.until(lambda: len(held.pending) >= 3, "three pictures in flight")
+    held.release_one()
+    held.until(lambda: held.seen >= 4, "the fourth picture to start once a slot was free")
+    assert wire.peak == MAX_FRAMES_AT_ONCE, wire.peak
+    for _ in range(40):                      # let the rest through, one at a time, as slots free up
+        held.until(lambda: held.pending or len(wire.live) == 0, "a held picture or an idle page", 10)
+        if not held.pending:
+            break
+        held.release_one()
+    assert wire.peak == MAX_FRAMES_AT_ONCE
+
+
+def test_a_page_restored_from_the_cache_gives_its_picture_slots_back(page_wide, app_url):
+    """A load frozen with the page may never finish; on a cache restore every slot is freed and the pictures are
+    asked for again. The restore is simulated with the event the browser fires for it."""
+    page = page_wide
+    held = Held(page)
+    page.goto(app_url + "/search?q=the")
+    wait_list(page)
+    held.until(lambda: len(held.pending) >= 3, "three pictures in flight")
+    first_round = held.seen
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+    held.until(lambda: held.seen >= first_round + 3, "the pictures to be asked for again")
 
 
 def test_a_refused_thumbnail_waits_for_retry_after_then_leaves_the_placeholder(page_wide, app_url):

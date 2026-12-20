@@ -47,14 +47,16 @@
 
     <div class="stack make-stage">
       <div class="stack make-pin">
-      <figure class="stage stage-strip" id="stage" data-stage>
-        {% if result and result.src %}
-        <img class="stage-img" id="preview" src="{{ result.src }}" alt="The finished strip">
-        {% else %}
-        <img class="stage-img" id="preview" src="{{ panels[0].frame_src }}" alt="The first panel. The whole strip appears after a moment.">
-        {% endif %}
-        <p class="stage-busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span>Updating the picture</p>
-      </figure>
+      <div class="stage-band">
+        <figure class="stage stage-strip" id="stage" data-stage>
+          {% if result and result.src %}
+          <img class="stage-img" id="preview" src="{{ result.src }}" alt="The finished strip">
+          {% else %}
+          <img class="stage-img" id="preview" src="{{ panels[0].frame_src }}" alt="The first panel. The whole strip appears after a moment.">
+          {% endif %}
+          <p class="stage-busy" id="busy" hidden><span class="spinner" aria-hidden="true"></span>Updating the picture</p>
+        </figure>
+      </div>
       <div id="make-notice" role="alert">
         {% if result and result.error %}
         <div class="notice notice-danger">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">The picture could not be made</span><span>{{ result.error }}</span></div></div>

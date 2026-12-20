@@ -109,7 +109,7 @@ def clear_of_bars(page, el_selector: str, index: int) -> None:
         """([sel, i]) => {
           const el = document.querySelectorAll(sel)[i]; if (el !== document.activeElement) return false;
           const r = el.getBoundingClientRect();
-          const stage = document.querySelector('.make .stage');
+          const stage = document.querySelector('.make .stage-band');
           const top = getComputedStyle(stage).position === 'sticky' ? stage.getBoundingClientRect().bottom : 0;
           const nav = document.querySelector('.nav'); const navTop = getComputedStyle(nav).position === 'fixed' ? nav.getBoundingClientRect().top : innerHeight;
           const bar = document.querySelector('.topbar').getBoundingClientRect().bottom;
@@ -126,14 +126,14 @@ def test_strip_controls_clear_the_sticky_preview_on_phone(page_phone, app_url, p
     for i in range(panels):
         page.locator("[data-ptext]").nth(i).focus()
         clear_of_bars(page, "[data-ptext]", i)
-        assert not intersects(box(page, ":focus"), box(page, ".make .stage"))
+        assert not intersects(box(page, ":focus"), box(page, ".make .stage-band"))
     for i in range(panels):
         for kind in ("[data-up]", "[data-down]"):
             button = page.locator("[data-panel]").nth(i).locator(kind)
             button.focus()
             page.wait_for_function(
-                "() => { const s = document.querySelector('.make .stage').getBoundingClientRect(); const r = document.activeElement.getBoundingClientRect(); return r.top >= s.bottom; }")
-            assert not intersects(box(page, ":focus"), box(page, ".make .stage"))
+                "() => { const s = document.querySelector('.make .stage-band').getBoundingClientRect(); const r = document.activeElement.getBoundingClientRect(); return r.top >= s.bottom; }")
+            assert not intersects(box(page, ":focus"), box(page, ".make .stage-band"))
 
 
 @pytest.mark.parametrize("route, field", [
