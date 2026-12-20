@@ -1,0 +1,37 @@
+{% extends "setup.html" %}
+{% from "_ui.html" import icon %}
+{% block heading %}Choose your Plex server{% endblock %}
+{% block step_body %}
+{% if errors.servers %}
+<div class="state state-error">{{ icon("alert", "icon-lg") }}<h2>Could not reach plex.tv</h2><p>{{ errors.servers }}</p>
+  <div class="cluster"><a class="btn btn-primary" href="{{ url('/setup/server') }}">Try again</a><a class="btn" href="{{ url('/setup/connect') }}">Back</a></div></div>
+{% elif not servers %}
+<div class="empty">{{ icon("status", "icon-lg") }}<h2>No servers found</h2>
+  <p>Your Plex account has no server that Plexiac can reach. Check that your server is running and signed in to this account.</p>
+  <div class="cluster"><a class="btn btn-primary" href="{{ url('/setup/server') }}">Try again</a><a class="btn" href="{{ url('/setup/connect') }}">Back</a></div></div>
+{% else %}
+<form class="form" method="post" action="{{ url('/setup/server') }}">
+  <fieldset{% if errors.uri %} aria-describedby="uri-err"{% endif %}>
+    <legend>Servers found</legend>
+    <p class="field-help">Addresses on your own network come first. They are the quickest.</p>
+    {% for s in servers %}
+    <div class="server">
+      <h2 class="h3">{{ s.name }}{% if not s.owned %} <span class="badge">Shared with you</span>{% endif %}</h2>
+      <div class="stack">
+      {% for c in s.choices %}
+        <label class="choice"><input type="radio" name="uri" value="{{ c.uri }}"{% if c.uri == chosen %} checked{% endif %}>
+          <span class="choice-text"><span>{{ c.label }}</span><span class="muted tc">{{ c.uri }}</span></span></label>
+      {% endfor %}
+      </div>
+    </div>
+    {% endfor %}
+    {% if errors.uri %}<p class="field-error" id="uri-err" data-show><span class="visually-hidden">Error: </span>{{ errors.uri }}</p>{% endif %}
+  </fieldset>
+  <div class="cluster">
+    <a class="btn" href="{{ url('/setup/connect') }}">Back</a>
+    {% if errors.uri %}<a class="btn" href="{{ url('/setup/server') }}">Try again</a>{% endif %}
+    <button class="btn btn-primary" type="submit">Use this server</button>
+  </div>
+</form>
+{% endif %}
+{% endblock %}

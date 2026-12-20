@@ -1,0 +1,44 @@
+{% from "_ui.html" import icon %}
+{% from "_settings_fields.html" import control, mappings, file_results, error %}
+<section class="section settings-section" id="sec-{{ s.id }}" aria-labelledby="h-{{ s.id }}"{% if s.saved %} data-announce="{{ s.saved }}"{% endif %}>
+  <h2 id="h-{{ s.id }}">{{ s.title }}</h2>
+  <p class="muted">{{ s.intro }}</p>
+  {% if s.saved %}<div class="notice notice-ok" role="status">{{ icon("check") }}<div class="notice-body"><span>{{ s.saved }}</span></div></div>{% endif %}
+  {% if s.errors %}<div class="notice notice-danger" role="alert">{{ icon("alert") }}<div class="notice-body"><span>Nothing was saved. Fix the fields marked below.</span></div></div>{% endif %}
+  <form class="form" method="post" action="{{ url('/settings/' ~ s.id) }}" hx-post="{{ url('/settings/' ~ s.id) }}" hx-target="#sec-{{ s.id }}" hx-swap="outerHTML" novalidate>
+    {% if s.id == "appearance" %}
+    <div class="cluster"><button class="btn" type="button" data-open-appearance aria-haspopup="dialog" aria-controls="appearance">{{ icon("settings") }}Open appearance for this device</button></div>
+    {% endif %}
+    {% for f in s.fields %}{{ control(f, s.id) }}{% endfor %}
+
+    {% if s.id == "indexing" %}
+    <fieldset class="quiet" id="quiet-hours">
+      <legend>Quiet hours</legend>
+      <p class="field-help">During these times only small downloads run, and files inside videos are not read. A period can cross midnight, such as 22:00 to 06:00.</p>
+      {% set qrows = s.quiet + [{"from": "", "to": ""}] %}
+      {% for r in qrows %}
+      <div class="quiet-row">
+        <div class="field"><label class="field-label" for="qh-from-{{ loop.index0 }}">From</label>
+          <input class="input" type="time" id="qh-from-{{ loop.index0 }}" name="qh_from_{{ loop.index0 }}" value="{{ r.from }}"{% if s.errors.quiet_hours %} aria-invalid="true" aria-describedby="qh-err"{% endif %}></div>
+        <div class="field"><label class="field-label" for="qh-to-{{ loop.index0 }}">To</label>
+          <input class="input" type="time" id="qh-to-{{ loop.index0 }}" name="qh_to_{{ loop.index0 }}" value="{{ r.to }}"{% if s.errors.quiet_hours %} aria-invalid="true" aria-describedby="qh-err"{% endif %}></div>
+        {% if not loop.last %}<label class="check"><input type="checkbox" name="qh_remove_{{ loop.index0 }}" value="1"> Remove</label>{% else %}<p class="field-help">Fill in to add another period.</p>{% endif %}
+      </div>
+      {% endfor %}
+      {{ error("qh-err", s.errors.quiet_hours) }}
+    </fieldset>
+    {% endif %}
+
+    {% if s.id == "files" %}
+    {{ mappings(s.rows, s.row_errors, s.suggest, "files") }}
+    {% if s.tested %}
+      {% if s.results %}{{ file_results(s.results) }}{% else %}<p class="muted">No libraries are turned on, so there is nothing to test.</p>{% endif %}
+    {% endif %}
+    {% endif %}
+
+    <div class="cluster">
+      <button class="btn btn-primary" type="submit" name="action" value="save">{% if s.id == "files" %}Save and test{% else %}Save {{ s.title|lower }}{% endif %}</button>
+      {% if s.id == "files" %}<button class="btn" type="submit" name="action" value="test">Test again</button>{% endif %}
+    </div>
+  </form>
+</section>

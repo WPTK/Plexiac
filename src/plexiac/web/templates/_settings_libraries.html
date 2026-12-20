@@ -1,0 +1,21 @@
+{% from "_ui.html" import icon %}
+<section class="section settings-section" id="sec-libraries" aria-labelledby="h-libraries"{% if s.saved %} data-announce="{{ s.saved }}"{% endif %}>
+  <h2 id="h-libraries">{{ s.title }}</h2>
+  <p class="muted">{{ s.intro }}</p>
+  {% if s.saved %}<div class="notice notice-ok" role="status">{{ icon("check") }}<div class="notice-body"><span>{{ s.saved }}</span></div></div>{% endif %}
+  {% if not s.libraries %}
+  <div class="empty">{{ icon("search", "icon-lg") }}<h3>No libraries yet</h3><p>They appear after Plexiac first reads your Plex server.</p><a class="btn" href="{{ url('/setup') }}">Set up Plexiac</a></div>
+  {% else %}
+  <form class="form" method="post" action="{{ url('/settings/libraries') }}" hx-post="{{ url('/settings/libraries') }}" hx-target="#sec-libraries" hx-swap="outerHTML">
+    <fieldset>
+      <legend>Searchable libraries</legend>
+      {% for lib in s.libraries %}
+      <label class="switch" for="slib-{{ lib.id }}"><span>{{ lib.title }}<span class="muted"> {{ lib["items"] }} titles{% if lib.indexed %}, {{ lib.indexed }} indexed{% endif %}</span></span>
+        <input type="checkbox" role="switch" id="slib-{{ lib.id }}" name="lib_{{ lib.id }}" value="1"{% if lib.enabled %} checked{% endif %}></label>
+      {% endfor %}
+      <p class="field-help">A library that was off is read the next time you press Sync now on Status.</p>
+    </fieldset>
+    <div class="cluster"><button class="btn btn-primary" type="submit">Save libraries</button></div>
+  </form>
+  {% endif %}
+</section>

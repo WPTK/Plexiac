@@ -1,9 +1,29 @@
 {% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/admin.css') }}">{% endblock %}
 {% block main %}
-<div class="page">
+<div class="page settings-page">
   <div class="page-head">
     <h1>Settings</h1>
-    <p>Plex connection, libraries, paths, indexing and media settings will be here.</p>
+    <p>Each section is saved on its own. Changes apply straight away unless a section says otherwise.</p>
+    <nav aria-label="Settings sections" class="chips">
+      {% for s in sections %}<a class="chip" href="#sec-{{ s.id }}">{{ s.title }}</a>{% endfor %}
+    </nav>
   </div>
+  <p class="cluster"><a class="btn" href="{{ url('/status') }}">{{ icon("back") }}Status</a></p>
+  {% for s in sections %}{% include "_settings_one.html" %}{% endfor %}
 </div>
 {% endblock %}
+{% block dialogs %}
+<dialog id="disconnect" class="modal" aria-labelledby="disconnect-title" closedby="any">
+  <div class="dialog-head"><h2 id="disconnect-title">Disconnect from Plex?</h2></div>
+  <form method="post" action="{{ url('/settings/plex/disconnect') }}">
+    <div class="dialog-body"><p>Plexiac forgets the server address and token. Everything already indexed is kept, but nothing new is read until you connect again.</p></div>
+    <div class="dialog-foot">
+      <button class="btn" type="button" data-close-dialog autofocus>Stay connected</button>
+      <button class="btn btn-danger btn-solid" type="submit">Disconnect</button>
+    </div>
+  </form>
+</dialog>
+{% endblock %}
+{% block js %}<script type="module" src="{{ static('js/admin.js') }}"></script>{% endblock %}
