@@ -8,8 +8,43 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- **A new interface.** Search is one box, and results are pictures with the line under the frame. A new editor at
+  `/edit/{item}` replaces the scene page and the three makers: one picture, one caption box and one scrubber, with
+  Meme, Strip and GIF modes, and Options for the rest. Saved is a grid of what you made, Settings is plain, and
+  Status and first run are redone to match. Every string follows new copy rules, checked by `scripts/check_copy.py`.
+- A meme, strip or GIF is kept in Saved when it is made. You no longer choose to keep it.
+- Reading subtitles has one control with three speeds, Gentle, Normal (the default) and Fast. Reading never stops
+  by itself: it slows down while Plex streams or the machine is busy, speeds up again afterwards, and stops only
+  when you press Pause. Status says in one sentence why reading is slow.
+- Settings has a Web address page for extra names, the proxy address and the path. A change applies at once.
+  Names ending in `.ts.net` are answered without a setting, so a Tailscale HTTPS address works as it is.
 - An MP4 clip can carry sound: `sound` on `POST /api/clip` adds one stereo track cut to the same start and end as
   the picture. A source with no audio still makes a clip, without sound.
+
+### Changed
+
+- Old addresses redirect: `/scene/{item}` and the `/make/meme`, `/make/strip` and `/make/clip` pages answer with a
+  redirect to `/edit/{item}`, keeping the title and the moment.
+- The install is one file. `compose.yaml` holds the media folder, the data folder, the port and the image tag as
+  plain lines. Times are shown in the reader's own time zone, so no time zone setting is needed.
+
+### Removed
+
+- The `.env` file and every `PLEXIAC_` setting you could change. The extra web names, the proxy address, the path
+  and the Plex address and token are no longer read from the environment. The Plex address and token come only from
+  the sign-in pages.
+- The quiet hours and the stream-count settings of reading subtitles (`quiet_hours`, `slow_at_streams`,
+  `pause_at_streams`, `pause_on_transcode`, `slow_readrate`, `idle_workers`), replaced by the three speeds.
+- The result layouts. The `default_layout` setting is discarded: a stored value is ignored and a client that still
+  sends it is not refused.
+
+### Upgrading from the previous release
+
+1. Open Plexiac by its own address and go to Settings, then Web address. Enter the values you had in
+   `PLEXIAC_ALLOWED_HOSTS`, `PLEXIAC_TRUSTED_PROXIES` and `PLEXIAC_ROOT_PATH`.
+2. If you set `PLEXIAC_PLEX_URL` and `PLEXIAC_PLEX_TOKEN`, sign in to Plex again when the app asks.
+3. Replace `compose.yaml` with the new one and edit its four plain lines to match your old `.env`.
+4. Delete `.env`.
 
 ### Maintenance
 
