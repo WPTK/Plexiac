@@ -80,6 +80,31 @@ async function loadFrame(ms) {
   }, 220);
 }
 
+// What sticks above the transcript on a phone (top bar and the pinned picture). Scroll margins in search.css use it, so a
+// line or the "What is said" heading is never scrolled to under the pin. Nothing is pinned on a wide page.
+let pinned = 0;
+function measurePin() {
+  const bar = $(".topbar");
+  const pin = $(".scene-pin");
+  const sticks = (node) => node && getComputedStyle(node).position === "sticky";
+  pinned = (sticks(bar) ? bar.offsetHeight : 0) + (sticks(pin) ? pin.offsetHeight : 0);
+  scene.style.setProperty("--pin-h", `${pinned}px`);
+}
+measurePin();
+if ("ResizeObserver" in window) {
+  const watcher = new ResizeObserver(measurePin);
+  for (const node of [$(".topbar"), $(".scene-pin")]) if (node) watcher.observe(node);
+}
+addEventListener("resize", measurePin);
+
+/** After a jump the heading above the lines must not be left half under the pin: bring it fully into view below it. */
+function clearHeading() {
+  const head = $(".scene-text-head");
+  if (!head || !pinned) return;
+  const r = head.getBoundingClientRect();
+  if (r.top < pinned && r.bottom > pinned) window.scrollBy({ top: r.top - pinned - 8, behavior: "instant" });
+}
+
 function currentRange() {
   const a = $("#cues [aria-current]")?.closest("li");
   return a ? [Number(a.dataset.start), Number(a.dataset.end)] : null;
@@ -107,6 +132,7 @@ async function refreshCues() {
     cueRange = currentRange();
     updateLinks();
     $("#cues [aria-current]")?.scrollIntoView({ block: "nearest" });
+    clearHeading();
     return true;
   } catch (e) {
     if (!e.aborted) announce("The lines could not be loaded.");
@@ -142,6 +168,7 @@ function markCurrent(li) {
   cueRange = [Number(li.dataset.start), Number(li.dataset.end)];
   updateLinks();
   li.scrollIntoView({ block: "nearest" });
+  clearHeading();
 }
 
 // ---- controls ------------------------------------------------------------------------------------------------------
@@ -174,6 +201,8 @@ function offsetWords(ms) {      // the same words as the server's offset_words f
 }
 if (timing) {
   const stateEl = $("#timing-state strong");
+  const nowEl = $("#timing-now");          // the summary line says what is active while the panel is closed
+  const showNow = (ms) => { if (nowEl) nowEl.textContent = ms ? ` ${offsetWords(ms).replace(/^Subtitles shown/, "Shown")}` : ""; };
   const errorEl = $("#timing-error");
   const buttons = [...timing.querySelectorAll("[data-shift]")];
   let saved = Number(timing.dataset.offset) || 0;
@@ -188,6 +217,7 @@ if (timing) {
         await fetchJSON(timing.dataset.url, { method: "PUT", body: { sub_offset_ms: wanted }, key: "offset", retries: 0 });
         saved = wanted;
         stateEl.textContent = offsetWords(saved);
+        showNow(saved);
         const before = $("#cues [aria-current]")?.closest("li")?.dataset.seq;
         const read = await refreshCues();
         const now = $("#cues [aria-current]")?.closest("li");

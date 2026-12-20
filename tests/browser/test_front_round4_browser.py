@@ -6,7 +6,13 @@ import re
 
 import pytest
 
+from .conftest import shot
+
 pytestmark = pytest.mark.browser
+
+TINY_PNG = bytes.fromhex(
+    "89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000d49444154789c6360f8ffff3f0005fe02fea7"
+    "35816a0000000049454e44ae426082")
 
 SHOWS = """
 window.__shows = [];
@@ -119,3 +125,112 @@ def test_the_phone_preview_band_never_shows_controls_beside_or_partly_under_it(p
                 return el.getBoundingClientRect().top >= b.bottom; }""", arg=i)
         # the panel being edited is entirely below the band (the ones above it scroll under it, whole width)
         assert page.evaluate(OF_PANEL_UNDER_BAND, i) == [], i
+        if i == 3:
+            shot(page, f"d2-phone-390x{height}-panel4")
+
+
+# ---- D13: the scene picture says it is loading ------------------------------------------------------------------------
+
+def test_the_scene_picture_is_marked_busy_while_its_new_frame_loads(page_phone, app_url):
+    page = page_phone
+    page.set_default_timeout(60_000)
+    held: list = []
+    hold = {"on": False}
+
+    def frames(route):
+        if hold["on"]:
+            held.append(route)
+        else:
+            route.fulfill(status=200, content_type="image/png", body=TINY_PNG)
+
+    page.route("**/api/frame*", frames)
+    page.goto(app_url + "/scene/2?t=14000", wait_until="domcontentloaded")
+    page.wait_for_function("() => document.getElementById('frame').complete")
+    box = page.locator("#frame-box")
+    page.wait_for_function("() => !document.getElementById('frame-box').hasAttribute('aria-busy')")
+    hold["on"] = True
+    page.get_by_role("button", name="Forward 30 seconds").click()
+    page.wait_for_function("() => document.getElementById('frame-box').getAttribute('aria-busy') === 'true'")
+    page.wait_for_function("() => Number(getComputedStyle(document.getElementById('frame')).opacity) < 1")
+    assert box.evaluate("el => getComputedStyle(el, '::after').content") != "none", "no visible busy line"
+    hold["on"] = False
+    for _ in range(40):                               # the preview, then the accurate frame, both let through
+        while held:
+            try:
+                held.pop(0).fulfill(status=200, content_type="image/png", body=TINY_PNG)
+            except Exception:                         # the page cancelled that request itself
+                pass
+        if box.get_attribute("aria-busy") is None:
+            break
+        page.wait_for_timeout(50)
+    page.wait_for_function("() => !document.getElementById('frame-box').hasAttribute('aria-busy')")
+
+
+def test_the_busy_picture_does_not_animate_when_motion_is_reduced(page_wide, app_url):
+    page = page_wide
+    page.emulate_media(reduced_motion="reduce")
+    page.goto(app_url + "/scene/2?t=14000", wait_until="domcontentloaded")
+    page.evaluate("document.getElementById('frame-box').setAttribute('aria-busy', 'true')")
+    assert page.locator("#frame-box").evaluate("el => getComputedStyle(el, '::after').animationName") == "none"
+
+
+def test_the_transcript_heading_is_scrolled_to_below_the_pinned_picture(page_phone, app_url):
+    page = page_phone
+    page.set_default_timeout(60_000)
+    page.route("**/api/frame*", lambda route: route.fulfill(status=200, content_type="image/png", body=TINY_PNG))
+    page.goto(app_url + "/scene/2?t=14000", wait_until="domcontentloaded")
+    page.wait_for_function("() => document.getElementById('frame').complete")
+    page.evaluate("document.querySelector('.scene-text-head').scrollIntoView()")
+    page.wait_for_function(
+        "() => { const h = document.querySelector('.scene-text-head').getBoundingClientRect().top;"
+        " return h >= document.querySelector('.scene-pin').getBoundingClientRect().bottom - 1; }")
+
+
+# ---- D15: Share and the timing summary --------------------------------------------------------------------------------
+
+SHARE_DISMISSED = """
+Object.defineProperty(window, 'isSecureContext', {value: true, configurable: true});
+window.ClipboardItem = function ClipboardItem(items) { this.items = items; };
+Object.defineProperty(navigator, 'clipboard', {configurable: true, value: {writeText: async () => {}, write: async () => {}}});
+navigator.canShare = () => true;
+navigator.share = async () => { throw new DOMException('closed', 'AbortError'); };
+"""
+
+
+def live(page) -> str:
+    return page.evaluate("document.getElementById('live').textContent")
+
+
+def test_share_replaces_an_earlier_copied_status_and_says_when_it_was_closed(page_wide, app_url):
+    page = page_wide
+    page.set_default_timeout(60_000)
+    page.add_init_script(SHARE_DISMISSED)
+    page.route("**/api/frame*", lambda route: route.fulfill(status=200, content_type="image/png", body=TINY_PNG))
+    page.goto(app_url + "/scene/2?t=14000", wait_until="domcontentloaded")
+    page.wait_for_function("() => document.getElementById('frame').complete")
+    page.locator("[data-act='copy']").click()
+    page.wait_for_function("() => document.getElementById('live').textContent === 'Copied'")
+    page.locator("[data-act='share']").click()
+    page.wait_for_function("() => document.getElementById('live').textContent === 'Not shared'")
+    assert live(page) != "Copied"
+
+
+def test_the_timing_summary_states_an_active_adjustment_after_a_reload(page_wide, scratch_app_url):
+    page = page_wide
+    page.set_default_timeout(60_000)
+    page.goto(scratch_app_url + "/scene/1?t=1000", wait_until="domcontentloaded")
+    summary = page.locator("#timing > summary")
+    assert "Shown" not in summary.inner_text()
+    summary.click()
+    for _ in range(2):
+        with page.expect_response(lambda r: r.url.endswith("/offset") and r.request.method == "PUT"):
+            page.get_by_role("button", name="100 ms later").click()
+        page.wait_for_function("() => [...document.querySelectorAll('#timing [data-shift]')].every((b) => !b.disabled)")
+    assert "Shown 200 ms later" in summary.inner_text()
+    page.reload(wait_until="domcontentloaded")
+    assert page.locator("#timing").get_attribute("open") is None
+    assert "Shown 200 ms later" in page.locator("#timing > summary").inner_text()
+    page.locator("#timing > summary").click()
+    with page.expect_response(lambda r: r.url.endswith("/offset") and r.request.method == "PUT"):
+        page.get_by_role("button", name="Reset").click()
+    page.wait_for_function("() => !document.getElementById('timing-now').textContent.trim()")
