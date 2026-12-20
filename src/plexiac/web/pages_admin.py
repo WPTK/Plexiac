@@ -527,7 +527,8 @@ def _find_titles(con: Any, q: str) -> list[dict[str, Any]]:
              "ok": r["sub_state"] == "indexed"} for r in rows]
 
 
-async def _status_ctx(request: Request, flash: str | None = None, flash_tone: str = "ok") -> dict[str, Any]:
+async def _status_counts_ctx(request: Request, flash: str | None = None, flash_tone: str = "ok") -> dict[str, Any]:
+    """What the sentence, the bar, Pause and the reasons need: counts and the indexer, nothing else."""
     app = request.app
     crawler = app.state.crawler.status()
     data = await run_in_threadpool(_read_status_data, request)
@@ -540,6 +541,16 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
             one, many = STATE_COUNT[state]
             reasons.append({"state": state, "text": (one if n == 1 else many).format(n=_number(n)),
                             "href": url(request, f"/status/coverage?state={state}")})
+    done = counts.get("indexed", 0)
+    return {"indexer": indexer, "crawler": crawler, "lead": _lead(counts, indexer), "total": total,
+            "waiting": counts.get("pending", 0), "done": done, "pct": f"{done * 100 // total}%" if total else "0%",
+            "reasons": reasons, "failed_rows": data["failed"], "flash": flash, "flash_tone": flash_tone}
+
+
+async def _status_ctx(request: Request, flash: str | None = None, flash_tone: str = "ok") -> dict[str, Any]:
+    """The whole page: the counts, plus the cache, saved store, workers, sync and failures inside Details."""
+    ctx = await _status_counts_ctx(request, flash, flash_tone)
+    app, crawler = request.app, ctx["crawler"]
     media = getattr(app.state, "media", None)
     cache = encoder = None
     if media is not None:
@@ -553,18 +564,14 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
         used = await run_in_threadpool(lambda: history.usage(api._read(request)))
         saved = {"used": _size(used["bytes"]), "cap": _size(used["cap"]), "entries": _number(used["entries"])}
     sync = dict(app.state.sync)
-    stats = sync.get("stats") or {}
-    done = counts.get("indexed", 0)
-    return {"indexer": indexer, "crawler": crawler, "sync": sync, "synced_libraries": len(stats),
-            "lead": _lead(counts, indexer), "total": total, "waiting": counts.get("pending", 0), "done": done,
-            "pct": f"{done * 100 // total}%" if total else "0%", "reasons": reasons,
+    failed = ctx.pop("failed_rows")
+    return {**ctx, "sync": sync, "synced_libraries": len(sync.get("stats") or {}),
             "search_ready": app.state.search_ready.is_set(),
             "media_ready": bool(getattr(app.state, "media_ready", False)),
             "cache": cache, "saved": saved, "encoder": encoder,
-            "failed": [{**f, **_title_line(f)} for f in data["failed"]],
+            "failed": [{**f, **_title_line(f)} for f in failed],
             "error_count": int(crawler.get("errors") or 0),
-            "rate": crawler.get("items_per_minute"), "current": (crawler.get("current") or {}).get("title"),
-            "flash": flash, "flash_tone": flash_tone}
+            "rate": crawler.get("items_per_minute"), "current": (crawler.get("current") or {}).get("title")}
 
 
 @router.get("/status", response_class=HTMLResponse)
@@ -578,7 +585,7 @@ async def status_page(request: Request, q: str = "") -> HTMLResponse:
 
 @router.get("/status/live", response_class=HTMLResponse)
 async def status_live(request: Request) -> HTMLResponse:
-    return render(request, "_status_live.html", oob=True, **await _status_ctx(request))
+    return render(request, "_status_live.html", oob=True, **await _status_counts_ctx(request))
 
 
 @router.get("/status/details", response_class=HTMLResponse)
@@ -596,7 +603,7 @@ async def status_title(request: Request, q: str = "") -> HTMLResponse:
 
 async def _status_answer(request: Request, done: str, tone: str = "ok") -> Response:
     if _is_htmx(request):
-        return render(request, "_status_live.html", oob=True, **await _status_ctx(request, flash=DONE_TEXT[done], flash_tone=tone))
+        return render(request, "_status_live.html", oob=True, **await _status_counts_ctx(request, flash=DONE_TEXT[done], flash_tone=tone))
     return _redirect(request, f"/status?done={done}")
 
 
@@ -620,7 +627,7 @@ async def status_sync(request: Request) -> Response:
         if e.status == 409:
             return await _status_answer(request, "busy", "warn")
         if _is_htmx(request):
-            return render(request, "_status_live.html", oob=True, **await _status_ctx(request, flash=e.message, flash_tone="danger"))
+            return render(request, "_status_live.html", oob=True, **await _status_counts_ctx(request, flash=e.message, flash_tone="danger"))
         raise HTTPException(e.status, e.message) from None
     return await _status_answer(request, "synced")
 

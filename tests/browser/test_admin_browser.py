@@ -281,10 +281,10 @@ def test_the_refresh_keeps_focus_and_an_open_details(page_wide, app_url):
     page.locator("#more > summary").click()
     page.locator("#btn-sync, #btn-clear").first.focus()
     focused = page.evaluate("document.activeElement.id")
-    with page.expect_response(lambda r: "/status/details" in r.url, timeout=9000):
+    # both refreshes fire together every 5 s: listen for both before waiting on either
+    with page.expect_response(lambda r: "/status/details" in r.url, timeout=9000),             page.expect_response(lambda r: "/status/live" in r.url, timeout=9000):
         pass
-    with page.expect_response(lambda r: "/status/live" in r.url, timeout=9000):
-        pass
+    page.wait_for_timeout(200)                                    # let both swaps finish
     assert page.evaluate("document.querySelector('#more').open") is True
     assert page.evaluate("document.activeElement.id") == focused
 
@@ -431,7 +431,8 @@ def test_libraries_step_continues_to_files_and_the_back_arrow_goes_back(page_pho
 def test_pin_page_shows_the_code_and_keeps_one_main_button(page_phone, app_url):
     page = page_phone
     page.goto(app_url + "/setup/connect?pin=5&code=ABCD")
-    expect(page.locator(".pin-code")).to_have_text("ABCD")
+    expect(page.locator(".pin-code [aria-hidden]")).to_have_text("ABCD")
+    expect(page.locator(".pin-code .vh")).to_have_text("The code is A B C D")     # read out letter by letter
     assert page.locator(".btn.main").count() == 1
     link = page.locator("a.btn.main")
     assert link.get_attribute("href") == "https://plex.tv/link" and link.get_attribute("target") == "_blank"

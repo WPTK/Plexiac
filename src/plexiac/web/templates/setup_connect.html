@@ -5,7 +5,7 @@
 {% if errors.pin %}<p class="problem" role="alert"><span class="vh">Error: </span>{{ errors.pin }}</p>{% endif %}
 {% if pin %}
 <div data-pin-poll data-pin-id="{{ pin.id }}" data-next="{{ url('/setup/server') }}">
-  <p class="pin-code" aria-label="The code is {{ pin.code|list|join(' ') }}">{{ pin.code }}</p>
+  <p class="pin-code"><span class="vh">The code is {{ pin.code|list|join(' ') }}</span><span aria-hidden="true">{{ pin.code }}</span></p>
   <p class="note" data-pin-status role="status"></p>
   <div class="acts">
     <a class="btn main" href="https://plex.tv/link" target="_blank" rel="noopener noreferrer">Open plex.tv/link<span class="vh"> (opens in a new tab)</span></a>

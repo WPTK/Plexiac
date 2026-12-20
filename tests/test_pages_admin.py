@@ -499,8 +499,6 @@ async def test_every_control_on_settings_and_status_has_a_name(site):
     con = site.app.state.con
     add_job_item(con, add_library(con, "Harbor Films"), "A", lane=None, state="pending")
     settings_html = (await site.get("/settings")).text
-    for m in re.finditer(r'<label for="(slib-\d+)"><span>([^<]+)</span><input[^>]*id=""', settings_html):
-        assert m.group(2).strip()
     assert re.search(r'<label for="slib-\d+"><span>Harbor Films</span>', settings_html)
     assert settings_html.count('role="switch"') == settings_html.count('<label for="slib-')
     status_html = (await site.get("/status")).text
@@ -508,17 +506,60 @@ async def test_every_control_on_settings_and_status_has_a_name(site):
     assert '<progress max=' in status_html and 'aria-label="Searchable"' in status_html
 
 
-@pytest.mark.parametrize(("method", "path", "data"), [
-    ("post", "/settings/libraries", {"lib_1": "1"}), ("post", "/settings/reading", {"when": "night"}),
-    ("post", "/settings/storage", {"size": "10000"}), ("post", "/settings/look", {"theme": "mint"}),
-    ("post", "/status/pause", {}), ("post", "/status/title", {"q": "a"}),
+@pytest.mark.parametrize(("path", "data", "stored"), [
+    ("/settings/libraries", {"lib_1": "1"}, None), ("/settings/reading", {"when": "night"}, ("quiet_hours", ["23:00-07:00"])),
+    ("/settings/storage", {"size": "10000"}, ("saved_cap_mb", 10000)), ("/settings/look", {"theme": "mint"}, ("default_theme", "mint")),
+    ("/status/pause", {}, None),
 ])
-async def test_a_post_from_another_site_is_refused_and_nothing_is_stored(site, method, path, data):
-    before = settings.all(site.app.state.con)
-    r = await getattr(site, method)(path, data=data, headers={"origin": "http://evil.example"})
-    assert r.status_code in (403, 405)
-    assert settings.all(site.app.state.con) == before
-    assert site.crawler.calls == []
+async def test_a_post_from_another_site_is_refused_and_a_same_site_one_is_kept(site, path, data, stored):
+    con = site.app.state.con
+    assert add_library(con, "Harbor Films") == 1
+    con.execute("UPDATE library SET enabled = 0 WHERE id = 1")
+    con.commit()
+    before = settings.all(con)
+    r = await site.post(path, data=data, headers={"origin": "http://evil.example"})
+    assert r.status_code == 403
+    assert settings.all(con) == before and site.crawler.calls == []
+    assert con.execute("SELECT enabled FROM library WHERE id = 1").fetchone()[0] == 0
+    r = await site.post(path, data=data, headers={"hx-request": "true"})                  # the control: the same post from this site
+    assert r.status_code == 200
+    if stored:
+        assert settings.all(con)[stored[0]] == stored[1]
+    elif path == "/settings/libraries":
+        assert con.execute("SELECT enabled FROM library WHERE id = 1").fetchone()[0] == 1
+    else:
+        assert site.crawler.calls == ["pause"]
+
+
+async def test_the_find_a_title_answer_is_read_only(site):
+    assert (await site.post("/status/title", data={"q": "a"})).status_code == 405
+    assert (await site.get("/status/title", params={"q": "a"})).status_code == 200
+
+
+async def test_the_details_hold_the_cache_the_saved_store_the_workers_and_the_versions(site):
+    from types import SimpleNamespace
+
+    class Cache:
+        def usage(self):
+            return {"bytes": 1_048_576, "cap": 5_000_000_000, "entries": 3}
+
+    class Runner:
+        def stats(self):
+            return {"running": 2, "waiting": 4}
+    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner())
+    add_job_item(site.app.state.con, add_library(site.app.state.con), "Waiting", lane=None, state="pending")
+    try:
+        details = (await site.get("/status/details")).text
+    finally:
+        site.app.state.media = None                         # the fake has no shutdown to run
+    assert re.search(r"<dt>Cache</dt><dd[^>]*>1\.0 MB of 5\.0 GB, 3 frames</dd>", details), details
+    assert re.search(r"<dt>Saved</dt><dd[^>]*>[^<]* of [^<]*, \d+ saved</dd>", details), details
+    assert re.search(r"<dt>Making</dt><dd[^>]*>2 running, 4 waiting</dd>", details), details
+    assert 'id="btn-sync"' in details and 'id="btn-clear"' in details and "Empty cache" in details
+    for row in ("Plexiac", "Python", "SQLite", "FFmpeg"):
+        assert f"<dt>{row}</dt>" in details
+    for banned in ("Pictures", "picture", "items"):
+        assert banned not in details
 
 
 async def test_settings_count_links_to_status(site):
