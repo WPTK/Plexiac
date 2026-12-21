@@ -28,10 +28,13 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
+- Everything you make is kept in Saved. When Saved reaches its limit, the oldest pieces are removed to make room;
+  earlier releases refused a new piece instead. The default limit is now 5 GB. Raise it under Settings, Storage
+  to keep more.
 - Old addresses redirect: `/scene/{item}` and the `/make/meme`, `/make/strip` and `/make/clip` pages answer with a
   redirect to `/edit/{item}`, keeping the title and the moment.
 - The install is one file. `compose.yaml` holds the media folder, the data folder, the port and the image tag as
-  plain lines. Times are shown in the reader's own time zone, so no time zone setting is needed.
+  plain lines. No time zone setting is needed.
 
 ### Removed
 
@@ -43,13 +46,28 @@ plus a "Maintenance" section for upkeep that users do not see.
 - The result layouts. The `default_layout` setting is discarded: a stored value is ignored and a client that still
   sends it is not refused.
 
+### Fixed
+
+- Pause on the Status page stops the reads that are under way, not only the next ones. They start again from the
+  beginning of the title when you resume.
+
+### Security
+
+- The host check looks at the name the client itself sent before any header from a trusted proxy is used. A forged
+  `X-Forwarded-Host` can no longer stand in for a foreign name when the trusted proxy address also covers ordinary
+  clients. A proxy must send the original name or an address as `Host`.
+
 ### Upgrading from the previous release
 
-1. Open Plexiac by its own address and go to Settings, then Web address. Enter the values you had in
-   `PLEXIAC_ALLOWED_HOSTS`, `PLEXIAC_TRUSTED_PROXIES` and `PLEXIAC_ROOT_PATH`.
-2. If you set `PLEXIAC_PLEX_URL` and `PLEXIAC_PLEX_TOKEN`, sign in to Plex again when the app asks.
-3. Replace `compose.yaml` with the new one and edit its four plain lines to match your old `.env`.
-4. Delete `.env`.
+1. Note the values in your `.env`, if you set any.
+2. Replace `compose.yaml` with the new one and edit its four plain lines (image, port, media folder, data folder)
+   to match your old setup. Delete `.env`. Start the new release.
+3. Open Plexiac by its address on your own network and go to Settings, then Web address. Enter the values you had
+   in `PLEXIAC_ALLOWED_HOSTS`, `PLEXIAC_TRUSTED_PROXIES` and `PLEXIAC_ROOT_PATH`. An address, a one-word name and a
+   name ending in `.ts.net` are answered without any setting.
+4. If you set `PLEXIAC_PLEX_URL` and `PLEXIAC_PLEX_TOKEN`, sign in to Plex again when the app asks.
+5. Saved now keeps everything you make and removes the oldest pieces when it is full. If you have pieces you want to
+   keep for good, raise the limit under Settings, Storage, or save copies of them first.
 
 ### Maintenance
 

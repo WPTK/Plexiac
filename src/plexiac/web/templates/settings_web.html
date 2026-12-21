@@ -15,7 +15,7 @@
       <input id="w-hosts" name="hosts" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="plexiac.example, .example.org" value="{{ values.hosts }}"{% if errors.hosts %} aria-invalid="true" aria-describedby="w-hosts-err"{% endif %}></label>
     {% if errors.hosts %}<p class="problem" id="w-hosts-err"><span class="vh">Error: </span>{{ errors.hosts }}</p>{% endif %}
     <label class="field"><span>Proxy address</span>
-      <input id="w-proxies" name="proxies" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="172.18.0.0/16" value="{{ values.proxies }}"{% if errors.proxies %} aria-invalid="true" aria-describedby="w-proxies-err"{% endif %}></label>
+      <input id="w-proxies" name="proxies" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="192.168.1.10" value="{{ values.proxies }}"{% if errors.proxies %} aria-invalid="true" aria-describedby="w-proxies-err"{% endif %}></label>
     {% if errors.proxies %}<p class="problem" id="w-proxies-err"><span class="vh">Error: </span>{{ errors.proxies }}</p>{% endif %}
     <label class="field"><span>Path</span>
       <input id="w-path" name="path" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="/plexiac" value="{{ values.path }}"{% if errors.path %} aria-invalid="true" aria-describedby="w-path-err"{% endif %}></label>

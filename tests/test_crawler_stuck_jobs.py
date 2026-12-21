@@ -128,3 +128,12 @@ async def test_claim_fail_and_requeue_run_off_the_event_loop(path, con, monkeypa
         await asyncio.wait_for(started.wait(), 3)
     await until(lambda: "_requeue" in seen)
     assert seen["_requeue"] != main
+
+
+def test_a_long_title_read_at_the_slowest_level_is_not_taken_for_dead(path, con):
+    """100 minutes at 2x take 3000 s, longer than the fixed limit: the sweep must leave that job alone."""
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("UPDATE item SET duration_ms = ? WHERE id = ?", (100 * 60_000, item))
+    set_job(path, item, "running", 3000)
+    assert Crawler._requeue_stale(con, frozenset()) == 0
+    assert states(path)[item] == "running"

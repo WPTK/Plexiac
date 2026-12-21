@@ -192,11 +192,15 @@ class SecurityMiddleware:
         headers = {k.decode("latin-1").lower(): v.decode("latin-1") for k, v in scope["headers"]}
         client = scope.get("client")
         rules = self.rules.snapshot      # one read: a change in Settings never splits a request
-        if is_trusted(client[0] if client else None, list(rules.networks)):
-            self._apply_proxy(scope, headers, rules.root_path)
         nonce = secrets.token_urlsafe(18)
         scope.setdefault("state", {})["csp_nonce"] = nonce
-        if not host_allowed(self._host(scope), rules.allowed_hosts):
+        # The raw Host is checked first, as the client sent it. A trusted range can cover ordinary browsers (a
+        # container gateway range), and then a forged X-Forwarded-Host must not stand in for a foreign Host.
+        allowed = host_allowed(self._host(scope), rules.allowed_hosts)
+        if allowed and is_trusted(client[0] if client else None, list(rules.networks)):
+            self._apply_proxy(scope, headers, rules.root_path)
+            allowed = host_allowed(self._host(scope), rules.allowed_hosts)
+        if not allowed:
             if scope["type"] == "http":
                 await self._refuse_host(scope, send, nonce)
             else:

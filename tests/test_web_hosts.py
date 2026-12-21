@@ -232,3 +232,26 @@ async def test_a_stored_row_that_is_not_json_cannot_stop_the_app(cfg):
         app.state.network.load(con)
         assert app.state.network.snapshot.allowed_hosts == ()
         assert (await request_as(app, "192.0.2.50", "GET", "/healthz", Host="nas.local")).status_code == 200
+
+
+async def test_a_forged_forwarded_host_cannot_stand_in_for_a_foreign_raw_host(cfg):
+    """A trusted range that covers ordinary browsers (a container gateway range) must not let a page on another
+    site pass the host check by sending its own X-Forwarded-Host."""
+    app, *_ = await build(cfg)
+    async with app.router.lifespan_context(app):
+        set_network(app, trusted_proxies=["10.0.0.0/8"], allowed_hosts=["plex.example"])
+        forged = {"Host": "evil.example", "X-Forwarded-Host": "192.0.2.10"}
+        for peer in ("10.1.1.1", "192.0.2.50"):
+            r = await request_as(app, peer, "GET", "/healthz", **forged)
+            assert r.status_code == 421, ("GET", peer)
+            r = await request_as(app, peer, "POST", "/settings/web", Origin="null", **{"Sec-Fetch-Site": "same-origin"},
+                                 **forged)
+            assert r.status_code == 421, ("POST", peer)
+        # a real proxy: the raw Host is an allowed name or an address, the forwarded name is allowed
+        for raw in ("192.0.2.10:7539", "plex.example", "proxy"):
+            r = await request_as(app, "10.1.1.1", "GET", "/healthz", Host=raw, **{"X-Forwarded-Host": "plex.example"})
+            assert r.status_code == 200, raw
+        # an untrusted client is unchanged: its own Host is checked, a forwarded header is ignored
+        r = await request_as(app, "192.0.2.50", "GET", "/healthz", Host="plex.example",
+                             **{"X-Forwarded-Host": "evil.example"})
+        assert r.status_code == 200

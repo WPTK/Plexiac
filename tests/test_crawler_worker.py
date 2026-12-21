@@ -577,3 +577,189 @@ async def test_a_failing_statistics_call_is_logged_once_per_failure_run(path, co
         mark = client.calls
         await until(lambda: client.calls >= mark + 4)
     assert len(warnings()) == 2
+
+
+def set_duration(con, item_id: int, minutes: int) -> None:
+    con.execute("UPDATE item SET duration_ms = ? WHERE id = ?", (minutes * 60_000, item_id))
+
+
+async def test_a_long_title_at_the_slowest_gentle_level_is_given_time_to_finish(path, con):
+    """Gentle at its slowest reads at 2x, so 100 minutes take 3000 s: the limit handed to the read must exceed that."""
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    set_duration(con, item, 100)
+    settings.set(con, "reading_pace", "gentle")
+    seen: list[tuple[float | None, float]] = []
+
+    async def extract(p, i, *, readrate, timeout_s):
+        seen.append((readrate, timeout_s))
+        return b"x"
+
+    fake = FakeDeps()
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(streams(2)), deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await until(lambda: len(fake.indexed) == 1)
+    (rate, limit), = seen
+    assert rate == 2.0
+    assert limit > 100 * 60 / rate
+    assert limit == pytest.approx(100 * 60 / rate * 1.25 + 60)
+
+
+def test_the_read_limit_follows_the_rate_and_the_length():
+    from plexiac.crawler.worker import EXTRACT_TIMEOUT_S, extract_limit_s
+    assert extract_limit_s(None, 100 * 60_000) == EXTRACT_TIMEOUT_S              # as fast as the disk allows: unchanged
+    assert extract_limit_s(None, 0) == EXTRACT_TIMEOUT_S
+    assert extract_limit_s(16.0, 100 * 60_000) == EXTRACT_TIMEOUT_S              # a quick read keeps the fixed limit
+    assert extract_limit_s(2.0, 100 * 60_000) == pytest.approx(6000 / 2 * 1.25 + 60)
+    assert extract_limit_s(2.0, 0) >= 4 * 3600 / 2                               # unknown length: covers four hours
+    assert extract_limit_s(4.0, 0) >= 4 * 3600 / 4
+
+
+async def test_a_read_restarted_at_a_slower_level_gets_the_limit_of_its_new_rate(path, con):
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    set_duration(con, item, 100)
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    settings.set(con, "reading_pace", "gentle")
+    fake, client = FakeDeps(), FakeClient(streams(1))    # gentle: slowed at 1 stream, 8x
+    seen: list[tuple[float | None, float]] = []
+    first = asyncio.Event()
+
+    async def extract(p, i, *, readrate, timeout_s):
+        seen.append((readrate, timeout_s))
+        if readrate == 8.0:
+            first.set()
+            await asyncio.Event().wait()
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: client, deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await asyncio.wait_for(first.wait(), 3)
+        client.sessions_list = streams(2)                # slowest: 2x
+        await until(lambda: len(fake.indexed) == 1)
+    assert [r for r, _ in seen] == [8.0, 2.0]
+    assert seen[1][1] > 100 * 60 / 2
+
+
+async def test_pause_cancels_the_read_in_flight_and_the_job_goes_back_to_pending(path, con):
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "30"))
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    reads: list[int] = []
+
+    async def extract(p, i, *, readrate, timeout_s):
+        reads.append(i)
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
+
+    fake = FakeDeps()
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(), deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await asyncio.wait_for(started.wait(), 3)
+        crawler.pause()
+        await asyncio.wait_for(cancelled.wait(), 3)
+        await until(lambda: states(path)[item] == "pending" and crawler.status()["current"] is None)
+        await asyncio.sleep(0.1)
+        assert states(path)[item] == "pending" and len(reads) == 1      # not read again while paused
+        assert states(path, "job", "attempts")[item] == 0
+        assert crawler.status()["state"] == "paused" and "Paused" in crawler.status()["reason"]
+
+
+async def test_a_pause_and_resume_between_two_polls_does_not_make_the_batch_poll_without_waiting(path, con):
+    add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    started, inside, gate = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    polls: list[int] = []
+    hold = {"next": False}
+
+    class Client(FakeClient):
+        async def host_cpu(self):
+            polls.append(1)
+            if hold["next"]:
+                hold["next"] = False
+                inside.set()
+                await gate.wait()
+            return None
+
+    async def extract(p, i, *, readrate, timeout_s):
+        started.set()
+        await asyncio.Event().wait()
+
+    deps = FakeDeps().deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: Client(), deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await asyncio.wait_for(started.wait(), 3)
+        hold["next"] = True
+        await asyncio.wait_for(inside.wait(), 3)         # the batch loop is inside a poll and cannot look at the pause
+        crawler.pause()
+        crawler.resume()
+        gate.set()
+        await asyncio.sleep(0.05)
+        before = len(polls)
+        await asyncio.sleep(0.5)
+        assert len(polls) - before <= 25                 # about one poll per 0.05 s, not one per pass of a loop that never waits
+
+
+async def test_a_level_change_while_paused_does_not_replace_the_paused_status(path, con):
+    add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    started = asyncio.Event()
+    client = FakeClient(streams(1))                      # slowed because of one stream
+
+    async def extract(p, i, *, readrate, timeout_s):
+        started.set()
+        await asyncio.Event().wait()
+
+    fake = FakeDeps()
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: client, deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await asyncio.wait_for(started.wait(), 3)
+        crawler.pause()
+        client.sessions_list = []                        # the level goes back to full meanwhile (after three polls)
+        for _ in range(60):                              # 0.6 s, well past the three polls of 0.05 s
+            st = crawler.status()
+            assert st["state"] == "paused" and "Paused" in st["reason"]
+            await asyncio.sleep(0.01)
+
+
+async def test_resume_reads_the_same_title_again_and_finishes_it(path, con):
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "30"))
+    started, cancelled = asyncio.Event(), asyncio.Event()
+    calls: list[int] = []
+
+    async def extract(p, i, *, readrate, timeout_s):
+        calls.append(i)
+        if len(calls) == 1:
+            started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+        return b"x"
+
+    fake = FakeDeps()
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(), deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await asyncio.wait_for(started.wait(), 3)
+        crawler.pause()
+        await asyncio.wait_for(cancelled.wait(), 3)
+        await until(lambda: states(path)[item] == "pending")
+        crawler.resume()
+        await until(lambda: len(fake.indexed) == 1)
+    assert calls == [2, 2] and states(path)[item] == "done"
+    assert states(path, "job", "attempts")[item] == 0
