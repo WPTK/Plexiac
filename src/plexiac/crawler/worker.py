@@ -19,7 +19,7 @@ from typing import Any
 
 from plexiac import settings
 from plexiac.config import Config
-from plexiac.crawler.throttle import ORDER, Decision, Smoother, decide, read_pressure
+from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
 
 log = logging.getLogger(__name__)
@@ -29,7 +29,23 @@ VOCAB_EVERY = 200            # refresh the typo vocabulary after this many newly
 RATE_WINDOW_S = 300
 PAUSED_BY_USER = "Paused from the status page."
 EXTRACT_TIMEOUT_S = 1800.0
-STALE_RUNNING_S = EXTRACT_TIMEOUT_S + 600.0   # a job 'running' longer than this, and not ours, is put back to pending
+UNKNOWN_LENGTH_S = 4 * 3600.0     # a title of unknown length is given the time a four hour title needs
+SLOWEST_RATE = min(r for p in PACES.values() for r in p.readrate if r is not None)
+
+
+def extract_limit_s(readrate: float | None, duration_ms: int) -> float:
+    """Time one embedded read may take. FFmpeg reads at `readrate` times real time, so a read takes about
+    length / rate; the limit is that plus a quarter and a minute, and never less than EXTRACT_TIMEOUT_S. With no rate
+    (as fast as the disk allows) it stays the fixed limit."""
+    if readrate is None:
+        return EXTRACT_TIMEOUT_S
+    length_s = duration_ms / 1000 if duration_ms > 0 else UNKNOWN_LENGTH_S
+    return max(EXTRACT_TIMEOUT_S, length_s / readrate * 1.25 + 60)
+
+
+# A job 'running' longer than this, and not ours, is put back to pending. A job's own limit can be longer (see
+# _requeue_stale): a title read at the slowest rate is slow and healthy.
+STALE_RUNNING_S = extract_limit_s(SLOWEST_RATE, 0) + 600.0
 LANES = ("api", "embedded")
 # The jobs the crawler may count and work on: the item is still in Plex and its library is switched on. A library
 # switched off keeps its jobs, so nothing is lost if it is switched on again, but none of it is fetched or read.
@@ -92,6 +108,7 @@ class Crawler:
         self._con: sqlite3.Connection | None = None
         self._client: Any = None
         self._manual_pause = False
+        self._pause_event = asyncio.Event()      # set by pause(), so a running batch notices at once
         self._sessions: list[dict] = []
         self._load: float | None = None
         self._smoother = Smoother()
@@ -114,10 +131,12 @@ class Crawler:
 
     def pause(self) -> None:
         self._manual_pause = True
+        self._pause_event.set()
         self._set("paused", PAUSED_BY_USER)             # status() is read straight after; the next tick would be late
 
     def resume(self) -> None:
         self._manual_pause = False
+        self._pause_event.clear()
         if self._reason == PAUSED_BY_USER:
             self._set("starting", "")
 
@@ -214,15 +233,26 @@ class Crawler:
                         s: dict[str, Any]) -> None:
         """Run the batch, polling sessions on their own timer. The status sentence follows every change of level or
         cause. When reading drops below the level the batch started at, the embedded extractions are cancelled and put
-        back to pending, to restart at the new read rate and file count. Api downloads in flight finish."""
+        back to pending, to restart at the new read rate and file count. Api downloads in flight finish. A manual pause
+        cancels every read in flight, puts the jobs back to pending (no attempt counted) and ends the batch."""
         shown = (decision.action, decision.why)
         tasks = {asyncio.create_task(self._process(con, c, readrate, s)): c for c in jobs}
+        paused = asyncio.create_task(self._pause_event.wait())
         try:
             while True:
                 pending = {t for t in tasks if not t.done()}
                 if not pending:
                     break
-                await asyncio.wait(pending, timeout=max(0.01, float(s["sessions_poll_s"])))
+                if not self._manual_pause:
+                    if paused.done():        # paused and resumed before this pass looked: wait for the next pause
+                        paused = asyncio.create_task(self._pause_event.wait())
+                    await asyncio.wait(pending | {paused}, timeout=max(0.01, float(s["sessions_poll_s"])),
+                                       return_when=asyncio.FIRST_COMPLETED)
+                if self._manual_pause:
+                    for t in pending:
+                        t.cancel()
+                    await asyncio.wait(tasks)
+                    break
                 if all(t.done() for t in tasks):
                     break
                 s = settings.all(con)        # a pace changed while the batch runs counts from the next poll
@@ -238,6 +268,7 @@ class Crawler:
                     await asyncio.wait(tasks)
                     break
         finally:
+            paused.cancel()
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -247,6 +278,8 @@ class Crawler:
                     self._claimed.discard(c.item_id)
 
     def _announce(self, decision: Decision) -> None:
+        if self._manual_pause:           # the status keeps saying paused until resume()
+            return
         self._why = decision.why
         self._set("running" if decision.action == "full" else "slowed", REASONS[decision.why])
 
@@ -323,9 +356,13 @@ class Crawler:
 
     @staticmethod
     def _requeue_stale(con: sqlite3.Connection, mine: frozenset[int]) -> int:
-        cutoff = int(time.time() - STALE_RUNNING_S)
-        rows = con.execute("SELECT item_id FROM job WHERE state = 'running' AND updated_at < ?", (cutoff,)).fetchall()
-        stale = [r[0] for r in rows if r[0] not in mine]
+        now = time.time()
+        cutoff = int(now - STALE_RUNNING_S)
+        rows = con.execute("SELECT j.item_id, j.updated_at, i.duration_ms FROM job j JOIN item i ON i.id = j.item_id "
+                           "WHERE j.state = 'running' AND j.updated_at < ?", (cutoff,)).fetchall()
+        # a long title read at the slowest rate legitimately takes longer than the floor: it gets its own limit
+        stale = [r[0] for r in rows if r[0] not in mine
+                 and now - r[1] > extract_limit_s(SLOWEST_RATE, r[2] or 0) + 600.0]
         if not stale:
             return 0          # the usual case: no write lock is taken
         with transaction(con):
@@ -359,7 +396,7 @@ class Crawler:
         """Never raises except to pass a cancellation on: whatever goes wrong is logged and counted against the job."""
         item_id = claim.item_id
         try:
-            row = con.execute("SELECT title, show_title, season, episode, media, sub_detail, "
+            row = con.execute("SELECT title, show_title, season, episode, media, sub_detail, duration_ms, "
                               "(SELECT locations FROM library WHERE id = item.library_id) AS locations "
                               "FROM item WHERE id = ?", (item_id,)).fetchone()
             if row is None:
@@ -461,7 +498,7 @@ class Crawler:
                 from plexiac.plex.sync import path_failure_reason
                 raise RuntimeError(path_failure_reason(self._cfg, mappings, locations))
             data = await self._deps.extract_embedded(path, track["index"], readrate=readrate,
-                                                     timeout_s=EXTRACT_TIMEOUT_S)
+                                                     timeout_s=extract_limit_s(readrate, row["duration_ms"] or 0))
             source = "embedded"
         codec = "srt" if lane == "embedded" else track.get("codec")   # extraction always converts to SRT
         return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source

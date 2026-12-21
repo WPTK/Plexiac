@@ -328,6 +328,8 @@ async def test_the_old_maker_addresses_answer_308_to_the_editor(env):
                           (f"/make/strip?item={item}&t=3300", f"/edit/{item}?t=3300&mode=strip"),
                           (f"/make/clip?item={item}&start=3200&end=5000", f"/edit/{item}?t=3200&end=5000&mode=gif"),
                           (f"/make/clip?item={item}&start=3200", f"/edit/{item}?t=3200&mode=gif"),
+                          (f"/make/clip?item={item}&t=30800&end=34000", f"/edit/{item}?t=30800&end=34000&mode=gif"),
+                          (f"/make/clip?item={item}&t=3200", f"/edit/{item}?t=3200&mode=gif"),
                           (f"/make/meme?item={item}", f"/edit/{item}?mode=meme")):
         r = await client.get(old, follow_redirects=False)
         assert r.status_code == 308 and r.headers["location"] == expected, old
@@ -339,7 +341,8 @@ async def test_the_old_maker_addresses_answer_308_to_the_editor(env):
     assert followed.status_code == 200 and _edit_data(followed.text)["mode"] == "strip"
     clip = await client.get(f"/make/clip?item={item}&start=3200&end=5000", follow_redirects=True)
     assert (_edit_data(clip.text)["mode"], _edit_data(clip.text)["t"], _edit_data(clip.text)["end"]) == ("gif", 3200, 5000)
-
+    old_t = await client.get(f"/make/clip?item={item}&t=3200&end=5000", follow_redirects=True)
+    assert _edit_data(old_t.text)["end"] == 5000, "an old link with t and end opens with its end"
 
 # --- what a saved piece may remember ----------------------------------------------------------------------------
 

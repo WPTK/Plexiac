@@ -138,7 +138,7 @@ def test_a_tap_on_a_chevron_is_one_frame_and_holding_repeats_then_goes_second_by
     assert 60 < ends(page)[0] - 1500 < 160, "and the next tap is the next frame"
     page.locator("[data-gif-step='-1'][data-end=end]").click()
     assert 2696 - 100 < ends(page)[1] < 2696
-    for label in ("Start back one frame", "Start forward one frame", "End back one frame", "End forward one frame"):
+    for label in ("Start back 1 frame", "Start forward 1 frame", "End back 1 frame", "End forward 1 frame"):
         assert page.get_by_role("button", name=label).count() == 1, label
     forward = page.locator("[data-gif-step='1'][data-end=end]").bounding_box()
     page.mouse.move(forward["x"] + forward["width"] / 2, forward["y"] + forward["height"] / 2)
@@ -766,6 +766,25 @@ def test_the_gif_survives_a_second_press_of_make_after_a_change(page_wide, scrat
     assert [k["boxes"][0]["text"] == "again" for k in kept] == [False, True], "each distinct piece is recorded, once"
 
 
+def test_the_length_label_stays_on_one_line_at_320_px(browser, app_url):
+    context = browser.new_context(viewport={"width": 320, "height": 640}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    try:
+        open_gif(page, app_url, t=2000)
+        label = page.locator("#gif-length")
+        expect(label).to_have_text(re.compile(r"^\d+\.\d s$"))
+        line = label.evaluate("(el) => parseFloat(getComputedStyle(el).lineHeight) || el.getBoundingClientRect().height")
+        box = label.bounding_box()
+        assert box["height"] <= line * 1.5, ("the label wraps", box, line)
+        row = page.locator("[data-scrub-gif] .clock").bounding_box()
+        assert box["x"] >= row["x"] - 1 and box["x"] + box["width"] <= row["x"] + row["width"] + 1, "it fits in the row"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "no sideways scroll"
+    finally:
+        context.close()
+
+
+
+
 def test_the_start_can_be_grabbed_at_the_edge_of_the_window_on_a_desktop(page_wide, app_url):
     page = page_wide
     open_gif(page, app_url, t=2000)
@@ -802,3 +821,51 @@ def test_the_limits_answer_arriving_late_leaves_a_gif_being_made_alone(page_wide
     assert len(clips) == 1
     page.unroute("**/api/clip")
     page.unroute("**/api/media/limits")
+
+def test_the_length_is_spoken_once_when_the_changes_settle(page_wide, app_url):
+    page = page_wide
+    open_gif(page, app_url, t=2000)
+    expect(page.locator("#gif-length")).to_have_attribute("aria-live", "off")
+    page.evaluate("""() => { window.__said = [];
+      new MutationObserver(() => { const s = document.getElementById('live').textContent; if (s) window.__said.push(s); })
+        .observe(document.getElementById('live'), { childList: true, characterData: true, subtree: true }); }""")
+    page.locator("#gif-end").focus()
+    for _ in range(6):
+        page.keyboard.press("ArrowRight")
+    last = f"{length_ms(page) / 1000:.1f} seconds"
+    assert page.locator("#gif-length").inner_text() == last.replace("seconds", "s"), "the visible text follows every change"
+    page.wait_for_function("() => window.__said.length > 0")
+    page.wait_for_timeout(900)
+    assert page.evaluate("window.__said") == [last]
+
+
+def test_the_frame_picture_is_hidden_from_assistive_technology_while_the_made_piece_shows(page_wide, scratch_app_url):
+    page = page_wide
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    pic = page.locator("#pic")
+    assert pic.get_attribute("aria-hidden") is None
+    make_and_wait(page)
+    expect(pic).to_have_attribute("aria-hidden", "true")
+    assert pic.get_attribute("tabindex") in (None, "-1")
+    page.locator("#caption").fill("changed")
+    expect(page.locator("#make-gif")).to_be_visible()
+    assert pic.get_attribute("aria-hidden") is None, "the picture comes back when the made piece goes"
+
+def test_a_saved_gif_opened_from_saved_by_clicking_edits_in_gif_mode_with_its_span(page_wide, scratch_app_url):
+    page = page_wide
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    page.locator("#caption").fill("click through")
+    with page.expect_response(lambda r: r.url.endswith("/api/saved") and r.request.method == "POST", timeout=MADE) as saved:
+        page.locator("#make-gif").click()
+    entry = saved.value.json()
+    page.goto(f"{scratch_app_url}/saved", wait_until="domcontentloaded")
+    page.locator(f"a[href$='/saved/{entry['id']}']").click()
+    page.get_by_role("link", name="Edit").click()
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    expect(page.locator("[data-modes] [data-mode=gif]")).to_have_attribute("aria-current", "true")
+    assert ends(page) == (entry["params"]["start"], entry["params"]["end"])
+    expect(page.locator("#caption")).to_have_value("click through")
+    page.evaluate("localStorage.clear()")

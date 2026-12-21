@@ -25,7 +25,7 @@ Conventional Commits, with a sense of humour allowed in the *type* and never in 
 ```
 
 The summary says exactly what changed, in the imperative, under about 72 characters. The scope is the area:
-`search`, `index`, `subtitles`, `ffmpeg`, `meme`, `clip`, `ui`, `plex`, `docker`, `ci`, `docs`.
+`search`, `index`, `subtitles`, `ffmpeg`, `editor`, `saved`, `ui`, `plex`, `docker`, `ci`, `docs`.
 
 Standard types: `feat`, `fix`, `docs`, `style`, `refactor`, `perf`, `test`, `build`, `ci`, `chore`, `revert`.
 
@@ -53,14 +53,46 @@ vibes(ui): tighten result row spacing on narrow screens
 
 A breaking change adds `!` after the scope and a `BREAKING CHANGE:` paragraph in the body.
 
-## Demo data, browser tests and screenshots
+## Where things live
+
+- Pages: `src/plexiac/web/pages_search.py`, `pages_make.py` (the editor), `pages_saved.py`, `pages_admin.py`
+  (Settings, Status, setup) and `pages_network.py` (Settings, Web address). Templates are in `web/templates/`.
+- Styles and scripts: `web/static/css/` and `web/static/js/`. There is no build step and no client framework.
+  `docs/design/m3-web-ui.md` lists every page, template and script.
+- Tests: `tests/test_pages_*.py` and `tests/test_web_*.py` for responses, `tests/browser/` for a real browser (page
+  objects in `pages_*.py`), `tests/security/` for the contract the threat model points at.
+- Settings live in the app, under Settings. Nothing a person can change is read from the environment, and there is
+  no `.env` file. The four install values (two folders, the port, the image tag) are plain lines in `compose.yaml`.
+
+## Checks
+
+Run these before you open a pull request:
 
 ```
 pip install -e ".[dev,browser]"
-python -m playwright install chromium            # or set PLEXIAC_BROWSER_CHANNEL=msedge / chrome to use an installed browser
+ruff check .
+pytest                                   # the default run skips browser tests; some tests need Node and FFmpeg
+pytest -m browser                        # real-browser tests
+python scripts/check_invariants.py       # every threat and invariant points at code and at a test
+python scripts/check_copy.py             # the words on screen against docs/design/copy-rules.md
+python scripts/check_attribution.py --range main..HEAD
+```
+
+Browser tests need a browser: `python -m playwright install chromium`, or set `PLEXIAC_BROWSER_CHANNEL=msedge` or
+`chrome` to use one that is installed.
+
+## Wording
+
+Every string a person sees follows `docs/design/copy-rules.md`: one name for each thing (line, frame, caption, meme,
+strip, GIF, Saved, Filter, Options), short sentences, verb-first buttons. `scripts/check_copy.py` checks what a
+script can check; the rest needs a reader. A string that must break a rule goes in the script's allowlist with a
+reason.
+
+## Demo data and screenshots
+
+```
 python scripts/demo_library.py --data-dir demo-data            # invented shows, subtitles and generated video; needs FFmpeg
 python scripts/demo_library.py --data-dir demo-data --from-dir my-clips   # your own clips with same-name .srt files (+ optional demo.json)
-pytest -m browser                                # real-browser tests (the default `pytest` skips them)
 python scripts/screenshots.py --data-dir demo-data --out shots   # every page, phone and wide, light and dark
 ```
 

@@ -363,7 +363,7 @@ async def test_the_states_that_exist_keep_one_short_line(site):
     con.execute("UPDATE library SET enabled = 0")
     con.commit()
     empty = (await site.get("/search", params={"q": "ships"}, headers=RESULTS)).text
-    assert 'href="/status"' in empty and "Nothing to search yet" in empty and "<img" not in empty
+    assert 'href="/status"' in empty and "Nothing searchable yet" in empty and "<img" not in empty
     con.execute("UPDATE library SET enabled = 1")
     con.commit()
     bad = (await site.get("/search", params=[("q", "ships"), ("f.nonsense", "x")], headers=RESULTS)).text
@@ -471,7 +471,7 @@ async def test_search_output_carries_no_title_facet_but_the_title_filter_still_n
     value = re.search(r'name="f\.title" value="([^"]+)"', shows).group(1)
     narrowed = (await site.get("/api/search", params=[("q", "ships"), ("f.title", value)])).json()
     assert "title" not in plain["facets"] and "title" not in narrowed["facets"]
-    assert set(plain["facets"]) <= set(models.FACETS) - {"title"}
+    assert set(plain["facets"]) == set(models.FACETS) - {"title"}
     assert 0 < narrowed["total_items"] <= plain["total_items"]
 
 

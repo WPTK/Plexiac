@@ -325,7 +325,7 @@ async def test_status_opens_with_one_sentence_a_bar_and_the_reasons_as_links(sit
     assert html.index("Still reading") < html.index("Find a title") < html.index("3 titles not read yet") < html.index("<details")
     assert "1 title has no subtitles" in html and "1 title could not be read" in html
     assert 'href="/status/coverage?state=pending"' in html
-    for word in ("Indexed", "Library coverage", "Recent problems", "Versions", "Sync now", "Clear cache"):
+    for word in ("Indexed", "Library coverage", "Recent problems", "Versions", "Sync now"):
         assert word not in html
     assert "Harbor Lights" in html and "FFmpeg" in html          # the failed item and the version sit inside Details
     assert 'hx-trigger="every 5s"' in html
@@ -384,10 +384,10 @@ async def test_sync_works_as_a_plain_form_and_as_htmx(site):
 
 async def test_empty_the_cache_needs_no_confirmation(site):
     page = (await site.get("/status")).text
-    assert "<dialog" not in page and 'id="btn-clear"' in page and "Empty cache" in page
+    assert "<dialog" not in page and 'id="btn-clear"' in page and "Clear cache" in page
     r = await site.post("/status/cache/clear")
     assert r.status_code == 303 and r.headers["location"].endswith("done=cleared")
-    assert "Cache emptied." in (await site.get(r.headers["location"])).text
+    assert "Cache cleared." in (await site.get(r.headers["location"])).text
 
 
 async def test_find_a_title_says_why_each_title_is_or_is_not_searchable(site):
@@ -510,14 +510,14 @@ async def test_settings_holds_six_things_each_with_its_current_value(site):
     assert "My Server" in html and ">Change</button>" in html
     assert html.count('role="switch"') == 2 and html.count(" checked") == 2
     assert re.search(r'id="pace-normal"[^>]*aria-pressed="true"', html)
-    assert re.search(r'id="size-2000"', html) is None and ">2 GB</button>" in html     # the stored 2000 MB is its own entry
-    assert re.search(r'id="size-other"[^>]*aria-pressed="true"', html)
+    assert re.search(r'id="size-5000"[^>]*aria-pressed="true"', html) and 'id="size-other"' not in html   # the default is the first choice
+    assert re.search(r"<p[^>]*>When Saved is full, the oldest pieces are removed\.</p>", html)
     assert len(THEMES) == 24 == html.count('class="sw"')
     assert re.search(r'id="theme-amber"[^>]*aria-pressed="true"', html)
     for t in THEMES:
         assert f'data-theme="{t.id}"' in html and f'<span class="nm">{t.name}</span>' in html
     assert "0 of 0 titles searchable" in html and 'href="/status"' in html
-    assert "btn main" not in html and "Save" not in re.sub(r"<noscript>.*?</noscript>", "", html, flags=re.S)
+    assert "btn main" not in html and ">Save<" not in re.sub(r"<noscript>.*?</noscript>", "", html, flags=re.S)
     for old in ("Indexing", "Search", "Media", "Appearance", "Files", "restart"):
         assert old not in html
 
@@ -649,7 +649,7 @@ async def test_the_details_hold_the_cache_the_saved_store_the_workers_and_the_ve
     assert re.search(r"<dt>Cache</dt><dd[^>]*>1\.0 MB of 5\.0 GB, 3 frames</dd>", details), details
     assert re.search(r"<dt>Saved</dt><dd[^>]*>[^<]* of [^<]*, \d+ saved</dd>", details), details
     assert re.search(r"<dt>Making</dt><dd[^>]*>2 running, 4 waiting</dd>", details), details
-    assert 'id="btn-sync"' in details and 'id="btn-clear"' in details and "Empty cache" in details
+    assert 'id="btn-sync"' in details and 'id="btn-clear"' in details and "Clear cache" in details
     for row in ("Plexiac", "Python", "SQLite", "FFmpeg"):
         assert f"<dt>{row}</dt>" in details
     for banned in ("Pictures", "picture", "items"):
@@ -723,11 +723,11 @@ async def test_look_saves_the_household_theme_and_the_page_wears_it(site):
 async def test_a_choice_that_is_not_offered_is_refused_and_nothing_is_stored(site, section, field, value):
     before = settings.all(site.app.state.con)
     r = await site.post(f"/settings/{section}", data={field: value})
-    assert r.status_code == 200 and "That choice is not available." in r.text
+    assert r.status_code == 200 and "Choose one of the buttons." in r.text
     page_ok(r.text)
     assert settings.all(site.app.state.con) == before
     htmx = await site.post(f"/settings/{section}", data={field: value}, headers={"hx-request": "true"})
-    assert htmx.status_code == 200 and "That choice is not available." in htmx.text and "<html" not in htmx.text
+    assert htmx.status_code == 200 and "Choose one of the buttons." in htmx.text and "<html" not in htmx.text
     assert settings.all(site.app.state.con) == before
 
 
@@ -754,7 +754,7 @@ async def test_libraries_switch_when_changed(site):
 
 async def test_other_settings_keep_their_values_and_the_api_still_takes_them(site):
     before = settings.all(site.app.state.con)
-    await site.post("/settings/storage", data={"size": "5000"})
+    await site.post("/settings/storage", data={"size": "10000"})
     await site.post("/settings/reading", data={"pace": "fast"})
     changed = {k for k, v in settings.all(site.app.state.con).items() if before[k] != v}
     assert changed == {"saved_cap_mb", "reading_pace"}

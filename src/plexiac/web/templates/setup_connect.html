@@ -19,7 +19,7 @@
 <form class="acts" method="post" action="{{ url('/setup/connect/pin') }}"><button class="btn main" type="submit">Sign in</button></form>
 {% endif %}
 <details{% if manual_open %} open{% endif %}>
-  <summary>Use an address and token</summary>
+  <summary>Connect by address</summary>
   <form class="form" method="post" action="{{ url('/setup/connect/manual') }}">
     <label class="field"><span>Server address</span>
       <input id="m-url" name="url" type="url" inputmode="url" required autocomplete="off" spellcheck="false" value="{{ address }}"{% if errors.url %} aria-invalid="true" aria-describedby="m-url-err"{% endif %}></label>

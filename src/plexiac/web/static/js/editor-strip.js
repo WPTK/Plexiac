@@ -90,10 +90,13 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
     return { t: Math.min(t + 2000, last), caption: "", auto: true };
   }
 
+  let entering = 0;                                 // bumped by enter() and leave(); an await that sees a new value stops
+
   async function add() {
     if (frames.length >= MAX_FRAMES) return;
+    const token = entering;
     const frame = await frameAfter(frames[frames.length - 1].t);
-    if (frames.length >= MAX_FRAMES) return;
+    if (token !== entering || frames.length >= MAX_FRAMES) return;     // the mode was left meanwhile
     frames.push(frame);
     chosen = frames.length - 1;
     render();
@@ -120,8 +123,6 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
     else if (target.dataset.remove !== undefined) remove();
     else if (target.dataset.add !== undefined) add();
   });
-
-  let entering = 0;
 
   return {
     get frames() { return frames; },

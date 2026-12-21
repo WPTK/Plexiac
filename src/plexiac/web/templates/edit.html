@@ -30,9 +30,9 @@
     </figure>
     <div class="scrub" data-scrub>
       <div class="clock"><span class="grp">
-        <button class="step" type="button" data-step="-1" aria-label="Back one frame">{{ icon("chevron-left") }}</button>
+        <button class="step" type="button" data-step="-1" aria-label="Back 1 frame">{{ icon("chevron-left") }}</button>
         <output id="clock" aria-hidden="true">{{ data.t|mmss(tenths=True) }}</output>
-        <button class="step" type="button" data-step="1" aria-label="Forward one frame">{{ icon("chevron-right") }}</button>
+        <button class="step" type="button" data-step="1" aria-label="Forward 1 frame">{{ icon("chevron-right") }}</button>
       </span></div>
       <div class="track" id="track">
         <div class="thumbs" id="thumbs"></div>
@@ -43,15 +43,15 @@
     <div class="scrub" data-scrub-gif hidden>
       <div class="clock two">
         <span class="grp">
-          <button class="step" type="button" data-end="start" data-gif-step="-1" aria-label="Start back one frame">{{ icon("chevron-left") }}</button>
+          <button class="step" type="button" data-end="start" data-gif-step="-1" aria-label="Start back 1 frame">{{ icon("chevron-left") }}</button>
           <output id="gif-start-clock" aria-hidden="true"></output>
-          <button class="step" type="button" data-end="start" data-gif-step="1" aria-label="Start forward one frame">{{ icon("chevron-right") }}</button>
+          <button class="step" type="button" data-end="start" data-gif-step="1" aria-label="Start forward 1 frame">{{ icon("chevron-right") }}</button>
         </span>
-        <output class="len" id="gif-length"></output>
+        <output class="len" id="gif-length" aria-live="off"></output>
         <span class="grp">
-          <button class="step" type="button" data-end="end" data-gif-step="-1" aria-label="End back one frame">{{ icon("chevron-left") }}</button>
+          <button class="step" type="button" data-end="end" data-gif-step="-1" aria-label="End back 1 frame">{{ icon("chevron-left") }}</button>
           <output id="gif-end-clock" aria-hidden="true"></output>
-          <button class="step" type="button" data-end="end" data-gif-step="1" aria-label="End forward one frame">{{ icon("chevron-right") }}</button>
+          <button class="step" type="button" data-end="end" data-gif-step="1" aria-label="End forward 1 frame">{{ icon("chevron-right") }}</button>
         </span>
       </div>
       <div class="track" id="gif-track">

@@ -385,11 +385,12 @@ docker compose logs --tail 40
 ### 6. The disk is full
 
 **Cause.** The data folder grows with the index, the picture cache (limited by default
-to 5000 MB), and your saved gallery (limited to 2000 MB by default). If the disk holding it is full, saving and new
+to 5000 MB), and everything you make, kept in Saved (limited to 5000 MB by default). When Saved reaches its limit, the oldest
+pieces are removed to make room, where earlier releases refused a new piece instead. If the disk holding it is full, new
 pictures fail.
 
 **Fix.** Free some space on that disk. Then, under **Settings, Media**, lower **Picture cache size**, and press
-**Clear cache** on **Status**. Saved pictures are kept until you delete them from the gallery.
+**Clear cache** on **Status**. To keep more in Saved, raise its limit under **Settings, Storage**; to keep less, lower it there.
 
 ### 7. The picture cache keeps filling up (the cache cap)
 

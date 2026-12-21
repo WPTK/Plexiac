@@ -283,7 +283,7 @@ def _to_editor(request: Request, mode: str, item: int | None, t: int | None, sta
     if item is None or item < 1:
         return RedirectResponse(url(request, "/"), status_code=303)
     at = start if start is not None else t
-    query = urlencode({k: v for k, v in (("t", at), ("end", end if start is not None else None), ("mode", mode))
+    query = urlencode({k: v for k, v in (("t", at), ("end", end), ("mode", mode))
                        if v is not None})
     return RedirectResponse(f"{url(request, '/edit/' + str(item))}?{query}", status_code=308)
 

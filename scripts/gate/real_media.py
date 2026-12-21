@@ -65,7 +65,8 @@ EXPECTED_STRATA = {"kind": ["movie", "episode"], "resolution": ["SD", "720p", "1
                    "hdr": ["SDR", "HDR", "Dolby Vision"]}
 SAMPLE_DIMS = ("library_id", "kind", "resolution", "hdr", "sub_source", "sub_state")
 TECH_DIMS = ("container", "video_codec", "height", "interlaced")     # used only when the item API exposes them
-LEGIT_4XX = [re.compile(p, re.I) for p in (r"not available", r"no video", r"no such item")]
+# shortcut: refusals are recognised by their sentence because the API sends no error code; match codes when it does.
+LEGIT_4XX = [re.compile(p, re.I) for p in (r"file for this title is missing", r"no video", r"title is gone")]
 NONSENSE = "qzxjvkwplm"
 SEARCH_SHAPE_MODES = {"exact", "corrected", "near", "none"}
 STILL_STATES = ("idle", "paused", "stopped")      # states in which no job changes hands

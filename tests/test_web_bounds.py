@@ -110,7 +110,7 @@ async def test_settings_numbers_that_are_not_finite_are_a_message(env):
     for raw in ("inf", "nan", "-inf", "1e999"):
         r = await client.post("/settings/storage", data={"size": raw})
         assert r.status_code < 500, raw
-        assert "That choice is not available." in r.text, raw
+        assert "Choose one of the buttons." in r.text, raw
 
 
 # ---- S2: params of a saved entry ----------------------------------------------------------------------------------

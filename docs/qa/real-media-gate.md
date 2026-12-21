@@ -97,7 +97,7 @@ with the reason). Only `fail` fails the gate. A budget with nothing to measure i
    the sample has one, a 2160p item. The container's magic bytes must match the format, the file must be complete and
    its size plausible (1 KB to 64 MB).
 7. **Responses.** Any 5xx fails (`no_5xx`). Any 4xx fails (`no_unexplained_4xx`) unless the error text names a cause
-   the gate recognises for that item: the file is gone ("not available"), the item has no video, or the item no longer
+   the gate recognises for that item: the file is missing, the title has no video, or the title no longer
    exists. Those are listed in the scorecard under `legit_4xx`.
 8. **Container** (`--container`). `container_stable` fails on a restart, an out-of-memory kill or a health state other
    than healthy.

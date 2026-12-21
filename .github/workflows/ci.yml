@@ -61,7 +61,7 @@ jobs:
     # the ones that ship.
     container: python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
     steps:
-      - name: Install FFmpeg and git
+      - name: Install FFmpeg, git and Node
         run: apt-get update && apt-get install -y --no-install-recommends ffmpeg git nodejs
       - uses: actions/checkout@v7.0.1
       - name: Let git read the checkout inside the container (the attribution test runs git)
