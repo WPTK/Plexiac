@@ -6,6 +6,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+## 2026.12.21.8658a5ae8b43 (2026-12-21)
+
 ### Fixed
 
 - On a phone the caption box and the buttons stay with the picture, and only the script scrolls under them.
