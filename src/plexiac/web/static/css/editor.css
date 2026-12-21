@@ -18,7 +18,8 @@
   .clock.two { justify-content: space-between; }
   .clock .grp { display: inline-flex; align-items: center; }
   .clock output { min-width: 62px; text-align: center; font-weight: var(--fw-2); font-variant-numeric: tabular-nums; }
-  .clock .len { min-width: 0; font-weight: var(--fw-1); color: var(--muted); }
+  .clock .len { min-width: 0; flex: none; white-space: nowrap; font-weight: var(--fw-1); color: var(--muted); }
+  @media (max-width: 380px) { .clock.two output:not(.len) { min-width: 46px; } }
   .step { display: grid; place-items: center; width: 44px; height: 40px; border: 0; border-radius: 8px;
     background: none; color: var(--muted); cursor: pointer; flex: none; }
   .track { position: relative; height: 52px; margin: 2px var(--space-2) var(--space-1); border-radius: 6px; }

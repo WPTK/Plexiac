@@ -708,3 +708,20 @@ def test_the_gif_survives_a_second_press_of_make_after_a_change(page_wide, app_u
     make_and_wait(page)
     assert page.locator("#made").get_attribute("src") != first
     assert saved_entries(page, app_url) is not None
+
+
+def test_the_length_label_stays_on_one_line_at_320_px(browser, app_url):
+    context = browser.new_context(viewport={"width": 320, "height": 640}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    try:
+        open_gif(page, app_url, t=2000)
+        label = page.locator("#gif-length")
+        expect(label).to_have_text(re.compile(r"^\d+\.\d s$"))
+        line = label.evaluate("(el) => parseFloat(getComputedStyle(el).lineHeight) || el.getBoundingClientRect().height")
+        box = label.bounding_box()
+        assert box["height"] <= line * 1.5, ("the label wraps", box, line)
+        row = page.locator("[data-scrub-gif] .clock").bounding_box()
+        assert box["x"] >= row["x"] - 1 and box["x"] + box["width"] <= row["x"] + row["width"] + 1, "it fits in the row"
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth"), "no sideways scroll"
+    finally:
+        context.close()
