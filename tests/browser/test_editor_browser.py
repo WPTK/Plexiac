@@ -376,7 +376,7 @@ def test_the_strip_has_twelve_frames_a_head_and_a_range_that_reads_out_the_time(
     head = page.locator("#head")
     assert float(head.evaluate("el => el.style.getPropertyValue('--x')")) > 0
     styled = page.locator("[style]").evaluate_all("els => els.map((el) => el.getAttribute('style'))")
-    assert len(styled) <= 2 and all(re.fullmatch(r"\s*--[a-z]+:[^;]*;?\s*", s) for s in styled), styled   # custom properties only: the head, the pinned height
+    assert len(styled) <= 3 and all(re.fullmatch(r"\s*--[a-z-]+:[^;]*;?\s*", s) for s in styled), styled   # custom properties only: the head, the pinned height, the tallest picture
 
 
 def test_keys_on_the_scrubber_arrows_page_home_end(page_wide, app_url):

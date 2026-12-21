@@ -101,6 +101,7 @@
   .script button { display: flex; align-items: baseline; gap: var(--space-3); width: 100%; min-height: 44px;
     padding: 11px var(--space-4); border: 0; background: none; text-align: left; line-height: 1.35; cursor: pointer;
     outline-offset: -2px; }
+  .script button span { min-width: 0; overflow-wrap: anywhere; }
   .script time { flex: none; width: 38px; font-size: var(--fs-1); color: var(--muted); font-variant-numeric: tabular-nums; }
   .script .cur { background: var(--surface); font-weight: var(--fw-2); }
 
@@ -138,28 +139,35 @@
     .bar.edit .btn.quiet { padding: 0 var(--space-1); }
   }
 
-  /* a short window (landscape, 200 % zoom): the stage scrolls with the page so nothing sits under it */
-  @media (max-width: 999px) and (max-height: 520px) {
+  /* narrower than about 280 px (200 % zoom on a small phone): the modes go on a second line, so Back and Random stay reachable */
+  @media (max-width: 279.98px) {
+    .editor { --bar: 112px; }
+    .bar.edit { flex-wrap: wrap; row-gap: 0; }
+    .bar.edit .tabs { order: 3; flex: 1 0 100%; justify-content: center; }
+  }
+
+  /* one column and under 640 px high (landscape, 200 % zoom, small phones): nothing is pinned, the stage scrolls with the page */
+  @media (max-width: 999px) and (max-height: 639.98px) {
     .stage { position: static; }
   }
 
   /* one column, 640 px or taller: the picture, the scrubber, the caption and the buttons stay; the script scrolls under them.
-     --pin is the height of that block, set by editor.js, so a line the script scrolls to lands below it. */
+     --pin is the height of that block and --pic-fit the tallest the picture may be, both set by editor.js: the block
+     never scrolls or clips inside itself, the picture gives way so three rows of the script always show under it. */
   @media (max-width: 999px) and (min-height: 640px) {
-    /* Never taller than the window: a line of the script always shows below it, and a block that would be taller
-       (four frames, a long caption, an error line) scrolls inside itself, so the buttons can always be reached. */
-    .pin { display: block; position: sticky; top: 60px; z-index: 1; background: var(--bg);
-      max-height: calc(100dvh - 60px - 64px); overflow: hidden auto; overscroll-behavior: contain; }
+    .pin { display: block; position: sticky; top: var(--bar, 60px); z-index: 1; background: var(--bg); }
     .pin .stage { position: static; }
+    .pin figure.pic { max-height: min(34dvh, var(--pic-fit, 34dvh)); }
     .pin .cap textarea { max-height: calc(3lh + 22px); overflow-y: auto; }      /* three lines, then it scrolls */
-    .script li { scroll-margin-block-start: calc(60px + var(--pin, 34dvh) + var(--space-2)); }
+    .script li { scroll-margin-block-start: calc(var(--bar, 60px) + var(--pin, 34dvh) + var(--space-2)); }
   }
 
-  /* on a phone the keyboard takes the room: the stage stops sticking and the picture gives height back */
+  /* on a phone the keyboard takes the room: the stage stops sticking and the picture gives height back.
+     editor.js sets data-typing on the editor while the caption has focus (and a little after, see there). */
   @media (max-width: 999px) {
-    .editor:has(.cap textarea:focus) .pin { position: static; }
-    .editor:has(.cap textarea:focus) .stage { position: static; }
-    .editor:has(.cap textarea:focus) figure.pic { max-height: 24dvh; }
+    .editor[data-typing] .pin { position: static; }
+    .editor[data-typing] .stage { position: static; }
+    .editor[data-typing] .pin figure.pic, .editor[data-typing] figure.pic { max-height: 24dvh; }
   }
 
   @media (min-width: 1000px) {
