@@ -6,6 +6,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+## 2026.12.21.ad42335329ec (2026-12-21)
+
 ### Added
 
 - Optional share links, off by default. With the five **Links** boxes of Settings, Web address filled in, **Copy link**

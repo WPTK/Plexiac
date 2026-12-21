@@ -1,11 +1,12 @@
 # Plexiac project state
 
-Last updated: 2026-12-20. **All four milestones are merged, two versions are released, and the first deployment
-is running.** M1 (index and search), M2 (media pipeline), M3 (web interface, memory-weighted FFmpeg admission, the
-2 GB container gate) and M4 (compose file, release workflow, install guide) are on `main`. Releases:
-`2026.12.20.4e27f5319647` and `2026.12.20.a782dc938b44`. The QA hardening plan is the work in progress (milestone
-"QA Hardening", issues #69 to #78). Host-specific facts and raw benchmark data stay in the untracked `.local/`
-folder.
+Last updated: 2026-12-21. **Five milestones are merged, four versions are released, and the deployment runs the
+latest one.** M1 (index and search), M2 (media pipeline), M3 (web interface, memory-weighted FFmpeg admission, the
+2 GB container gate), M4 (compose file, release workflow, install guide) and M5 (the rebuilt interface, three reading
+speeds, settings in the app) are on `main`. Releases: `2026.12.20.4e27f5319647`, `2026.12.20.a782dc938b44`,
+`2026.12.20.d4f91d5389de` and `2026.12.21.ad42335329ec`. Next: optional share links (issue #88), then the rest of the
+QA hardening plan (milestone "QA Hardening", issues #72 to #77). Host-specific facts and raw benchmark data stay in
+the untracked `.local/` folder.
 
 ## Decisions
 
@@ -207,14 +208,15 @@ What generated test media and the demo library did not show, and the deployment 
 The lane that reads subtitles inside video files is bounded by how fast whole files can be read, not by the number
 of workers: raising the workers from 2 to 6 changed nothing. Options are in issue #80.
 
-## Interface simplification (next, milestone M5)
+## Interface simplification (done, milestone M5, release 2026.12.21.ad42335329ec)
 
 The owner's verdict on the first interface: too complicated, too much text, too many buttons and menus, and the
-frame stepping should be one slider. Issue #81 holds the measured comparison with the reference site and the plan:
-results as a wall of frames, one editor in place of three makers, one scrubber over a short strip of frames, options
-chosen by the app and tucked behind one word, and a copy pass with countable rules. Nothing is built until the owner
-has picked from rendered mock-ups. Hardening waves 2 and 3 wait behind it. The accessibility and reflow checks
-written in wave 1 land with the new pages: on the first interface they fail on screens the redesign removes.
+frame stepping should be one slider. Issue #81 holds the measured comparison with the reference site, the plan and
+the counts of the result. As built: results are a wall of frames; one editor at `/edit/{item}` replaces the scene
+page and the three makers, with one scrubber over a short strip of frames and the rest behind Options; everything
+made is kept in Saved; every string follows countable copy rules checked by `scripts/check_copy.py`. Reading has
+three speeds and never stops by itself (#86), and there is no `.env` file (#87). It was merged as nine stacked pull
+requests (#85, #89, #90, #95, #96, #91, #92, #93, #94). What was left over is in issue #97.
 
 ## QA hardening plan
 
@@ -222,7 +224,7 @@ written in wave 1 land with the new pages: on the first interface they fail on s
 |---|---|---|
 | 2 GB container gate and memory-weighted FFmpeg admission | #53 | done |
 | Security contract: threat model and invariants with an executable check | #69 | done |
-| Browser suite in WebKit, axe, reflow | #70 | written; lands with the new interface, whose pages it checks |
+| Browser suite in WebKit, axe, reflow | #70 | done |
 | Real-media gate: a scorecard from a running instance | #71 | done |
 | Property tests | #72 | not started |
 | Nightly fuzz and soak run | #73 | not started |
