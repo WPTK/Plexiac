@@ -438,8 +438,9 @@ the file and says **Link copied**; pressing it again copies the same address and
 the Remove step on the piece's page, or the automatic clean-up that removes the oldest pieces when Saved is full. Each
 removal puts the file's name on a list in the same step, and Plexiac then deletes the file from the bucket in the
 background. A bucket that does not answer never holds up the page; the name stays on the list until the delete works.
-A removed piece's link stops working within about 5 minutes, not at once, because the Worker's answers are kept for
-that long.
+A removed piece's link stops working once its object has been deleted. That happens in the background, within moments,
+when the bucket answers. A copy already fetched can still be served from a cache for up to about 5 minutes, and for
+longer in a browser that already holds it. If the bucket cannot be reached, the link keeps working until it can.
 
 **Keep backups private.** Plexiac keeps the secret key in its database in plain text, because it has to sign each
 upload with it. A backup of the data folder therefore holds the key; keep those backups where only you can read them.
