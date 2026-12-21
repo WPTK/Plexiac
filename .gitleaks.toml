@@ -1,0 +1,7 @@
+# Secret scanning rules: the scanner's defaults, plus one value that is not a secret.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "The example secret key printed in the AWS Signature Version 4 documentation, used as a known answer in tests/test_links.py"
+regexes = ['''wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY''']
