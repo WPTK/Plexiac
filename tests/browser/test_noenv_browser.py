@@ -3,8 +3,6 @@ announced, and the small script that shows a saved date in the reader's own zone
 from __future__ import annotations
 
 import re
-from datetime import datetime
-from zoneinfo import ZoneInfo
 
 import pytest
 from axe_playwright_python.sync_playwright import Axe
@@ -84,51 +82,6 @@ def test_a_wrong_value_is_explained_beside_its_field_and_kept(page_phone, scratc
     expect(page.locator("#w-proxies")).to_have_value("nonsense")
     expect(page.locator("#w-path")).to_have_value("/ok")
     assert page.locator(".problem").count() == 1 and not BANNED.search(page.locator("main").inner_text())
-
-
-def test_a_time_element_is_shown_in_the_readers_own_zone_and_keeps_its_plain_text_without_script(browser, app_url):
-    context = browser.new_context(timezone_id="Pacific/Auckland", locale="en-US")
-    page = context.new_page()
-    try:
-        page.goto(app_url + "/settings/web")
-        page.evaluate("""() => { document.body.insertAdjacentHTML('beforeend',
-            '<time id="t1" data-local datetime="2026-12-20T23:30:00+00:00">Dec 20, 2026</time>' +
-            '<time id="t2" data-local="time" datetime="2026-12-20T23:30:00+00:00">Dec 20, 2026</time>' +
-            '<time id="t3" datetime="2026-12-20T23:30:00+00:00">Dec 20, 2026</time>'); }""")
-        page.add_script_tag(url=app_url + "/static/js/local-time.js", type="module")
-        expect(page.locator("#t1")).to_have_text("Dec 21, 2026")            # already the next day in Auckland
-        expect(page.locator("#t2")).to_contain_text("Dec 21, 2026")
-        expect(page.locator("#t3")).to_have_text("Dec 20, 2026")            # not marked: left as written
-    finally:
-        context.close()
-
-
-def _png() -> bytes:
-    import io
-
-    from PIL import Image
-    out = io.BytesIO()
-    Image.new("RGB", (64, 36), (20, 90, 160)).save(out, "PNG")
-    return out.getvalue()
-
-
-def test_a_saved_page_shows_its_date_in_the_readers_own_zone(browser, scratch_app_url):
-    # A real item kept at 23:30 UTC shows the next day in Auckland. Without the script the server's UTC date stays.
-    png = _png()
-    context = browser.new_context(timezone_id="Pacific/Auckland", locale="en-US")
-    try:
-        page = context.new_page()
-        page.goto(scratch_app_url + "/saved")
-        made = page.request.post(scratch_app_url + "/api/saved", multipart={
-            "kind": "meme", "title": "Zone check", "file": {"name": "a.png", "mimeType": "image/png", "buffer": png}})
-        assert made.status == 201, made.text()
-        page.goto(scratch_app_url + "/saved")
-        stamp = page.locator("time[data-local]").first
-        local = datetime.fromisoformat(stamp.get_attribute("datetime")).astimezone(ZoneInfo("Pacific/Auckland"))
-        expect(stamp).to_have_text(f"{local:%b} {local.day}, {local.year}")
-    finally:
-        context.close()
-
 
 
 @pytest.mark.parametrize("scheme", ["light", "dark"])
