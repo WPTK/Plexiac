@@ -6,6 +6,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+## 2026.12.21.ad42335329ec (2026-12-21)
+
 ### Added
 
 - **A new interface.** Search is one box, and results are pictures with the line under the frame. A new editor at
