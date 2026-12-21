@@ -74,7 +74,7 @@ jobs:
   browser:
     name: browser tests
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30      # the suite takes about 19 minutes; the limit is there to stop a run that hangs
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -86,12 +86,12 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install -e ".[dev,browser]"
       - run: python -m playwright install --with-deps chromium
-      - run: pytest -m browser -q -o faulthandler_timeout=300
+      - run: pytest -m browser -q
 
   webkit:
     name: browser tests (WebKit)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 35      # about 24 minutes; see the note on the Chromium job
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -106,7 +106,8 @@ jobs:
       - name: The same suite in WebKit (tests marked chromium_only are skipped with their reason)
         env:
           PLEXIAC_BROWSER_ENGINE: webkit
-        run: pytest -m browser -q -rs -o faulthandler_timeout=300
+          PLEXIAC_TEST_TRACE: "1"      # one line as each test starts, so the log of a run that hangs names the test
+        run: pytest -m browser -q -rs
 
   image:
     name: container build

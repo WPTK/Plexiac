@@ -34,9 +34,21 @@ def engine_name() -> str:
     return (os.environ.get("PLEXIAC_BROWSER_ENGINE") or "chromium").strip().lower()
 
 
+_trace = None      # the terminal reporter, when PLEXIAC_TEST_TRACE is set
+
+
 def pytest_configure(config):
+    global _trace
     config.addinivalue_line(
         "markers", "chromium_only(reason): depends on something Chromium-specific; skipped under another engine")
+    if os.environ.get("PLEXIAC_TEST_TRACE"):
+        _trace = config.pluginmanager.get_plugin("terminalreporter")
+
+
+def pytest_runtest_logstart(nodeid):
+    """With PLEXIAC_TEST_TRACE set, one line as each test starts: the log of a run that hangs then names the test."""
+    if _trace is not None:
+        _trace.write_line(f"start {nodeid}")
 
 
 def pytest_collection_modifyitems(items):
