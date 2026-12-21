@@ -343,7 +343,7 @@ async def test_a_refused_address_causes_no_request_to_it(tmp_path: Path) -> None
 
 # T11 and the "nothing else leaves the machine" invariants ------------------------------------------------------------
 
-HTTP_CLIENTS = {"httpx", "requests", "aiohttp", "urllib3", "http.client", "urllib.request", "socket", "ftplib", "smtplib",
+HTTP_CLIENTS = {"httpx", "httpcore", "requests", "aiohttp", "urllib3", "http.client", "urllib.request", "socket", "ftplib", "smtplib",
                 "telnetlib", "websockets", "websocket"}
 
 
@@ -358,7 +358,8 @@ def _imports(tree: ast.AST) -> set[str]:
     return out
 
 
-NETWORK_FILES = ("plex/", "media/links.py")     # the Plex client, and the optional share-link upload (T19)
+# The Plex client, and the optional share-link upload with its time-limited transport (T19).
+NETWORK_FILES = ("plex/", "media/links.py", "media/linknet.py")
 
 
 def test_only_the_plex_package_and_the_link_upload_import_a_network_library() -> None:
