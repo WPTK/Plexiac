@@ -101,6 +101,22 @@ def test_a_refused_address_is_explained_beside_its_field_and_keeps_what_was_type
 @pytest.mark.parametrize("state", ["saved", "refused"])
 def test_the_links_states_pass_axe_and_reflow(browser, scratch_app_url, scheme, state):
     """Links on (saved, a secret stored) and a refused address, at phone, desktop and 320 px wide."""
+    try:
+        _links_states_pass_axe_and_reflow(browser, scratch_app_url, scheme, state)
+    finally:                                                     # leave the shared server with links off, pass or fail
+        context = browser.new_context()
+        try:
+            page = context.new_page()
+            page.goto(scratch_app_url + "/settings/web")
+            forget = page.get_by_role("button", name="Forget secret")
+            if forget.count():
+                forget.click()
+                page.wait_for_load_state("networkidle")
+        finally:
+            context.close()
+
+
+def _links_states_pass_axe_and_reflow(browser, scratch_app_url, scheme, state):
     for size, mobile in ((PHONE, True), (WIDE, False), ({"width": 320, "height": 640}, True)):
         options = {"viewport": size, "color_scheme": scheme, "device_scale_factor": 1}
         if mobile:
@@ -127,13 +143,17 @@ def test_the_links_states_pass_axe_and_reflow(browser, scratch_app_url, scheme, 
                     assert box.bounding_box()["height"] >= 44, box.inner_text()
         finally:
             context.close()
-    if state == "saved":                                         # leave the shared server with links off
-        page = browser.new_context().new_page()
-        page.goto(scratch_app_url + "/settings/web")
-        page.get_by_role("button", name="Forget secret").click()
 
 
 # --- the copy-link action ----------------------------------------------------------------------------------------
+
+# Replaces the clipboard before any script runs: every text written is recorded, so no engine needs a permission.
+CLIPBOARD_STUB = """
+window.__copied = [];
+Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+    writeText: (text) => { window.__copied.push(text); return Promise.resolve(); } } });
+"""
+
 
 @pytest.fixture(scope="module")
 def link_site(tmp_path_factory):
@@ -153,7 +173,6 @@ def link_site(tmp_path_factory):
         yield base, made.json()["id"], bucket
 
 
-@pytest.mark.chromium_only("the clipboard permissions are a Chromium context option")
 def test_copy_link_is_left_out_where_the_browser_cannot_write_to_the_clipboard(browser, link_site):
     base, _, _ = link_site
     context = browser.new_context()
@@ -168,9 +187,9 @@ def test_copy_link_is_left_out_where_the_browser_cannot_write_to_the_clipboard(b
 
 def test_copy_link_makes_the_link_once_copies_it_and_says_so(browser, link_site):
     base, saved_id, bucket = link_site
-    context = browser.new_context(permissions=["clipboard-read", "clipboard-write"], viewport={"width": 390, "height": 844},
-                                  has_touch=True, is_mobile=True)
+    context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     page = context.new_page()
+    page.add_init_script(CLIPBOARD_STUB)
     guard = Guard(page)
     try:
         page.goto(base + "/settings")
@@ -181,21 +200,21 @@ def test_copy_link_makes_the_link_once_copies_it_and_says_so(browser, link_site)
         assert page.evaluate("window.__share.canCopyShareLink()") is True
         done = page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})")
         assert done is True
-        copied = page.evaluate("navigator.clipboard.readText()")
+        recorded = page.evaluate("window.__copied")
+        assert len(recorded) == 1, recorded
+        copied = recorded[0]
         assert re.fullmatch(re.escape(PUBLIC) + r"/(?:[A-Z][a-z]+){2}[0-9a-z]{8}\.gif", copied), copied
         expect(page.locator("#live")).to_have_text("Link copied")
         expect(page.locator("#send-error")).to_be_hidden()
         assert len(bucket.objects) == 1 and copied.rsplit("/", 1)[1].lower() in bucket.objects
         uploads = len(bucket.requests)
-        page.evaluate("navigator.clipboard.writeText('')")
         assert page.evaluate(f"window.__share.copyShareLink({saved_id})") is True
-        assert page.evaluate("navigator.clipboard.readText()") == copied and len(bucket.requests) == uploads   # nothing uploaded twice
+        assert page.evaluate("window.__copied") == [copied, copied] and len(bucket.requests) == uploads   # nothing uploaded twice
     finally:
         context.close()
     guard.check()
 
 
-@pytest.mark.chromium_only("the clipboard permissions are a Chromium context option")
 def test_a_failed_upload_puts_one_sentence_in_the_error_line_and_says_nothing_was_copied(browser, tmp_path_factory):
     bucket = FakeBucket()
     bucket.down = True
@@ -209,8 +228,9 @@ def test_a_failed_upload_puts_one_sentence_in_the_error_line_and_says_nothing_wa
                                                 "links_secret": BUCKET_SECRET, "links_public_url": PUBLIC}).raise_for_status()
         saved_id = httpx.post(base + "/api/saved", data={"kind": "clip", "title": "A GIF", "params": "{}"},
                               files={"file": ("a.gif", gif_bytes(), "image/gif")}).json()["id"]
-        context = browser.new_context(permissions=["clipboard-read", "clipboard-write"])
+        context = browser.new_context()
         page = context.new_page()
+        page.add_init_script(CLIPBOARD_STUB)
         page.on("console", lambda m: None)          # the failed request is expected to log a 502 in the console
         try:
             page.goto(base + "/settings")
@@ -218,16 +238,16 @@ def test_a_failed_upload_puts_one_sentence_in_the_error_line_and_says_nothing_wa
                 window.__share = await import("/static/js/share.js");
                 const p = document.createElement("p"); p.id = "send-error"; p.hidden = true; document.body.append(p);
             }""")
-            page.evaluate("navigator.clipboard.writeText('before')")
             assert page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})") is False
             error = page.locator("#send-error")
             expect(error).to_be_visible()
             expect(error).to_have_text("Could not reach the bucket.")
             assert page.evaluate("document.getElementById('live').textContent") != "Link copied"
-            assert page.evaluate("navigator.clipboard.readText()") == "before"
+            assert page.evaluate("window.__copied") == []          # nothing was copied
             bucket.down = False                                    # and the next press works and clears the line
             assert page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})") is True
             expect(error).to_be_hidden()
+            assert len(page.evaluate("window.__copied")) == 1
         finally:
             context.close()
 

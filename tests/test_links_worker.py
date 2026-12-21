@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -90,6 +91,8 @@ MISSING = [
 @pytest.fixture(scope="module")
 def answers(tmp_path_factory) -> dict:
     if shutil.which("node") is None:
+        if os.environ.get("CI"):
+            pytest.fail("node is not installed, and CI must run the Worker tests")
         pytest.skip("node is not installed")
     folder = tmp_path_factory.mktemp("worker")
     module = folder / "worker.mjs"                       # a copy with a module extension, whatever Node's default is
