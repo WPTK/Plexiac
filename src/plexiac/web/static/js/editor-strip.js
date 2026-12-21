@@ -15,9 +15,9 @@ const THUMB_HEIGHT = 120;
 
 const middle = (line) => Math.round((line.start_ms + line.end_ms) / 2);
 
-export function createStrip({ panels, data, href, state, script, renderer, ctx, onChoose, initial = [] }) {
+export function createStrip({ panels, data, href, state, script, renderer, ctx, onChoose, initial = [], initialChosen = 0 }) {
   let frames = initial.map((f) => ({ t: f.t, caption: f.caption ?? "", auto: false }));
-  let chosen = 0;
+  let chosen = initialChosen < frames.length ? initialChosen : 0;
 
   const thumb = (t) => href(`/api/frame?item=${data.item.id}&t=${Math.round(t)}&h=${THUMB_HEIGHT}&accurate=false`);
 
@@ -80,8 +80,11 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
 
   /** The frame for the line after the one at `t`: its middle and its words; with no next line, two seconds on. */
   async function frameAfter(t) {
-    const line = script.lineAt(t);
-    const next = line ? await script.lineAfter(line.seq) : await script.lineStartingAfter(t);
+    let next = null;
+    try {
+      const line = script.lineAt(t);
+      next = line ? await script.lineAfter(line.seq) : await script.lineStartingAfter(t);
+    } catch { /* the script could not be read: the frame is two seconds on, with no words */ }
     if (next) return { t: middle(next), caption: captionFromLine(next.text), auto: true };
     const last = data.item.duration_ms > 0 ? data.item.duration_ms - 1 : Infinity;
     return { t: Math.min(t + 2000, last), caption: "", auto: true };
@@ -118,13 +121,19 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
     else if (target.dataset.add !== undefined) add();
   });
 
+  let entering = 0;
+
   return {
     get frames() { return frames; },
     get chosen() { return chosen; },
     /** Open the mode: the frames it had, with the chosen one taken from the editor; the first time, this line and the next. */
     async enter() {
+      const token = ++entering;
       if (!frames.length) {
-        frames = [{ t: state.t, caption: state.caption, auto: state.captionAuto }, await frameAfter(state.t)];
+        const first = { t: state.t, caption: state.caption, auto: state.captionAuto };
+        const second = await frameAfter(state.t);
+        if (token !== entering) return;             // the mode was left while the next line was fetched
+        frames = [first, second];
         chosen = 0;
       } else {
         frames[chosen] = { t: state.t, caption: state.caption, auto: state.captionAuto };
@@ -133,6 +142,7 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
       render();
     },
     leave() {
+      entering++;
       panels.hidden = true;
       renderer.drop();
     },
