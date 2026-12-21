@@ -5,6 +5,7 @@ import { fetchText } from "./net.js";
 import { announce } from "./ui.js";
 import "./share.js";                              // wires the send row of the page of one piece
 
+const MAX_LOADS = 30;                             // as MAX_THROUGH_PAGES in pages_saved.py
 const wall = document.getElementById("wall");
 const error = document.getElementById("more-error");
 
@@ -38,6 +39,14 @@ document.addEventListener("click", async (event) => {
       more.removeAttribute("aria-busy");
     } else {
       more.remove();                              // it had focus: focus moves to the first new cell below
+    }
+    // The address now says how many loads are shown, replacing the entry (no new one), so Back to this page draws them all.
+    const loads = Number(wall.dataset.loads || 1) + 1;
+    wall.dataset.loads = String(loads);
+    if (loads <= MAX_LOADS) {
+      const here = new URL(location.href);
+      here.searchParams.set("page", String(loads));
+      history.replaceState(history.state, "", here);
     }
     cells[0]?.querySelector("a")?.focus();
   } catch (e) {

@@ -101,3 +101,43 @@ def test_the_portrait_piece_keeps_its_layout(browser, saved_app_url):
         assert page.locator("a[data-open-sheet=remove]").evaluate(INSIDE)
     finally:
         context.close()
+
+
+def test_back_from_a_piece_of_the_second_load_shows_both_loads_again(browser, saved_app_url):
+    context, page = new_page(browser, (1100, 800), touch=False)
+    try:
+        page.goto(saved_app_url + "/", wait_until="domcontentloaded")
+        clear(page)
+        ids = [make(page, title=f"P{i}", caption=f"C{i}") for i in range(40)]
+        go(page, "/saved")
+        assert page.locator("#wall .hit").count() == 36
+        page.locator("#more").click()
+        page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 40")
+        assert page.url.endswith("/saved?page=2"), page.url      # the entry was replaced, not added
+        page.locator(f"#wall a[href$='/saved/{ids[0]}']").evaluate("el => el.click()")   # a piece of the second load
+        page.wait_for_url(f"**/saved/{ids[0]}")
+        page.go_back()
+        page.wait_for_url("**/saved?page=2")
+        page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 40")
+        assert page.locator("#more").count() == 0
+        page.go_back()                                           # one entry for the whole Saved visit
+        assert page.url.rstrip("/") == saved_app_url, page.url
+    finally:
+        context.close()
+
+
+def test_a_numbered_saved_address_draws_every_load_up_to_it_and_keeps_the_rest_behind_show_more(browser, saved_app_url):
+    context, page = new_page(browser, (1100, 800), touch=False)
+    try:
+        page.goto(saved_app_url + "/", wait_until="domcontentloaded")
+        clear(page)
+        for i in range(80):
+            make(page, title=f"P{i}", caption=f"C{i}")
+        go(page, "/saved?page=2")
+        assert page.locator("#wall .hit").count() == 72
+        expect(page.locator("#more")).to_have_count(1)
+        page.locator("#more").click()
+        page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 80")
+        assert page.url.endswith("/saved?page=3"), page.url
+    finally:
+        context.close()

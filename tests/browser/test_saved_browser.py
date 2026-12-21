@@ -131,7 +131,7 @@ def test_show_more_appends_in_place_and_moves_focus_to_the_first_new_cell(page_w
     assert page.locator("#more").count() == 0
     focused = page.evaluate("document.activeElement.getAttribute('href')")
     assert focused == f"/saved/{ids[3]}", focused           # the 37th newest
-    assert page.url == saved_app_url + "/saved"
+    assert page.url == saved_app_url + "/saved?page=2"     # replaced, not pushed
 
 
 def test_a_second_show_more_adds_the_rest_once_each_and_a_failed_fetch_keeps_the_link(page_wide, saved_app_url):
