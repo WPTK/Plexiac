@@ -216,6 +216,13 @@ def _edit_load(request: Request, item_id: int, t: int | None, saved_id: int | No
     return {"info": info, "t": t, "around": around, "caption": caption, "restored": restored, "offset": offset}
 
 
+def _clamp_frames(frames: list[dict[str, Any]] | None, duration: int) -> list[dict[str, Any]] | None:
+    """A saved strip's frame times stay inside the file, as the main moment and the GIF end do."""
+    if not frames:
+        return frames
+    return [{**f, "t": _clamp(f["t"], duration)} for f in frames]
+
+
 def _edit_data(request: Request, loaded: dict[str, Any], mode: str, end: int | None = None) -> dict[str, Any]:
     desc = _describe(loaded["info"])
     restored = loaded["restored"]
@@ -229,7 +236,7 @@ def _edit_data(request: Request, loaded: dict[str, Any], mode: str, end: int | N
     return {"item": desc, "t": t, "mode": mode, "modes": list(BUILT_MODES),
             "caption": loaded["caption"], "captionAuto": "caption" not in restored,
             "position": restored.get("position"), "size": restored.get("size"), "file": restored.get("file"),
-            "frames": restored.get("frames") if mode == "strip" else None, "end": end,
+            "frames": _clamp_frames(restored.get("frames"), duration) if mode == "strip" else None, "end": end,
             "restored": bool(restored), "offsetMs": loaded["offset"], "heights": HEIGHTS, **loaded["around"]}
 
 

@@ -251,6 +251,8 @@ def test_the_cap_is_the_one_from_the_limits_route_and_video_with_sound_has_its_o
         page.locator("[data-open-sheet=options]").click()
         page.locator("[data-opt=file] [data-value=video]").click()
         page.keyboard.press("Escape")
+        expect(page.locator("#options")).to_be_hidden()            # focus goes back to the opener only after the sheet closes
+        expect(page.locator("[data-open-sheet=options]")).to_be_focused()
         page.locator("#gif-end").focus()
         for _ in range(12):
             page.keyboard.press("PageUp")
@@ -750,3 +752,41 @@ def test_the_gif_survives_a_second_press_of_make_after_a_change(page_wide, scrat
     assert len(bodies) == 2 and bodies[1]["boxes"][0]["text"] == "again" and bodies[0]["boxes"][0]["text"] != "again"
     assert page.locator("#made").get_attribute("src") != first
     assert [k["boxes"][0]["text"] == "again" for k in kept] == [False, True], "each distinct piece is recorded, once"
+
+
+def test_the_start_can_be_grabbed_at_the_edge_of_the_window_on_a_desktop(page_wide, app_url):
+    page = page_wide
+    open_gif(page, app_url, t=2000)
+    page.locator("#gif-start").focus()
+    page.keyboard.press("Home")                                    # the start now sits at the window's first moment
+    low = int(page.locator("#gif-start").get_attribute("min"))
+    assert ends(page)[0] == low
+    track = page.locator("#gif-track").bounding_box()
+    y = track["y"] + track["height"] / 2
+    before = ends(page)
+    page.mouse.move(track["x"] - 22, y)                            # inside the touch area, outside the track
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y) !== null", [track["x"] - 22, y])
+    page.mouse.down()
+    page.mouse.move(track["x"] - 22 + 80, y, steps=6)
+    page.mouse.up()
+    assert ends(page)[0] > before[0], "the start end moved: its thumb was not clipped away"
+
+
+def test_the_limits_answer_arriving_late_leaves_a_gif_being_made_alone(page_wide, app_url):
+    page = page_wide
+    held: list = []
+    page.route("**/api/media/limits", lambda route: held.append(route))
+    clips: list = []
+    page.route("**/api/clip", lambda route: clips.append(route))
+    open_gif(page, app_url, t=2000)
+    page.locator("#make-gif").click()
+    expect(page.locator("#cancel-gif")).to_be_visible()
+    assert held, "the limits request is still out"
+    with page.expect_response("**/api/media/limits"):
+        held[0].fulfill(status=200, content_type="application/json", body=json.dumps(
+            {"clip_max_s": {"gif": 0.5, "mp4": 0.5}, "clip_max_height": 480}))
+    page.evaluate("new Promise((done) => setTimeout(done, 0))")      # the page has handled the answer
+    expect(page.locator("#cancel-gif")).to_be_visible()            # the cap does not touch a GIF being made
+    assert len(clips) == 1
+    page.unroute("**/api/clip")
+    page.unroute("**/api/media/limits")

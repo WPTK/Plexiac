@@ -418,3 +418,13 @@ def test_saved_params_accept_the_editor_keys_and_refuse_bad_values():
     assert "size" in problem({"size": "huge"})
     assert "caption" in problem({"caption": "x" * 301}) and "caption" in problem({"caption": 5})
     assert "not a setting" in problem({"colour": "red"})
+
+
+async def test_a_saved_strips_frame_times_stay_inside_the_file(env):
+    client, app, ids, cfg = env
+    item = ids["episode"]
+    strip = {"panels": [{"item": item, "t": 0}, {"item": item, "t": 2_000_000_000}], "style": {"font": "noto"}, "width": 480}
+    saved = history.save(app.state.con, cfg, kind="strip", title="x", item_id=item, params=strip, data=_jpeg(), mime="image/jpeg")
+    data = _edit_data((await client.get(f"/edit/{item}?saved={saved}")).text)
+    duration = data["item"]["duration_ms"]
+    assert [f["t"] for f in data["frames"]] == [0, duration - 1]

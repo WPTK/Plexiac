@@ -523,3 +523,28 @@ def test_every_path_that_sets_the_caption_records_it_for_back(page_wide, app_url
     page.locator("#panels .pan").first.wait_for()
     page.locator("#panels .pan").nth(1).click()
     assert page.evaluate("history.state.caption") == "The kettle is broken, I think."
+
+
+def test_a_busy_answer_is_retried_and_the_strip_still_arrives(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script(RECORDERS)
+    seen = {"n": 0}
+
+    def busy_once(route):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            route.fulfill(status=429, headers={"Retry-After": "0"}, content_type="application/json",
+                          body='{"error": "Plexiac is busy rendering. Try again in a moment."}')
+        else:
+            route.continue_()
+
+    page.route("**/api/strip", busy_once)
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=strip", wait_until="domcontentloaded")
+    page.locator("#panels .pan").first.wait_for()
+    wait_for_strip(page)
+    assert seen["n"] >= 2
+    page.locator("[data-act=share]").click()
+    page.wait_for_function("() => window.__shared && window.__shared.length")
+    assert page.evaluate("window.__shared[0].size") > 1000, "Share got the real strip after the busy answer"
+    page.unroute("**/api/strip")
+    forgive(page, 429)

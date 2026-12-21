@@ -121,13 +121,19 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
     else if (target.dataset.add !== undefined) add();
   });
 
+  let entering = 0;
+
   return {
     get frames() { return frames; },
     get chosen() { return chosen; },
     /** Open the mode: the frames it had, with the chosen one taken from the editor; the first time, this line and the next. */
     async enter() {
+      const token = ++entering;
       if (!frames.length) {
-        frames = [{ t: state.t, caption: state.caption, auto: state.captionAuto }, await frameAfter(state.t)];
+        const first = { t: state.t, caption: state.caption, auto: state.captionAuto };
+        const second = await frameAfter(state.t);
+        if (token !== entering) return;             // the mode was left while the next line was fetched
+        frames = [first, second];
         chosen = 0;
       } else {
         frames[chosen] = { t: state.t, caption: state.caption, auto: state.captionAuto };
@@ -136,6 +142,7 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
       render();
     },
     leave() {
+      entering++;
       panels.hidden = true;
       renderer.drop();
     },
