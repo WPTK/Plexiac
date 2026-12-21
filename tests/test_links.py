@@ -5,6 +5,7 @@ the secret it was given, and compares the body with the payload hash the request
 from __future__ import annotations
 
 import ast
+import asyncio
 import hashlib
 import io
 import re
@@ -649,7 +650,64 @@ async def test_removing_through_the_api_ends_the_link(site):
     await client.post(f"/api/saved/{saved}/link")
     assert len(bucket.objects) == 1
     assert (await client.delete(f"/api/saved/{saved}")).status_code == 204
+    await asyncio.gather(*app.state.link_tasks)
     assert bucket.objects == {}
+
+
+async def test_a_delete_does_not_wait_for_a_bucket_that_does_not_answer(site):
+    client, app, bucket, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    await client.post(f"/api/saved/{saved}/link")
+    gate = threading.Event()
+    real = bucket.transport()
+    def slow(request):
+        gate.wait(timeout=20)
+        return real.handle_request(request)
+    app.state.links_transport = httpx.MockTransport(slow)
+    assert (await client.delete(f"/api/saved/{saved}")).status_code == 204     # answered while the bucket is still stuck
+    assert len(bucket.objects) == 1 and app.state.con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 1
+    gate.set()
+    await asyncio.gather(*app.state.link_tasks)
+    assert bucket.objects == {} and app.state.con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+
+
+def test_a_piece_removed_while_links_are_off_is_finished_once_they_are_back(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    settings.set(con, "links_secret", "")                                      # "Forget secret"
+    before = len(bucket.requests)
+    assert history.delete(con, cfg, saved, transport=bucket.transport()) is True
+    assert len(bucket.requests) == before and len(bucket.objects) == 1         # nothing can be sent without the key
+    assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 1
+    settings.set(con, "links_secret", SECRET)
+    assert links.flush_deletes(con, transport=bucket.transport()) == 0
+    assert bucket.objects == {}
+
+
+def test_a_piece_removed_while_links_are_off_is_forgotten_if_the_bucket_changed(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    settings.set(con, "links_secret", "")
+    history.delete(con, cfg, saved, transport=bucket.transport())
+    turn_on(con)
+    settings.set(con, "links_bucket", "other-bucket")
+    other = FakeBucket(bucket="other-bucket")
+    assert links.flush_deletes(con, transport=other.transport()) == 0 and other.requests == []
+
+
+async def test_a_client_may_send_back_what_it_read_from_the_settings(site):
+    client, _, _, _ = site
+    await client.put("/api/settings", json={"links_secret": SECRET})
+    got = (await client.get("/api/settings")).json()
+    r = await client.put("/api/settings", json=got)
+    assert r.status_code == 200 and r.json()["links_secret_set"] is True
 
 
 async def test_a_cross_site_request_cannot_make_a_link(site):

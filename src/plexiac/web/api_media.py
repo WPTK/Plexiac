@@ -708,8 +708,14 @@ async def saved_link(request: Request, saved_id: Whole) -> Response:
 async def saved_delete(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
     transport = getattr(request.app.state, "links_transport", None)
-    if not await _db(request, lambda con: history.delete(con, cfg, saved_id, transport=transport)):
+    if not await _db(request, lambda con: history.delete(con, cfg, saved_id, transport=transport, flush=False)):
         return _fail(404, "There is no such saved item.")
+    # the bucket is asked after the answer is ready, so a bucket that does not answer never holds up a delete
+    task = asyncio.create_task(_db(request, lambda con: links.flush_deletes(con, transport=transport)))
+    tasks: set = getattr(request.app.state, "link_tasks", None) or set()
+    request.app.state.link_tasks = tasks
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
     return Response(status_code=204)
 
 

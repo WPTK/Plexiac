@@ -140,11 +140,26 @@ async def test_the_page_refuses_an_http_address_and_keeps_what_was_typed(site):
     assert SECRET not in r.text and settings.get(app.state.con, "links_endpoint") == ""
 
 
-async def test_links_on_is_true_for_every_page_only_when_set_up(site):
+async def test_the_web_address_page_says_whether_a_secret_is_stored_and_never_shows_it(site):
     client, app, _, _ = site
     assert "(stored)" not in (await client.get("/settings/web")).text
     turn_on(app.state.con)
-    assert "Secret key (stored)" in (await client.get("/settings/web")).text
+    page = (await client.get("/settings/web")).text
+    assert "Secret key (stored)" in page and SECRET not in page
+
+
+async def test_links_on_is_false_until_all_five_are_set_and_never_raises_without_a_connection(site):
+    from types import SimpleNamespace
+
+    from plexiac.web import render as web_render
+    _, app, _, _ = site
+    template = web_render.env.from_string("{% if links_on() %}ON{% else %}OFF{% endif %}")
+    assert template.render(request=SimpleNamespace(app=app)) == "OFF"
+    settings.set(app.state.con, "links_endpoint", ENDPOINT)              # four of five is still off
+    assert template.render(request=SimpleNamespace(app=app)) == "OFF"
+    turn_on(app.state.con)
+    assert template.render(request=SimpleNamespace(app=app)) == "ON"
+    assert template.render(request=SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace()))) == "OFF"
 
 
 def test_what_leaves_the_machine_is_the_file_and_its_type_only():

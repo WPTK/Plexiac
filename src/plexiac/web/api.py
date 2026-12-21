@@ -169,6 +169,8 @@ async def put_settings(request: Request) -> dict:
     """All or nothing: every value is checked first. A bad value answers 422 with the setting's name."""
     con = _con(request)
     body = await _json_object(request)
+    for derived in [n for n in body if n.endswith("_set") and n[:-4] in settings.DEFAULTS]:
+        body.pop(derived)               # read-only answers of GET (links_secret_set): a client may send back what it read
     body.pop("default_layout", None)   # shortcut: a setting removed in this release; old clients may still send it, drop in the next release
     for name in body:
         if name not in settings.DEFAULTS:

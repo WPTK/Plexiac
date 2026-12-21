@@ -238,14 +238,22 @@ def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport |
 def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTransport | None = None) -> int:
     """Try the objects waiting to be deleted, `first` before the rest; forget the ones that are gone. Returns how many
     remain. The first one that fails ends the pass, so a bucket that does not answer costs one failed request and
-    not one per waiting object. With links turned off the list is kept: it cannot be emptied without the key."""
-    keys = [r[0] for r in con.execute("SELECT object_key FROM link_deletes ORDER BY object_key")]
+    not one per waiting object. With links turned off the list is kept: it cannot be emptied without the key. An
+    object that went to a bucket other than the one set now is forgotten: the app holds no key for it."""
+    rows = [(r[0], r[1]) for r in con.execute("SELECT object_key, target FROM link_deletes ORDER BY object_key")]
+    cfg = load(con) if rows else None
+    if cfg is None:
+        return len(rows)
+    here = target(cfg)
+    keys = []
+    for key, where in rows:
+        if where == here:
+            keys.append(key)
+        else:
+            con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
     if first in keys:
         keys.remove(first)
         keys.insert(0, first)
-    cfg = load(con) if keys else None
-    if cfg is None:
-        return len(keys)
     left = len(keys)
     for key in keys:
         if not delete_object(cfg, key, transport=transport):

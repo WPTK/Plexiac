@@ -133,30 +133,28 @@ def thumb(con: sqlite3.Connection, cfg: Config, saved_id: int) -> Path | None:
     return _inside(cfg, row["thumb_path"]) if row["thumb_path"] else None
 
 
-def delete(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None) -> bool:
+def delete(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None, flush: bool = True) -> bool:
     """Remove the row and both files, and end its share link. False when there was no such entry.
 
     This is the only place a saved row is removed, by the user and by pruning alike. A link ends with its piece:
     the object's name goes onto a list in the same transaction as the row, then the list is worked through. A
-    delete the bucket does not accept stays on the list and is tried again at start and at the next delete."""
+    delete the bucket does not accept stays on the list and is tried again at start and at the next delete. The list
+    keeps an object while links are off too, and works through it once they are on again for the same bucket.
+    `flush=False` leaves the work of the list to the caller (a request does it in the background)."""
     row = con.execute("SELECT path, thumb_path, link_name, link_target, mime FROM saved WHERE id = ?",
                       (saved_id,)).fetchone()
     if row is None:
         return False
-    key = None
-    if row["link_name"]:
-        key = links.object_key(row["link_name"], EXTENSIONS[row["mime"]])
-        now = links.load(con)
-        if now is None or row["link_target"] != links.target(now):
-            key = None                  # it went to a bucket that is not the one set now: this key means nothing there
+    key = links.object_key(row["link_name"], EXTENSIONS[row["mime"]]) if row["link_name"] else None
     for rel in (row["path"], row["thumb_path"]):
         if rel:
             _inside(cfg, rel).unlink(missing_ok=True)
     with db.transaction(con):
         con.execute("DELETE FROM saved WHERE id = ?", (saved_id,))
         if key:
-            con.execute("INSERT OR IGNORE INTO link_deletes(object_key) VALUES (?)", (key,))
-    if key:
+            con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
+                        (key, row["link_target"] or ""))
+    if key and flush:
         links.flush_deletes(con, first=key, transport=transport)
     return True
 
@@ -193,7 +191,8 @@ def link(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None)
             con.execute("UPDATE saved SET link_name = ?, link_target = ? WHERE id = ?",
                         (name, links.target(links_cfg), saved_id))
             return links.public_link(links_cfg, name, ext)
-        con.execute("INSERT OR IGNORE INTO link_deletes(object_key) VALUES (?)", (key,))   # someone else won, or it was removed
+        con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
+                    (key, links.target(links_cfg)))   # someone else won, or it was removed
     links.flush_deletes(con, first=key, transport=transport)
     if current is None:
         raise KeyError(saved_id)

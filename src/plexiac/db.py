@@ -145,9 +145,10 @@ ALTER TABLE saved ADD COLUMN link_target TEXT;
 CREATE UNIQUE INDEX saved_link_name ON saved(lower(link_name)) WHERE link_name IS NOT NULL;
 
 -- Objects in the bucket whose piece is gone and whose delete has not succeeded yet. Retried at start and on the
--- next delete.
+-- next delete, and kept while links are off. The target says which bucket holds the object.
 CREATE TABLE link_deletes(
-    object_key TEXT PRIMARY KEY               -- lowercase "<name>.<ext>"
+    object_key TEXT PRIMARY KEY,              -- lowercase "<name>.<ext>"
+    target TEXT NOT NULL
 );
 """
 
