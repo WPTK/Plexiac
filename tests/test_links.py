@@ -151,7 +151,8 @@ def test_the_signer_matches_the_published_aws_query_example():
 # --- names --------------------------------------------------------------------------------------------------------
 
 def test_the_word_list_is_the_eff_large_list_without_dashes():
-    assert len(links.WORDS) == 7776
+    assert len(links.WORDS) == 7775                                  # 7,776 in the file; "yo-yo" and "yoyo" meet without the dash
+    assert len(set(links.WORDS)) == len(links.WORDS) and list(links.WORDS) == sorted(links.WORDS)
     assert all(re.fullmatch(r"[a-z]{3,9}", w) for w in links.WORDS)
     assert "dropdown" in links.WORDS and "yoyo" in links.WORDS
     assert len(set(links.ALPHABET)) == 32 and links.ALPHABET == "0123456789abcdefghjkmnpqrstvwxyz"
@@ -164,8 +165,8 @@ def test_the_vendored_word_file_is_the_one_that_was_checked():
     assert hashlib.sha256(raw).hexdigest() == "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e"
     words = [line.split("	")[1] for line in raw.decode("utf-8").splitlines() if line.strip()]
     assert len(words) == 7776 and len(set(words)) == 7776 and words == sorted(words)
-    # dropping the dash of "yo-yo" meets the list's own "yoyo": the only repeat, a 1 in 3,888 draw of that one word
-    assert [w for w, n in Counter(links.WORDS).items() if n > 1] == ["yoyo"]
+    # dropping the dash of "yo-yo" meets the list's own "yoyo"; the loaded list keeps that word once
+    assert [w for w, n in Counter(w.replace("-", "") for w in words).items() if n > 1] == ["yoyo"]
 
 
 def test_a_name_has_the_shape_the_worker_accepts():

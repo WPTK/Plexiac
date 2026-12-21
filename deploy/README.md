@@ -18,8 +18,9 @@ Plexiac  --(upload, from inside your network)-->  private bucket  <--(read only)
 ## What a link exposes
 
 One file, to anyone who has the address, until you remove the piece from Saved. Removing the piece deletes the file
-from the bucket, and the link stops working. A link is made only when you press **Copy link** on a piece; saving
-never uploads. The address holds two random words and eight random characters (about 2^66 possible names), made with
+from the bucket, and the link stops working. A link is made only when you press **Copy link** on a saved GIF or video, or on a GIF just made in the editor; saving
+never uploads. A link also ends when Saved removes the piece by itself to make room (the automatic clean-up), because
+every removal queues the file for deletion in the same step; the bucket is then asked in the background. The address holds two random words and eight random characters (about 2^66 possible names), made with
 the system's secure random generator and never from the piece's id, title, time or content, so nobody can work one
 out from another. Anyone you give an address to can pass it on.
 
@@ -71,6 +72,6 @@ To stop sharing everything at once, empty the bucket, or take the key away. To s
 
 ## Word list
 
-The two words come from the EFF long wordlist for passphrases (7,776 words), copyright Electronic Frontier Foundation,
+The two words come from the EFF long wordlist for passphrases (7,776 words; 7,775 once the dash of "yo-yo" is dropped and it meets "yoyo"), copyright Electronic Frontier Foundation,
 licensed under Creative Commons Attribution (CC BY), in `src/plexiac/media/data/eff_large_wordlist.txt` and
 credited in the `NOTICE` file.

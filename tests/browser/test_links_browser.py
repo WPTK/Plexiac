@@ -1,8 +1,9 @@
 """Share links in a real browser: the Links part of the Web address page (counts, words, keyboard, the error beside
 its field, that the secret is never shown) and the copy-link action in share.js (the clipboard, the live region, the
-error line)."""
+error line). The control is "Copy link" in the send row of a saved GIF and of a made GIF."""
 from __future__ import annotations
 
+import io
 import re
 
 import httpx
@@ -15,6 +16,8 @@ from test_links import BUCKET, ENDPOINT, KEY_ID, PUBLIC, FakeBucket, gif_bytes
 from test_links import SECRET as BUCKET_SECRET
 
 from .conftest import PHONE, WIDE, Guard, serve
+from .test_editor_gif_browser import open_gif
+from .test_editor_send_browser import RECORDERS
 
 pytestmark = pytest.mark.browser
 
@@ -155,9 +158,29 @@ Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
 """
 
 
+SHOWN = """(el) => [...el.querySelectorAll('.w > span')]
+  .filter((s) => getComputedStyle(s).opacity === '1').map((s) => s.textContent.trim()).join('|')"""
+SETTINGS = {"links_endpoint": ENDPOINT, "links_bucket": BUCKET, "links_key_id": KEY_ID,
+            "links_secret": BUCKET_SECRET, "links_public_url": PUBLIC}
+
+
+def still_bytes() -> bytes:
+    from PIL import Image
+    out = io.BytesIO()
+    Image.new("RGB", (64, 36), (20, 90, 200)).save(out, "PNG")
+    return out.getvalue()
+
+
+def keep(base: str, name: str, mime: str, data: bytes) -> int:
+    made = httpx.post(base + "/api/saved", data={"kind": "clip", "title": "A piece", "params": "{}"},
+                      files={"file": (name, data, mime)})
+    made.raise_for_status()
+    return made.json()["id"]
+
+
 @pytest.fixture(scope="module")
 def link_site(tmp_path_factory):
-    """A server of its own whose bucket is a fake one in this process, with links on and one saved GIF."""
+    """A server of its own whose bucket is a fake one in this process, with links on, one saved GIF and one picture."""
     bucket = FakeBucket()
     data = tmp_path_factory.mktemp("links-demo") / "data"
     demo.build(data, episodes=1, limit=2, seconds=5)
@@ -165,54 +188,123 @@ def link_site(tmp_path_factory):
     def wire(app) -> None:
         app.state.links_transport = bucket.transport()
     with serve(data, prepare=wire) as base:
-        httpx.put(base + "/api/settings", json={"links_endpoint": ENDPOINT, "links_bucket": BUCKET, "links_key_id": KEY_ID,
-                                                "links_secret": BUCKET_SECRET, "links_public_url": PUBLIC}).raise_for_status()
-        made = httpx.post(base + "/api/saved", data={"kind": "clip", "title": "A GIF", "params": "{}"},
-                          files={"file": ("a.gif", gif_bytes(), "image/gif")})
-        made.raise_for_status()
-        yield base, made.json()["id"], bucket
+        httpx.put(base + "/api/settings", json=SETTINGS).raise_for_status()
+        yield base, bucket
 
 
-def test_copy_link_is_left_out_where_the_browser_cannot_write_to_the_clipboard(browser, link_site):
-    base, _, _ = link_site
-    context = browser.new_context()
-    page = context.new_page()
-    page.add_init_script("Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });")
-    try:
-        page.goto(base + "/settings")
-        assert page.evaluate("import('/static/js/share.js').then(m => m.canCopyShareLink())") is False
-    finally:
-        context.close()
+def link_posts(page) -> list[str]:
+    posts: list[str] = []
+    page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/link") else None)
+    return posts
 
 
-def test_copy_link_makes_the_link_once_copies_it_and_says_so(browser, link_site):
-    base, saved_id, bucket = link_site
+def test_the_saved_gif_page_offers_copy_link_makes_the_link_once_copies_it_and_says_so(browser, link_site):
+    base, bucket = link_site
+    saved = keep(base, "a.gif", "image/gif", gif_bytes((10, 120, 60)))
     context = browser.new_context(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     page = context.new_page()
     page.add_init_script(CLIPBOARD_STUB)
     guard = Guard(page)
+    posts = link_posts(page)
     try:
-        page.goto(base + "/settings")
-        page.evaluate("""async () => {
-            window.__share = await import("/static/js/share.js");
-            const p = document.createElement("p"); p.id = "send-error"; p.hidden = true; document.body.append(p);
-        }""")
-        assert page.evaluate("window.__share.canCopyShareLink()") is True
-        done = page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})")
-        assert done is True
-        recorded = page.evaluate("window.__copied")
-        assert len(recorded) == 1, recorded
-        copied = recorded[0]
+        page.goto(f"{base}/saved/{saved}")
+        button = page.locator("[data-act=copy-link]")
+        expect(button).to_be_visible()
+        assert button.evaluate(SHOWN) == "Copy link"
+        assert page.locator("[data-send] .btn.main").count() == 1 and page.locator("[data-send] > *:visible").count() <= 5
+        before = button.bounding_box()
+        button.click()
+        page.wait_for_function("() => window.__copied.length === 1")
+        copied = page.evaluate("window.__copied[0]")
         assert re.fullmatch(re.escape(PUBLIC) + r"/(?:[A-Z][a-z]+){2}[0-9a-z]{8}\.gif", copied), copied
+        assert len(posts) == 1 and len(bucket.objects) == 1 and copied.rsplit("/", 1)[1].lower() in bucket.objects
+        expect(button).to_have_attribute("data-flash", "")
+        assert button.evaluate(SHOWN) == "Link copied"
+        assert button.bounding_box() == before, "the control keeps its width"
         expect(page.locator("#live")).to_have_text("Link copied")
-        expect(page.locator("#send-error")).to_be_hidden()
-        assert len(bucket.objects) == 1 and copied.rsplit("/", 1)[1].lower() in bucket.objects
+        expect(page.locator("[data-send-error]")).to_be_hidden()
+        expect(button).not_to_have_attribute("data-flash", "", timeout=4000)
+        assert button.evaluate(SHOWN) == "Copy link"
         uploads = len(bucket.requests)
-        assert page.evaluate(f"window.__share.copyShareLink({saved_id})") is True
-        assert page.evaluate("window.__copied") == [copied, copied] and len(bucket.requests) == uploads   # nothing uploaded twice
+        button.click()                                        # again: the same address, nothing uploaded
+        page.wait_for_function("() => window.__copied.length === 2")
+        assert page.evaluate("window.__copied") == [copied, copied] and len(bucket.requests) == uploads
     finally:
         context.close()
     guard.check()
+
+
+def test_a_still_picture_keeps_copy_and_has_no_copy_link(browser, link_site):
+    base, _ = link_site
+    saved = keep(base, "a.png", "image/png", still_bytes())
+    context = browser.new_context()
+    page = context.new_page()
+    page.add_init_script(RECORDERS)
+    posts = link_posts(page)
+    try:
+        page.goto(f"{base}/saved/{saved}")
+        expect(page.locator("[data-act=copy]")).to_be_visible()
+        assert page.locator("[data-act=copy]").evaluate(SHOWN) == "Copy"
+        expect(page.locator("[data-act=copy-link]")).to_be_hidden()
+        assert posts == []
+    finally:
+        context.close()
+
+
+def test_copy_link_is_left_out_where_the_browser_cannot_write_text(browser, link_site):
+    base, _ = link_site
+    saved = keep(base, "b.gif", "image/gif", gif_bytes((90, 10, 60)))
+    context = browser.new_context()
+    page = context.new_page()
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });")
+    try:
+        page.goto(f"{base}/saved/{saved}")
+        expect(page.locator("[data-act=save]")).to_be_visible()
+        expect(page.locator("[data-act=copy-link]")).to_be_hidden()
+    finally:
+        context.close()
+
+
+def test_with_links_off_there_is_no_control_and_no_request_to_the_link_route(browser, tmp_path_factory):
+    data = tmp_path_factory.mktemp("links-off") / "data"
+    demo.build(data, episodes=1, limit=2, seconds=5)
+    with serve(data) as base:
+        saved = keep(base, "a.gif", "image/gif", gif_bytes())
+        context = browser.new_context()
+        page = context.new_page()
+        page.add_init_script(CLIPBOARD_STUB)
+        requests: list[str] = []
+        page.on("request", lambda r: requests.append(r.url))
+        try:
+            for path in (f"/saved/{saved}", "/saved", "/edit/1?t=2000&mode=gif"):
+                page.goto(base + path, wait_until="networkidle")
+                assert page.locator("[data-act=copy-link]").count() == 0, path
+            assert not [u for u in requests if "/link" in u and "/api/" in u]
+        finally:
+            context.close()
+
+
+def test_the_made_gif_in_the_editor_offers_copy_link_and_copies_the_address_of_its_saved_piece(browser, link_site):
+    base, bucket = link_site
+    context = browser.new_context(viewport=WIDE)
+    page = context.new_page()
+    page.add_init_script(CLIPBOARD_STUB)
+    posts = link_posts(page)
+    try:
+        open_gif(page, base)
+        page.locator("#make-gif").click()
+        button = page.locator("[data-act=copy-link]")
+        expect(button).to_be_visible(timeout=30000)
+        assert button.evaluate(SHOWN) == "Copy link"
+        button.click()
+        page.wait_for_function("() => window.__copied.length === 1")
+        copied = page.evaluate("window.__copied[0]")
+        assert copied.startswith(PUBLIC + "/") and copied.endswith((".gif", ".mp4")), copied
+        assert len(posts) == 1 and copied.rsplit("/", 1)[1].lower() in bucket.objects
+        expect(page.locator("#live")).to_have_text("Link copied")
+        expect(page.locator("[data-send-error]")).to_be_hidden()
+    finally:
+        context.close()
 
 
 def test_a_failed_upload_puts_one_sentence_in_the_error_line_and_says_nothing_was_copied(browser, tmp_path_factory):
@@ -224,30 +316,24 @@ def test_a_failed_upload_puts_one_sentence_in_the_error_line_and_says_nothing_wa
     def wire(app) -> None:
         app.state.links_transport = bucket.transport()
     with serve(data, prepare=wire) as base:
-        httpx.put(base + "/api/settings", json={"links_endpoint": ENDPOINT, "links_bucket": BUCKET, "links_key_id": KEY_ID,
-                                                "links_secret": BUCKET_SECRET, "links_public_url": PUBLIC}).raise_for_status()
-        saved_id = httpx.post(base + "/api/saved", data={"kind": "clip", "title": "A GIF", "params": "{}"},
-                              files={"file": ("a.gif", gif_bytes(), "image/gif")}).json()["id"]
+        httpx.put(base + "/api/settings", json=SETTINGS).raise_for_status()
+        saved = keep(base, "a.gif", "image/gif", gif_bytes())
         context = browser.new_context()
         page = context.new_page()
         page.add_init_script(CLIPBOARD_STUB)
         page.on("console", lambda m: None)          # the failed request is expected to log a 502 in the console
         try:
-            page.goto(base + "/settings")
-            page.evaluate("""async () => {
-                window.__share = await import("/static/js/share.js");
-                const p = document.createElement("p"); p.id = "send-error"; p.hidden = true; document.body.append(p);
-            }""")
-            assert page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})") is False
-            error = page.locator("#send-error")
+            page.goto(f"{base}/saved/{saved}")
+            button = page.locator("[data-act=copy-link]")
+            button.click()
+            error = page.locator("[data-send-error]")
             expect(error).to_be_visible()
             expect(error).to_have_text("Could not reach the bucket.")
             assert page.evaluate("document.getElementById('live').textContent") != "Link copied"
-            assert page.evaluate("window.__copied") == []          # nothing was copied
-            bucket.down = False                                    # and the next press works and clears the line
-            assert page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})") is True
+            assert page.evaluate("window.__copied") == [] and button.get_attribute("data-flash") is None
+            bucket.down = False                                    # the next press works and clears the line
+            button.click()
+            page.wait_for_function("() => window.__copied.length === 1")
             expect(error).to_be_hidden()
-            assert len(page.evaluate("window.__copied")) == 1
         finally:
             context.close()
-

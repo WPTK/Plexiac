@@ -413,7 +413,7 @@ counts your saved gallery.
 
 ## 10. Share links (optional)
 
-A share link gives someone a GIF, video or picture from **Saved** without letting them near Plexiac. With nothing
+A share link gives someone a GIF or video from **Saved** without letting them near Plexiac. With nothing
 set up there is no **Copy link** button, no outgoing request and no new way in. When it is set up, Plexiac still
 serves nothing to the internet: pressing **Copy link** uploads that one file, over HTTPS, to a storage bucket you own,
 and the link points at a separate Worker that can read the bucket and nothing else.
@@ -427,6 +427,16 @@ its own name, and a key that can read and write that one bucket only. The reposi
 `deploy/links-worker.js`; `deploy/README.md` walks through Cloudflare R2 and Workers: a private bucket, the Worker
 bound to it with no public `workers.dev` address, its own domain, HTTPS only, a rate limit rule, and a key limited to
 that bucket.
+
+**Where Copy link appears.** On the page of a saved GIF or video, and in the editor once a GIF has been made (it is
+kept in Saved when it is made). It sits where **Copy** has nothing it can do for that kind of file. A still picture keeps
+**Copy**. The button is left out, not greyed, in a browser that cannot put text on the clipboard. The first press uploads
+the file and says **Link copied**; pressing it again copies the same address and uploads nothing.
+
+**When a link ends.** A link ends when its piece is removed from Saved, whichever way that happens: the Remove button,
+the Remove step on the piece's page, or the automatic clean-up that removes the oldest pieces when Saved is full. Each
+removal puts the file's name on a list in the same step, and Plexiac then deletes the file from the bucket in the
+background. A bucket that does not answer never holds up the page; the name stays on the list until the delete works.
 
 **Turn it on.** Open **Settings, Web address** and fill in the five boxes under **Links**: the bucket address and
 name, the access key, the secret key and the public address. When all five are filled in, **Copy link** appears on a saved GIF or video. The secret key is write-only: Plexiac keeps it but never shows it

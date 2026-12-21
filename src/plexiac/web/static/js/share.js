@@ -9,6 +9,7 @@
 //     send.changed();                  // the file changed: Save points at the new one
 //     send.stale();                    // an edit is on its way: Save waits for the next file
 //     send.onAct((act) => { ... });    // Share, Copy or Save was pressed; the file is the one in hand
+//     send.setSaved(idOrPromise);      // the file has a place in Saved: "Copy link" may be offered (when links are on)
 //
 // The rule for Share and Copy (iOS gives a tap only a short window to start them): both act on the file already in
 // hand, inside the click. When the file is not ready yet the click waits for it; if the browser then refuses because
@@ -87,6 +88,8 @@ export function sendRow(root) {
   if (rows.has(root)) return rows.get(root);
   const q = (act) => root.querySelector(`[data-act="${act}"]`);
   const share = q("share"), copy = q("copy"), save = q("save");
+  const copyLink = q("copy-link");                    // only on the page when links are set up (templates/_send.html)
+  let savedId = root.dataset.saved ? Number(root.dataset.saved) : null;   // a number, or a promise of one (the editor)
   const handlers = [];
   let objectUrl = null;
   let fetched = null;                                 // the blob of data-url, once asked for
@@ -112,6 +115,9 @@ export function sendRow(root) {
     const c = caps();
     if (share) share.hidden = !c.share;
     if (copy) copy.hidden = !c.copy;
+    // "Copy link" is for a moving piece that has a place in Saved, and only where the browser can write text
+    const moving = source.mime() === "image/gif" || source.mime().startsWith("video/");
+    if (copyLink) copyLink.hidden = !(c.copyText && moving && savedId != null);
     // the first button on offer is the filled one; Save when it is the only one
     const order = [share, copy, save].filter((b) => b && !b.hidden);
     for (const b of [share, copy, save]) b?.classList.toggle("main", b === order[0]);
@@ -207,6 +213,19 @@ export function sendRow(root) {
     }
   });
 
+  copyLink?.addEventListener("click", async () => {
+    unflash(copyLink);
+    try {
+      await copyShareLink(await savedId);
+      report("");
+      announce("Link copied");
+      flash(copyLink);
+    } catch (error) {
+      if (error?.aborted) return;
+      report(error?.message || "Couldn't copy the link");
+    }
+  });
+
   let resaving = false;
   save?.addEventListener("click", async (event) => {
     if (!resaving) { unflash(save); fire("save"); }
@@ -233,6 +252,8 @@ export function sendRow(root) {
     /** The file in hand is out of date (an edit is on its way): Save waits for the next one. */
     stale() { dropUrl(); save?.setAttribute("href", "#"); },
     onAct(fn) { handlers.push(fn); },
+    /** The saved id of the file in hand (a number or a promise of one), or null when it has none. */
+    setSaved(id) { savedId = id ?? null; show(); },
   };
   rows.set(root, controller);
   show();

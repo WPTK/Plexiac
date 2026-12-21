@@ -123,11 +123,11 @@ def enabled(con) -> bool:
 # --- names ------------------------------------------------------------------------------------------------------
 
 def _load_words() -> tuple[str, ...]:
-    words = []
+    words = set()
     for line in WORD_FILE.read_text(encoding="utf-8").splitlines():
         if line.strip():
-            words.append(line.split("\t")[1].strip().lower().replace("-", ""))   # four words have a dash; a name has none
-    return tuple(words)
+            words.add(line.split("\t")[1].strip().lower().replace("-", ""))   # four words have a dash; a name has none
+    return tuple(sorted(words))     # a set: "yo-yo" and "yoyo" are one word once the dash is gone (7,775 words)
 
 
 WORDS = _load_words()

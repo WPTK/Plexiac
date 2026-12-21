@@ -77,6 +77,14 @@ unknown mode opens the saved piece's own mode, or Meme.
   device in `localStorage`, read inside `try`/`catch`; the page works without it. Timing is kept on the server per
   title.
 - A made meme, strip or GIF is kept in Saved when it is made (`POST /api/saved`).
+- **Copy link** (only when `links_on()` is true, so the button is not in the page otherwise): in the send row of a saved
+  GIF or video, and in the editor once a GIF is made. `POST /api/saved/{id}/link` uploads the file to the owner's bucket
+  the first time and returns the address; later presses return the same one. `share.js` shows the button only for a GIF
+  or video with a saved id (`data-saved` on the row, or `send.setSaved(promise)` in the editor, which gets the id from
+  the background save) in a browser where `navigator.clipboard.writeText` exists. It reads "Link copied" for 2 seconds
+  through `data-flash`, says it once in the live region, and puts one sentence in the send row's error line on failure.
+  A still picture keeps Copy. Every removal of a saved piece, by hand, by form or by clean-up, queues its object for
+  deletion in the same transaction and a background flush follows.
 
 ### Saved
 
@@ -140,7 +148,7 @@ These answer with a redirect that keeps the title and the moment.
 | `editor-strip.js` | Strip mode: the row of frames, add and remove. |
 | `editor-gif.js` | GIF mode: the two ends, the length, the Make GIF button. |
 | `make-core.js` | Pure helpers for the editor, tested with Node (`tests/test_make_core.py`). |
-| `share.js` | The send row: Share, Copy and Save, each chosen by feature test. |
+| `share.js` | The send row: Share, Copy, Copy link (links on, GIF or video) and Save, each chosen by feature test. |
 | `saved.js` | Show more on Saved, the Removed announcement, the Remove sheet. |
 | `admin.js` | Status refresh (paused while the tab is hidden), Settings saves, busy state. |
 | `setup.js` | Show or hide the token, checks the sign-in code, reloads while libraries are first read. |
