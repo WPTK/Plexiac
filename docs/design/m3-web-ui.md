@@ -49,7 +49,7 @@ Every page extends `templates/base.html`. Addresses are relative to the app's ro
 | `/status` | `pages_admin.py` | `status.html` | `admin.js` |
 | `/status/live`, `/status/details`, `/status/title` | `pages_admin.py` | `_status_live.html`, `_status_details.html`, `_status_title.html` | `admin.js` |
 | `/status/coverage` | `pages_admin.py` | `coverage_list.html` | none |
-| `/setup` and `/setup/{step}` | `pages_admin.py` | `setup.html`, `setup_connect.html`, `setup_server.html`, `setup_libraries.html`, `setup_files.html`, `setup_start.html` | `setup.js` |
+| `/setup`, `/setup/connect`, `/setup/server`, `/setup/libraries`, `/setup/files` and `/setup/start` | `pages_admin.py` | `setup.html`, `setup_connect.html`, `setup_server.html`, `setup_libraries.html`, `setup_files.html`, `setup_start.html` | `setup.js` |
 
 Setup steps are `connect`, `server`, `libraries`, `files` and `start`. `/setup` sends a visitor to the step that is
 next. Static files are served from `/static/`.

@@ -471,7 +471,7 @@ async def test_search_output_carries_no_title_facet_but_the_title_filter_still_n
     value = re.search(r'name="f\.title" value="([^"]+)"', shows).group(1)
     narrowed = (await site.get("/api/search", params=[("q", "ships"), ("f.title", value)])).json()
     assert "title" not in plain["facets"] and "title" not in narrowed["facets"]
-    assert set(plain["facets"]) <= set(models.FACETS) - {"title"}
+    assert set(plain["facets"]) == set(models.FACETS) - {"title"}
     assert 0 < narrowed["total_items"] <= plain["total_items"]
 
 

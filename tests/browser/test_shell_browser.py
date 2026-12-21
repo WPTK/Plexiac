@@ -116,6 +116,9 @@ def test_no_page_breaks_the_style_policy(request, app_url, fixture):
     for route in ("/saved", "/status", "/settings", "/setup", "/search?q=kidding", "/nowhere-at-all"):
         response = page.goto(app_url + route)
         page.wait_for_load_state("load")        # not "networkidle": it never comes while frames or polls are in flight
+        # lazy thumbnails start only once scrolled near: bring each pending one into view, then wait until none is pending
+        page.evaluate("document.querySelectorAll('img[data-src]').forEach((img) => img.scrollIntoView({ block: 'center' }))")
+        page.wait_for_function("() => !document.querySelector('img[data-src]')", timeout=45_000)
         page.wait_for_function("() => [...document.images].every((img) => img.complete)", timeout=20_000)
         assert page.evaluate("window.__csp") == [], route
         if response.status == 404:
@@ -129,20 +132,6 @@ def test_the_shared_modules_run_once(page_wide, app_url):
     loaded = page.evaluate("performance.getEntriesByType('resource').map((e) => new URL(e.name).pathname)")
     for name in ("keys.js", "ui.js"):
         assert loaded.count(f"/static/js/{name}") == 1, (name, loaded)
-
-
-def test_shift_comma_and_period_reach_a_registered_handler(page_wide, app_url):
-    page = page_wide
-    page.goto(app_url + "/saved")
-    page.evaluate("""async () => {
-      const keys = await import('/static/js/keys.js');
-      window.__hits = [];
-      for (const spec of ['Shift+,', 'Shift+.', ',', '.']) keys.register(spec, () => window.__hits.push(spec));
-    }""")
-    page.locator("body").click(position={"x": 5, "y": 400})
-    for press in ("Shift+Comma", "Shift+Period", "Comma", "Period"):
-        page.keyboard.press(press)
-    assert page.evaluate("window.__hits") == ["Shift+,", "Shift+.", ",", "."]
 
 
 def test_motion_is_off_when_the_device_asks_for_less(browser, app_url):

@@ -174,10 +174,22 @@ def test_dragging_an_end_shows_a_small_frame_and_asks_for_the_exact_one_on_relea
 def test_each_end_has_a_touch_area_much_wider_than_it_looks_growing_outward_only(page_phone, app_url):
     page = page_phone
     open_gif(page, app_url, t=3500)
-    for selector in ("#gif-start", "#gif-end"):
-        width, height = page.locator(selector).evaluate(
-            "el => { const s = getComputedStyle(el, '::-webkit-slider-thumb'); return [parseFloat(s.width), parseFloat(s.height)]; }")
-        assert width >= 44 and height >= 44, (selector, width, height)
+    # Hit tests, not computed styles: a thumb's pseudo-element has no readable size on every engine, but the point it
+    # takes does. Points 20 px outward of a drawn end, level with its middle, top and bottom, belong to that end's range input;
+    # the point 20 px inward (inside the span, between the two ends) belongs to neither.
+    def owner(x, y):
+        return page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.id ?? ''", [x, y])
+
+    for side, input_id, outward in (("l", "gif-start", -1), ("r", "gif-end", 1)):
+        handle = page.locator(f"#gif-span .h.{side}").bounding_box()
+        edge = handle["x"] if outward < 0 else handle["x"] + handle["width"]
+        inner = handle["x"] + handle["width"] if outward < 0 else handle["x"]
+        mid = handle["y"] + handle["height"] / 2
+        for label, x, y in (("outward", edge + outward * 20, mid),
+                            ("top", edge + outward * 20, handle["y"] + 4),
+                            ("bottom", edge + outward * 20, handle["y"] + handle["height"] - 4)):
+            assert owner(x, y) == input_id, (input_id, label, owner(x, y))
+        assert owner(inner - outward * 20, mid) not in ("gif-start", "gif-end"), (input_id, "inward")
     start_input = page.locator("#gif-start").bounding_box()
     end_input = page.locator("#gif-end").bounding_box()
     track = page.locator("#gif-track").bounding_box()
