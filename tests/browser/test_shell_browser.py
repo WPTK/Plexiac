@@ -10,7 +10,7 @@ from .conftest import shot
 
 pytestmark = pytest.mark.browser
 
-ROUTES = ["/", "/search?q=are+you+kidding", "/scene/1?t=5000", "/make/meme", "/make/strip", "/make/clip", "/saved",
+ROUTES = ["/", "/search?q=are+you+kidding", "/make/meme", "/make/strip", "/make/clip", "/saved",
           "/status", "/settings", "/setup", "/setup/connect"]
 
 CSP_LISTENER = """
@@ -115,7 +115,8 @@ def test_no_page_breaks_the_style_policy(request, app_url, fixture):
     page.add_init_script(CSP_LISTENER)
     for route in ("/saved", "/status", "/settings", "/setup", "/search?q=kidding", "/nowhere-at-all"):
         response = page.goto(app_url + route)
-        page.wait_for_load_state("networkidle")
+        page.wait_for_load_state("load")        # not "networkidle": it never comes while frames or polls are in flight
+        page.wait_for_function("() => [...document.images].every((img) => img.complete)", timeout=20_000)
         assert page.evaluate("window.__csp") == [], route
         if response.status == 404:
             page.guard.expect_document_404(response)

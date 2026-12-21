@@ -1,20 +1,21 @@
-"""HTML pages: search and the scene view.
+"""HTML pages: Start, results, the Filter sheet, Random and the old scene address.
 
 The pages call the same functions the JSON API uses (`web/api.py`), in the threadpool, never over HTTP. Each page is
-a plain document first (links and GET forms); htmx swaps the results fragment and the facet fragment on top of it.
+a plain document first (links and GET forms); htmx swaps the results fragment on top of it.
 """
 from __future__ import annotations
 
+import dataclasses
 import logging
+import random
 import sqlite3
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from plexiac import models
 from plexiac.crawler.worker import WAITING
 from plexiac.index import timing
 from plexiac.web import api
@@ -24,21 +25,11 @@ from plexiac.web.render import env, render, url
 log = logging.getLogger(__name__)
 router = APIRouter()
 
-PAGE_SIZE = 20
-SHOW_TOP = 8            # values listed before "Show all"
-FILTER_BOX_FROM = 12    # facets with more values than this get a type-to-filter box
-CUE_RADIUS = 6
-
-FACET_LABELS = {
-    "library": "Library", "kind": "Type", "show": "Show", "season": "Season", "decade": "Decade", "year": "Year",
-    "genre": "Genre", "actor": "Cast", "director": "Director", "collection": "Collection", "studio": "Studio",
-    "resolution": "Picture size", "hdr": "Dynamic range", "watched": "Watched", "sub_source": "Subtitles from",
-}
-VALUE_LABELS = {
-    "kind": {"episode": "Episodes", "movie": "Films"},
-    "watched": {"watched": "Watched", "unwatched": "Not watched"},
-}
-OPEN_BY_DEFAULT = frozenset({"library", "kind"})
+PAGE_SIZE = 36
+MAX_THROUGH_PAGES = 30   # pages a numbered address (`?page=N`) draws in one go; a higher number draws that page alone
+KIND_WORDS = {"movie": "Films", "episode": "Shows"}
+OPEN_QUOTES = "\"\u201c"
+CLOSE_QUOTES = "\"\u201d"
 
 
 # ---- small helpers used by the templates ----------------------------------------------------------------------
@@ -92,6 +83,11 @@ def _plural(n: int, one: str, many: str | None = None) -> str:
     return f"{n:,} {one if n == 1 else (many or one + 's')}"
 
 
+def _quoted(q: str) -> bool:
+    """A search wrapped in quotation marks means exactly these words, with no spelling correction."""
+    return len(q) > 2 and q[0] in OPEN_QUOTES and q[-1] in CLOSE_QUOTES
+
+
 def _query_string(q: str, filters: dict[str, list[str]], **extra: Any) -> str:
     pairs: list[tuple[str, str]] = []
     if q:
@@ -102,16 +98,19 @@ def _query_string(q: str, filters: dict[str, list[str]], **extra: Any) -> str:
     return urlencode(pairs)
 
 
-def _link(request: Request, q: str, filters: dict[str, list[str]], **extra: Any) -> str:
+def _link(request: Request, q: str, filters: dict[str, list[str]], path: str = "/search", **extra: Any) -> str:
     qs = _query_string(q, filters, **extra)
-    return url(request, "/search") + (f"?{qs}" if qs else "")
+    return url(request, path) + (f"?{qs}" if qs else "")
 
 
-def _label(facet: str, value: str) -> str:
-    mapped = VALUE_LABELS.get(facet, {}).get(value)
-    if mapped:
-        return mapped
-    return value.replace("_", " ").capitalize() if facet == "sub_source" else value
+def _title_label(item: dict) -> str:
+    """"The Show · S1 E6" for an episode, "A Film · 2019" for a film."""
+    if item["kind"] == "episode":
+        name = item.get("show_title") or item["title"]
+        if item.get("season") is not None and item.get("episode") is not None:
+            return f"{name} \u00b7 S{item['season']} E{item['episode']}"
+        return name
+    return f"{item['title']} \u00b7 {item['year']}" if item.get("year") else item["title"]
 
 
 # ---- state of the index ------------------------------------------------------------------------------------------
@@ -123,44 +122,16 @@ def _index_stats(request: Request) -> dict[str, int]:
         "JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND l.enabled = 1 GROUP BY i.kind").fetchall()
     by = {r["kind"]: (r["total"], r["done"] or 0) for r in rows}
     pending = con.execute("SELECT COUNT(*) " + WAITING).fetchone()[0]
-    return {"total": sum(t for t, _ in by.values()), "indexed": sum(d for _, d in by.values()), "pending": pending,
-            "episodes": by.get("episode", (0, 0))[1], "films": by.get("movie", (0, 0))[1]}
+    return {"total": sum(t for t, _ in by.values()), "indexed": sum(d for _, d in by.values()), "pending": pending}
 
 
-def _count_line(res: dict, filters: dict[str, list[str]]) -> str:
-    """"38 lines in 21 episodes and 3 films", in plain words."""
-    kinds = {v: n for v, n in res.get("facets", {}).get("kind", [])}
-    wanted = filters.get("kind")
-    if wanted:
-        kinds = {v: n for v, n in kinds.items() if v in wanted}
-    eps, films = kinds.get("episode", 0), kinds.get("movie", 0)
-    where = [p for p in (_plural(eps, "episode") if eps else "", _plural(films, "film") if films else "") if p]
-    place = " and ".join(where) or _plural(res["total_items"], "episode or film", "episodes and films")
-    occ = res.get("total_occurrences")
-    if occ is None:
-        return f"{place} with these words close together"
-    if res.get("_browse"):
-        return f"{place}"
-    return f"{_plural(occ, 'line')} in {place}"
-
-
-def _facet_groups(facets: dict, filters: dict[str, list[str]]) -> list[dict]:
-    groups = []
-    for key in models.FACETS:
-        values = [(str(v), int(n)) for v, n in facets.get(key, [])]
-        chosen = set(filters.get(key, []))
-        if not values and not chosen:
-            continue
-        have = {v for v, _ in values}
-        values += [(v, 0) for v in filters.get(key, []) if v not in have]
-        options = [{"id": f"fx-{key}-{i}", "value": v, "label": _label(key, v), "count": n, "checked": v in chosen}
-                   for i, (v, n) in enumerate(values)]
-        top = [o for i, o in enumerate(options) if i < SHOW_TOP or o["checked"]]
-        rest = [o for o in options if o not in top]
-        groups.append({"key": key, "label": FACET_LABELS.get(key, key), "options": options, "top": top, "rest": rest,
-                       "selected": len(chosen), "open": key in OPEN_BY_DEFAULT or bool(chosen),
-                       "filterable": len(options) > FILTER_BOX_FROM})
-    return groups
+def _reading_note(request: Request, index: dict[str, int]) -> dict | None:
+    """"Still reading subtitles: 8,195 of 35,569 titles", while any title is still waiting."""
+    if not index["pending"]:
+        return None
+    done = index["indexed"]
+    return {"text": f"Still reading subtitles: {done:,} of {done + index['pending']:,} titles",
+            "url": url(request, "/status")}
 
 
 def _occurrence(o: dict) -> dict:
@@ -168,97 +139,161 @@ def _occurrence(o: dict) -> dict:
             "text": o["text"], "marks": o.get("marks") or []}
 
 
-def _hit(h: dict) -> dict | None:
+def _cell(request: Request, item: dict, occ: dict, *, n_lines: int = 1, line_url: str = "", time_label: bool = False) -> dict:
+    return {"id": item["id"], "label": _title_label(item), "best": occ, "n_lines": n_lines, "lines_url": line_url,
+            "tc": timecode(occ["start"]) if time_label else ""}
+
+
+def _hit_cell(request: Request, h: dict, q: str, *, prefix: bool = False, exact_param: bool = False) -> dict | None:
     item, best = h.get("item"), h.get("best")
     if not item or not best:
         return None
-    occ = _occurrence(best)
-    more = [_occurrence(m) for m in h.get("more") or []]
-    n_more = max(len(more), int(h.get("occurrences") or 1) - 1) if more else 0
-    return {"id": item["id"], "kind": item["kind"], "title": item["title"], "show_title": item.get("show_title"),
-            "season": item.get("season"), "episode": item.get("episode"), "year": item.get("year"),
-            "best": occ, "more": more, "n_more": n_more}
+    more = h.get("more") or []
+    n_lines = max(1 + len(more), int(h.get("occurrences") or 1))
+    # The lines page must resolve the words as the search that drew this cell did (stem, exact), or it finds nothing.
+    line_url = (_link(request, q, {}, item=item["id"], prefix=1 if prefix else None, exact=1 if exact_param else None)
+                if n_lines > 1 else "")
+    return _cell(request, item, _occurrence(best), n_lines=n_lines, line_url=line_url)
 
 
-def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, exact: bool, through: bool = False) -> dict:
-    """Everything the results and facet templates draw. Runs in the threadpool. `through`: a whole page was asked for
-    with `?page=N`, so it shows pages 1 to N (at most 100 results) instead of page N alone."""
+def _chip(label: str, remove: str) -> dict:
+    return {"label": label, "remove": remove}
+
+
+def _filter_chips(request: Request, q: str, filters: dict[str, list[str]], exact_param: bool) -> list[dict]:
+    chips = []
+    for facet, values in filters.items():
+        for v in values:
+            rest = {k: [x for x in vs if not (k == facet and x == v)] for k, vs in filters.items()}
+            label = KIND_WORDS.get(v, v) if facet == "kind" else v
+            chips.append(_chip(label, _link(request, q, {k: vs for k, vs in rest.items() if vs},
+                                            exact=1 if exact_param else None)))
+    return chips
+
+
+def _blank_view(request: Request, q: str, filters: dict[str, list[str]], state: str) -> dict:
+    return {"q": q, "filters": filters, "state": state, "hits": [], "chips": [], "has_more": False, "mode": "results",
+            "self_url": _link(request, q, filters), "filter_url": _filter_url(request, q, filters)}
+
+
+def _filter_url(request: Request, q: str, filters: dict[str, list[str]]) -> str:
+    return _link(request, q, filters, path="/search/filter")
+
+
+def _search(request: Request, q: str, prefix: bool, page: int, size: int, exact: bool) -> dict:
+    """The search API's answer for `size` results from `page`; unlike the public API it takes more than 100, so a
+    numbered address can redraw every page loaded so far."""
+    result = request.app.state.searcher.search(q, api.parse_filters(request), prefix=prefix, page=page, page_size=size,
+                                               exact=exact)
+    payload = dataclasses.asdict(result)
+    items = api._item_summaries(api._read(request), [h["item_id"] for h in payload["hits"]])
+    for hit in payload["hits"]:
+        hit["item"] = items.get(hit["item_id"])
+    return payload
+
+
+def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, exact_param: bool, item_id: int | None,
+          through: bool = False) -> dict:
+    """Everything the results templates draw. Runs in the threadpool. `through`: a whole page was asked for with
+    `?page=N`, so it shows pages 1 to N (N up to MAX_THROUGH_PAGES; above that, page N alone) instead of page N alone."""
     prefix = request.query_params.get("prefix") in ("1", "true")
+    exact = exact_param or _quoted(q)
     size, first = PAGE_SIZE, page
-    if through and page > 1:
-        size, first = min(100, PAGE_SIZE * page), 1
-        page = size // PAGE_SIZE
-    view: dict[str, Any] = {"q": q, "filters": filters, "page": page, "state": "results", "hits": [], "groups": [],
-                            "notices": [], "chips": [], "has_more": False, "count_line": "", "active": 0,
-                            "self_url": _link(request, q, filters, page=page if page > 1 else None, exact=exact),
-                            "clear_filters_url": _link(request, q, {}), "clear_q_url": _link(request, "", filters)}
-    view["active"] = sum(len(v) for v in filters.values())
+    if through and 1 < page <= MAX_THROUGH_PAGES:
+        size, first = PAGE_SIZE * page, 1
+    view = _blank_view(request, q, filters, "results")
+    view.update(page=page, item=item_id, hidden_filters=[(f"f.{k}", v) for k, vs in filters.items() for v in vs])
+    view["self_url"] = _link(request, q, filters, page=page if page > 1 else None, exact=1 if exact_param else None,
+                             item=item_id)
     try:
         index = _index_stats(request)
     except Exception:
         log.exception("could not read the index state")
-        view.update(state="error", message="Plexiac could not read its index.")
+        view.update(state="error", message="Could not read the search.")
         return view
     view["index"] = index
+    view["note"] = _reading_note(request, index)
     if not request.app.state.search_ready.is_set():
         view["state"] = "warming"
         return view
     if index["total"] == 0:
         view["state"] = "empty"
         return view
+    if item_id is not None and q:
+        return _lines_view(request, view, q, item_id, page, size, first, prefix, exact, exact_param)
     try:
-        res = api.search(request, q, prefix, first, size, exact=exact)
+        res = _search(request, q, prefix, first, size, exact)
     except api.ApiError as e:
         view.update(state="error", message=e.message)
         return view
     except Exception:
         log.exception("search failed")
-        view.update(state="error", message="The search did not work. Wait a moment and try again.")
+        view.update(state="error", message="The search failed.")
         return view
-
-    view["groups"] = _facet_groups(res["facets"], filters)
-    for facet, values in filters.items():
-        for v in values:
-            rest = {k: [x for x in vs if not (k == facet and x == v)] for k, vs in filters.items()}
-            view["chips"].append({"label": f"{FACET_LABELS.get(facet, facet)}: {_label(facet, v)}",
-                                  "remove": _link(request, q, {k: vs for k, vs in rest.items() if vs})})
-    if not q and not filters:
-        view["state"] = "building" if index["indexed"] == 0 and index["pending"] else "invite"
-        return view
-    if exact and q and not res["hits"]:
-        view["corrected_url"] = _link(request, q, filters)
-        view["exact_miss"] = True      # the empty state says it once and carries the link back to close matches
-    elif res["mode"] == "corrected":
-        view["notices"].append({"kind": "info", "title": f"Showing results for \"{res['used_text']}\"",
-                                "text": f"Nothing found for \"{q}\".",
-                                "link": _link(request, q, filters, exact=1), "link_text": f"Search for \"{q}\" exactly"})
-    elif res["mode"] == "near":
-        view["notices"].append({"kind": "info", "title": "These words are close together, not a phrase",
-                                "text": "No line has them in this exact order, so these scenes use them near each other."})
+    view["chips"] = _filter_chips(request, q, filters, exact_param)
+    corrected = res["mode"] == "corrected"
     suggestion = res.get("suggestion")
     if suggestion and not exact:
-        view["suggestion"] = {"text": suggestion["text"], "url": _link(request, suggestion["text"], filters),
-                              "count": _plural(suggestion["total_items"], "episode or film", "episodes and films")}
-    if res.get("truncated"):
-        view["notices"].append({"kind": "warn", "title": "Your search was cut short",
-                                "text": "Only the first words of a very long search are used."})
-    view["mode"] = res["mode"] if view.get("state") != "none" else "none"
-    view["hits"] = [h for h in (_hit(x) for x in res["hits"]) if h]
-    if not q:
-        res["_browse"] = True
-    view["total_items"] = res["total_items"]
-    if view["hits"] or res["total_items"]:
-        view["count_line"] = _count_line(res, filters)
-        view["state"] = "results"
-    else:
+        view["suggestion"] = {"text": suggestion["text"], "url": _link(request, suggestion["text"], filters)}
+    cell_prefix, cell_exact = prefix, exact_param
+    if not res["hits"] and q and first == 1:
+        # Nothing for the words as typed: try a looser search, and say so on the page.
+        for loose_exact, loose_prefix in ((False, prefix), (False, True)):
+            if (loose_exact, loose_prefix) == (exact, prefix):
+                continue
+            try:
+                loose = _search(request, q, loose_prefix, first, size, loose_exact)
+            except Exception:
+                log.exception("looser search failed")
+                break
+            if loose["hits"]:
+                res, corrected = loose, loose["mode"] == "corrected"
+                cell_prefix, cell_exact = loose_prefix, False
+                break
+        view["nothing"] = True
+    if corrected and not view.get("nothing"):
+        view["corrected"] = {"used": res["used_text"], "url": _link(request, '"' + q.replace('"', "") + '"', filters)}
+    view["hits"] = [c for c in (_hit_cell(request, h, q, prefix=cell_prefix, exact_param=cell_exact) for h in res["hits"]) if c]
+    total = res["total_items"] if view["hits"] else 0
+    view["total"] = total
+    view["shown"] = (first - 1) * PAGE_SIZE + len(view["hits"])
+    view["has_more"] = bool(view["hits"]) and view["shown"] < total
+    view["next_url"] = _link(request, q, filters, page=page + 1, exact=1 if exact_param else None)
+    view["count"] = f"{view['shown']:,} of {total:,}"
+    if not view["hits"]:
+        view["nothing"] = True
         view["state"] = "none"
-    view["has_more"] = (first - 1) * PAGE_SIZE + size < res["total_items"]
-    view["next_url"] = _link(request, q, filters, page=page + 1)
-    view["prev_url"] = _link(request, q, filters, page=page - 1 if page > 2 else None) if first > 1 else ""
-    if index["pending"]:
-        view["notices"].append({"kind": "info", "title": "Still indexing",
-                                "text": f"{index['indexed']:,} of {index['indexed'] + index['pending']:,} are searchable so far, so more "
-                                        "results may appear.", "link": url(request, "/status"), "link_text": "Open Status"})
+    return view
+
+
+def _lines_view(request: Request, view: dict, q: str, item_id: int, page: int, size: int, first: int, prefix: bool,
+                exact: bool, exact_param: bool) -> dict:
+    """Every matching line of one title, one cell per line."""
+    try:
+        item = api.item(request, item_id)
+    except api.ApiError as e:
+        view.update(state="error", message=e.message)
+        return view
+    start = (first - 1) * PAGE_SIZE
+    try:
+        found = request.app.state.searcher.lines(q, item_id, prefix=prefix, exact=exact, limit=start + size)
+    except Exception:
+        log.exception("listing the lines failed")
+        view.update(state="error", message="The search failed.")
+        return view
+    shown = found["lines"][start:]
+    cells = [_cell(request, item, _occurrence({"start_ms": o.start_ms, "end_ms": o.end_ms, "text": o.text,
+                                              "marks": o.marks}), time_label=True) for o in shown]
+    label = _title_label(item)
+    view.update(mode="lines", hits=cells, total=found["total"], shown=start + len(cells), item_label=label,
+                chips=[_chip(label, _link(request, q, view["filters"], exact=1 if exact_param else None))])
+    view["has_more"] = bool(cells) and start + len(cells) < found["total"]
+    view["next_url"] = _link(request, q, {}, page=page + 1, exact=1 if exact_param else None, item=item_id)
+    view["count"] = f"{view['shown']:,} of {found['total']:,}"
+    if found["mode"] == "corrected":
+        view["corrected"] = {"used": found["used_text"], "url": _link(request, '"' + q.replace('"', "") + '"', {}, item=item_id)}
+    if not cells:
+        view.update(nothing=True, state="none")
     return view
 
 
@@ -336,62 +371,116 @@ async def search_page(request: Request) -> Response:
         filters, bad = {}, e.message
     else:
         bad = ""
-    # Only the "More results" button (hx-target="#more") appends a page; every other request, with or without `page`
+    item_id = _item_param(request)
+    if not q and not filters and not bad:
+        if fragment:
+            return _vary(render(request, "_results.html", view=_blank_view(request, q, filters, "blank"), append=False))
+        return _vary(render(request, "start.html", title="Search", step=step,
+                            view=await run_in_threadpool(_start_view, request)))
+    # Only the "Show more" link (hx-target="#more") appends a page; every other request, with or without `page`
     # (the warming poll, "Try again", a full load), draws pages 1 to N again.
     more = fragment and request.headers.get("hx-target") == "more"
-    view = await run_in_threadpool(_view, request, q, filters, page, exact, not more)
+    view = await run_in_threadpool(_view, request, q, filters, page, exact, item_id, not more)
     if bad:
         view.update(state="error", message=bad)
-    ctx = {"view": view, "step": step, "nav": "search", "title": "Search"}
+    ctx = {"view": view, "step": step, "title": q or "Search"}
     if fragment:
-        response = render(request, "_results.html", oob=True, append=more, **ctx)
-        address = _link(request, q, filters, exact=1 if exact else None, page=page if page > 1 else None)
+        response = render(request, "_results.html", append=more, **ctx)
+        address = _link(request, q, filters, exact=1 if exact else None, page=page if page > 1 else None, item=item_id)
         response.headers[_history_header(request, address, page > 1)] = address
         return _vary(response)
     return _vary(render(request, "search.html", **ctx))
 
 
-@router.get("/search/facets", response_class=HTMLResponse)
-async def facets_fragment(request: Request) -> Response:
-    q, _page, exact = _parse(request)
+def _item_param(request: Request) -> int | None:
+    raw = request.query_params.get("item", "")
+    if not raw.isascii() or not raw.isdigit() or len(raw) > 15:
+        return None
+    return int(raw) or None
+
+
+def _start_view(request: Request) -> dict:
+    view = _blank_view(request, "", {}, "start")
+    try:
+        view["note"] = _reading_note(request, _index_stats(request))
+    except Exception:
+        log.exception("could not read the index state")
+        view["note"] = None
+    return view
+
+
+# ---- Filter ---------------------------------------------------------------------------------------------------------
+
+@router.get("/search/filter", response_class=HTMLResponse)
+async def filter_page(request: Request) -> Response:
+    """The Filter sheet: kind and a title finder with how many lines each title has. As a fragment (htmx or
+    `?fragment=1`) it is the sheet's contents; on its own it is a plain page whose button applies the choices."""
+    q, _page, exact_param = _parse(request)
     try:
         filters = api.parse_filters(request)
     except api.ApiError:
         filters = {}
-    view = await run_in_threadpool(_view, request, q, filters, 1, exact)
-    return render(request, "_facets.html", view=view, oob=False)
+    prefix = request.query_params.get("prefix") in ("1", "true")
+    exact = exact_param or _quoted(q)
+    counts = await run_in_threadpool(_title_counts, request, q, filters, prefix, exact)
+    kind = (filters.get("kind") or [""])[0]
+    chosen = set(filters.get("title", []))
+    others = [(f"f.{k}", v) for k, vs in filters.items() if k not in ("kind", "title") for v in vs]
+    totals = counts["totals"]
+    shown = counts.get("chosen_lines", 0) if chosen else totals.get(kind or "all", 0)
+    ctx = {"q": q, "kind": kind, "chosen": chosen, "others": others, "unit": counts["unit"], "totals": totals,
+           "titles": counts["titles"], "shown": shown, "back": _link(request, q, filters),
+           "exact": exact_param, "title": "Filter", "failed": counts.get("failed", False),
+           "cut": counts.get("cut", False), "limit": counts.get("limit", 0)}
+    fragment = _is_fragment(request) or request.query_params.get("fragment") in ("1", "true")
+    if fragment:
+        return _vary(render(request, "_filter.html", page=False, **ctx))
+    return _vary(render(request, "filter.html", page=True, **ctx))
 
 
-# ---- scene ---------------------------------------------------------------------------------------------------------
-
-def _scene_data(request: Request, item_id: int, t: int) -> dict:
+def _title_counts(request: Request, q: str, filters: dict[str, list[str]], prefix: bool, exact: bool) -> dict:
     try:
-        item = api.item(request, item_id)
-    except api.ApiError:
-        raise HTTPException(404, "That episode or film is not in the index.") from None
+        if not request.app.state.search_ready.is_set():
+            raise RuntimeError("search is not ready")
+        return request.app.state.searcher.title_counts(q, filters, prefix=prefix, exact=exact)
+    except Exception:
+        log.exception("could not list the titles")
+        return {"unit": "lines", "titles": [], "totals": {"all": 0, "movie": 0, "episode": 0}, "failed": True}
+
+
+# ---- Random and the old scene address -------------------------------------------------------------------------------
+
+def _random_line(request: Request) -> tuple[int, int] | None:
+    """(item, middle of a line in ms) of a random line of a random searchable title, or None. Titles are picked from
+    the item table; only that title's own lines are read, never the whole lines table."""
     con: sqlite3.Connection = request.app.state.readers.get()
-    off = item["sub_offset_ms"] or 0
-    around = timing.seq_at(con, item_id, t, off)
-    if around is None:
-        first = con.execute("SELECT seq FROM cue WHERE item_id = ? ORDER BY seq LIMIT 1", (item_id,)).fetchone()
-        around = first["seq"] if first else None
-    cues = api.cues(request, item_id, around, CUE_RADIUS)["cues"] if around is not None else []
-    around = around or 0
-    current = next((c["seq"] for c in cues if c["seq"] == around), None)
-    for c in cues:
-        c["mid"] = (c["start_ms"] + c["end_ms"]) // 2
-        c["current"] = c["seq"] == current
-    return {"item": item, "cues": cues, "t": t}
+    top = con.execute("SELECT MAX(id) FROM item").fetchone()[0] or 0
+    # A random point in the id range, then the next searchable title at or after it (wrapping to the first): an index
+    # walk that stops at one row, not a sort of every title. Titles after a gap in the ids are a little likelier.
+    sql = ("SELECT i.id, i.n_cues, i.sub_offset_ms FROM item i JOIN library l ON l.id = i.library_id "
+           "WHERE i.gone = 0 AND l.enabled = 1 AND i.indexed_at IS NOT NULL AND i.n_cues > 0 AND i.id >= ? "
+           "ORDER BY i.id LIMIT 1")
+    row = (con.execute(sql, (random.randint(1, max(top, 1)),)).fetchone() or con.execute(sql, (0,)).fetchone())
+    if row is None:
+        return None
+    cue = con.execute("SELECT start_ms, end_ms FROM cue WHERE item_id = ? ORDER BY seq LIMIT 1 OFFSET ABS(RANDOM()) % ?",
+                      (row["id"], row["n_cues"])).fetchone()
+    if cue is None:
+        cue = con.execute("SELECT start_ms, end_ms FROM cue WHERE item_id = ? ORDER BY seq LIMIT 1", (row["id"],)).fetchone()
+    if cue is None:
+        return None
+    start, end = (timing.shown(cue[k], row["sub_offset_ms"] or 0) for k in ("start_ms", "end_ms"))
+    return row["id"], (start + end) // 2
 
 
-@router.get("/scene/{item}", response_class=HTMLResponse)
-async def scene_page(request: Request, item: Whole, t: Whole = 0) -> HTMLResponse:
-    t = max(0, t)
-    data = await run_in_threadpool(_scene_data, request, item, t)
-    return render(request, "scene.html", title=data["item"]["title"], nav="search", **data)
+@router.get("/random")
+async def random_line(request: Request) -> Response:
+    picked = await run_in_threadpool(_random_line, request)
+    target = url(request, f"/edit/{picked[0]}?t={picked[1]}") if picked else url(request, "/")
+    return RedirectResponse(target, status_code=302, headers={"Cache-Control": "no-store"})
 
 
-@router.get("/scene/{item}/cues", response_class=HTMLResponse)
-async def scene_cues(request: Request, item: Whole, t: Whole = 0) -> HTMLResponse:
-    data = await run_in_threadpool(_scene_data, request, item, max(0, t))
-    return render(request, "_cues.html", **data)
+@router.get("/scene/{item}")
+async def scene_page(request: Request, item: Whole, t: Whole = 0) -> Response:
+    """The old scene address; the editor lives at /edit."""
+    return RedirectResponse(url(request, f"/edit/{item}?t={max(0, t)}"), status_code=308)

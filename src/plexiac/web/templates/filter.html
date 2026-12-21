@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon, page_bar %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/search.css') }}">{% endblock %}
+{% block bar %}{{ page_bar("Filter", back) }}{% endblock %}
+{% block main %}
+<div class="plain filterpage">
+{% include "_filter.html" %}
+</div>
+{% endblock %}
+{% block js %}<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/search.js') }}"></script>{% endblock %}
