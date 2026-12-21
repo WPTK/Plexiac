@@ -64,6 +64,17 @@ async def test_show_more_is_a_real_link_with_the_before_cursor(env):
     assert second.text.count('class="hit"') == 3 and 'id="more"' not in second.text
 
 
+async def test_an_exact_page_has_no_show_more_and_a_nameless_gif_is_called_GIF(env):
+    client, app, _, cfg = env
+    _keep(app, cfg, pages_saved.PAGE_SIZE)
+    html = (await client.get("/saved")).text
+    assert html.count('class="hit"') == 36 and 'id="more"' not in html     # nothing follows, so no link to an empty page
+    clip = history.save(app.state.con, cfg, kind="clip", title="", item_id=None, params={"start": 0},
+                        data=b"\x00\x00\x00\x18ftypmp42", mime="video/mp4", thumb=_jpeg())
+    assert 'alt="GIF"' in (await client.get("/saved")).text
+    assert "Gif" not in (await client.get(f"/saved/{clip}")).text
+
+
 async def test_the_page_after_a_removal_carries_no_banner(env):
     client, *_ = env
     html = (await client.get("/saved?deleted=1")).text
@@ -104,6 +115,8 @@ async def test_a_piece_whose_title_left_the_index_has_no_edit_and_still_removes(
     (saved,) = _keep(app, cfg, item_id=None)
     html = (await client.get(f"/saved/{saved}")).text
     assert ">Edit<" not in html and 'class="where" dir="auto">Harbor Lights 0<' in html
+    (odd,) = _keep(app, cfg, item_id=ids["episode"], params={"t": "soon"})      # a row that never knew its moment
+    assert ">Edit<" not in (await client.get(f"/saved/{odd}")).text
     (gone,) = _keep(app, cfg, item_id=ids["episode"])
     app.state.con.execute("DELETE FROM item WHERE id = ?", (ids["episode"],))
     app.state.con.commit()

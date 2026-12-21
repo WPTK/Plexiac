@@ -120,11 +120,9 @@
 
   @media (pointer: coarse), (max-width: 699.98px) { .step { height: 44px; } }
 
-  /* On a phone the two ranges, each 44 px wider than the strip, must stay inside the window: the GIF strip keeps 44 px
-     from each side (the touch area of an end grows outward only, so it needs the room there). */
-  @media (max-width: 999px) {
-    [data-scrub-gif] .track { margin-inline: calc(44px - var(--space-2)); }
-  }
+  /* The two ranges, each 44 px wider than the strip, must stay inside the clipped box at every width: the GIF strip keeps
+     44 px from each side (the touch area of an end grows outward only, so it needs the room there). */
+  [data-scrub-gif] .track { margin-inline: calc(44px - var(--space-2)); }
 
   /* three words and Random in 320 px: tighter padding, still 44 px wide targets */
   @media (max-width: 359.98px) {
@@ -156,6 +154,7 @@
     figure.pic { background: none; max-height: 58dvh; }
     figure.pic img { border-radius: 8px; }
     .scrub, .panels { padding-left: 0; padding-right: 0; }
+    [data-scrub-gif] .track { margin-inline: 44px; }
     .track { margin-left: 0; margin-right: 0; height: 64px; }
     .under.lo::-moz-range-thumb, .under.hi::-moz-range-thumb { height: 64px; }
     .clock { justify-content: flex-start; }

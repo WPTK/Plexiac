@@ -306,7 +306,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     asked = true;
     fetchJSON(href("/api/media/limits"), { key: "limits", retries: 1 }).then((answer) => {
       limits = answer;
-      if (active && span && recap()) { fitWindow(); paint(); onChange(); }
+      if (active && span && phase === "idle" && recap()) { fitWindow(); paint(); onChange(); }   // never under a GIF being made or made
     }, () => {});
     fetchJSON(href(`/api/items/${data.item.id}/media`), { key: "gif-media", retries: 1 })
       .then((media) => { if (media.frame_ms > 0) frameMs = media.frame_ms; }, () => {});

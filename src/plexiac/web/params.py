@@ -75,8 +75,6 @@ def saved_params_problem(params: object) -> str | None:
         if not all(isinstance(p, dict) and _ms(p.get("t")) for p in panels):
             return "every panel needs a whole-number 't'."
         for panel in panels:
-            if set(panel) - {"t", "caption"}:
-                return "a panel keeps only 't' and 'caption'."
             if "caption" in panel and not (isinstance(panel["caption"], str) and len(panel["caption"]) <= MAX_CAPTION):
                 return f"a panel's 'caption' must be text of at most {MAX_CAPTION} characters."
     return None

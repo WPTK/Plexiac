@@ -338,6 +338,21 @@ def test_size_from_options_sets_the_strips_width_and_is_remembered(page_wide, ap
         assert json.loads(request.value.post_data)["width"] == width, size
     page.keyboard.press("Escape")
     expect(page.locator("[data-opt=file]")).to_be_hidden()
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#panels .pan").first.wait_for()
+    wait_for_strip(page)
+    page.locator("[data-open-sheet=options]").click()
+    expect(page.locator("[data-opt=size] [data-value=medium]")).to_have_attribute("aria-pressed", "true")
+    with page.expect_request(lambda r: r.url.endswith("/api/strip") and r.method == "POST") as request:
+        page.locator("[data-opt=size] [data-value=large]").click()
+    assert json.loads(request.value.post_data)["width"] == 1080
+    page.keyboard.press("Escape")
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#panels .pan").first.wait_for()
+    page.locator("[data-open-sheet=options]").click()
+    expect(page.locator("[data-opt=size] [data-value=large]")).to_have_attribute("aria-pressed", "true")
+    wait_for_strip(page)
+    page.evaluate("localStorage.clear()")
 
 
 def test_options_in_strip_mode_has_no_file_row(page_phone, app_url):
@@ -480,6 +495,22 @@ def test_back_restores_the_caption_that_a_timing_change_set(scratch_app_url, pag
                      headers={"Content-Type": "application/json"})
 
 
+def test_back_brings_every_frame_of_a_strip_back(page_wide, app_url):
+    page = page_wide
+    open_strip(page, app_url, t=2000)
+    page.locator("#panels .btn.add").click()
+    page.locator("#panels .btn.add").click()
+    page.locator("#caption").fill("last words")
+    wanted = frames(page)
+    assert len(wanted) == 4 and chosen(page) == 3
+    page.goto(f"{app_url}/search?q=you", wait_until="domcontentloaded")
+    page.go_back(wait_until="domcontentloaded")
+    page.locator("#panels .pan").first.wait_for()
+    assert frames(page) == wanted and chosen(page) == 3
+    expect(page.locator("#caption")).to_have_value("last words")
+    page.evaluate("localStorage.clear()")
+
+
 def test_every_path_that_sets_the_caption_records_it_for_back(page_wide, app_url):
     page = page_wide
     open_editor(page, app_url, t=2000)
@@ -492,3 +523,28 @@ def test_every_path_that_sets_the_caption_records_it_for_back(page_wide, app_url
     page.locator("#panels .pan").first.wait_for()
     page.locator("#panels .pan").nth(1).click()
     assert page.evaluate("history.state.caption") == "The kettle is broken, I think."
+
+
+def test_a_busy_answer_is_retried_and_the_strip_still_arrives(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script(RECORDERS)
+    seen = {"n": 0}
+
+    def busy_once(route):
+        seen["n"] += 1
+        if seen["n"] == 1:
+            route.fulfill(status=429, headers={"Retry-After": "0"}, content_type="application/json",
+                          body='{"error": "Plexiac is busy rendering. Try again in a moment."}')
+        else:
+            route.continue_()
+
+    page.route("**/api/strip", busy_once)
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=strip", wait_until="domcontentloaded")
+    page.locator("#panels .pan").first.wait_for()
+    wait_for_strip(page)
+    assert seen["n"] >= 2
+    page.locator("[data-act=share]").click()
+    page.wait_for_function("() => window.__shared && window.__shared.length")
+    assert page.evaluate("window.__shared[0].size") > 1000, "Share got the real strip after the busy answer"
+    page.unroute("**/api/strip")
+    forgive(page, 429)
