@@ -577,3 +577,67 @@ async def test_a_failing_statistics_call_is_logged_once_per_failure_run(path, co
         mark = client.calls
         await until(lambda: client.calls >= mark + 4)
     assert len(warnings()) == 2
+
+
+def set_duration(con, item_id: int, minutes: int) -> None:
+    con.execute("UPDATE item SET duration_ms = ? WHERE id = ?", (minutes * 60_000, item_id))
+
+
+async def test_a_long_title_at_the_slowest_gentle_level_is_given_time_to_finish(path, con):
+    """Gentle at its slowest reads at 2x, so 100 minutes take 3000 s: the limit handed to the read must exceed that."""
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    set_duration(con, item, 100)
+    settings.set(con, "reading_pace", "gentle")
+    seen: list[tuple[float | None, float]] = []
+
+    async def extract(p, i, *, readrate, timeout_s):
+        seen.append((readrate, timeout_s))
+        return b"x"
+
+    fake = FakeDeps()
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(streams(2)), deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await until(lambda: len(fake.indexed) == 1)
+    (rate, limit), = seen
+    assert rate == 2.0
+    assert limit > 100 * 60 / rate
+    assert limit == pytest.approx(100 * 60 / rate * 1.25 + 60)
+
+
+def test_the_read_limit_follows_the_rate_and_the_length():
+    from plexiac.crawler.worker import EXTRACT_TIMEOUT_S, extract_limit_s
+    assert extract_limit_s(None, 100 * 60_000) == EXTRACT_TIMEOUT_S              # as fast as the disk allows: unchanged
+    assert extract_limit_s(None, 0) == EXTRACT_TIMEOUT_S
+    assert extract_limit_s(16.0, 100 * 60_000) == EXTRACT_TIMEOUT_S              # a quick read keeps the fixed limit
+    assert extract_limit_s(2.0, 100 * 60_000) == pytest.approx(6000 / 2 * 1.25 + 60)
+    assert extract_limit_s(2.0, 0) >= 4 * 3600 / 2                               # unknown length: covers four hours
+    assert extract_limit_s(4.0, 0) >= 4 * 3600 / 4
+
+
+async def test_a_read_restarted_at_a_slower_level_gets_the_limit_of_its_new_rate(path, con):
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    set_duration(con, item, 100)
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    settings.set(con, "reading_pace", "gentle")
+    fake, client = FakeDeps(), FakeClient(streams(1))    # gentle: slowed at 1 stream, 8x
+    seen: list[tuple[float | None, float]] = []
+    first = asyncio.Event()
+
+    async def extract(p, i, *, readrate, timeout_s):
+        seen.append((readrate, timeout_s))
+        if readrate == 8.0:
+            first.set()
+            await asyncio.Event().wait()
+        return b"x"
+
+    deps = fake.deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: client, deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await asyncio.wait_for(first.wait(), 3)
+        client.sessions_list = streams(2)                # slowest: 2x
+        await until(lambda: len(fake.indexed) == 1)
+    assert [r for r, _ in seen] == [8.0, 2.0]
+    assert seen[1][1] > 100 * 60 / 2
