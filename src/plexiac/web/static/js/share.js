@@ -122,6 +122,16 @@ export function sendRow(root) {
     note.hidden = !message;
   }
 
+  // The pressed control reads its result word for 2 seconds (CSS swaps the two words, the box stays the same size).
+  // The live region says it once; the result word is aria-hidden, so a screen reader does not hear it twice.
+  const flashing = new WeakMap();
+  function flash(button) {
+    if (!button) return;
+    clearTimeout(flashing.get(button));
+    button.setAttribute("data-flash", "");
+    flashing.set(button, setTimeout(() => button.removeAttribute("data-flash"), 2000));
+  }
+
   function fire(act) {
     for (const fn of handlers) {
       try { fn(act); } catch { /* a listener never breaks the buttons */ }
@@ -136,6 +146,7 @@ export function sendRow(root) {
       await navigator.share({ files: [file] });
       report("");
       announce("Shared");
+      flash(share);
     } catch (error) {
       if (error?.name === "AbortError") return;                // the person closed the share sheet
       report(error?.name === "NotAllowedError" ? "Tap Share again" : "Couldn't share this");
@@ -151,6 +162,7 @@ export function sendRow(root) {
       await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
       report("");
       announce("Copied");
+      flash(copy);
     } catch (error) {
       report(error?.name === "NotAllowedError" ? "Tap Copy again" : "Couldn't copy this");
     }
@@ -159,13 +171,14 @@ export function sendRow(root) {
   let resaving = false;
   save?.addEventListener("click", async (event) => {
     if (!resaving) fire("save");
-    if (objectUrl || (root.dataset.url && save.getAttribute("href") === root.dataset.url)) { announce("Saved"); return; }
+    if (objectUrl || (root.dataset.url && save.getAttribute("href") === root.dataset.url)) { announce("Saved"); flash(save); return; }
     event.preventDefault();                                    // no file in hand yet: wait for it, then download
     try {
       await source.load();
       pointSave();
       report("");
       announce("Saved");
+      flash(save);
       resaving = true;
       save.click();
       resaving = false;
