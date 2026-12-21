@@ -117,6 +117,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
       thumbsEl.replaceChildren(...urls.map((src) => {
         const image = new Image();
         image.alt = "";
+        image.draggable = false;            // a press and a move on it must not start the browser's own picture drag
         image.width = 213;
         image.height = 120;
         image.decoding = "async";
