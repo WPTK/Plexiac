@@ -10,6 +10,7 @@ const DEBOUNCE_MS = 150;
 
 export function createPicture({ img, fail, retry, figure, href, onChange }) {
   let latest = 0;                    // number of the newest request
+  let failed = 0;                    // number of the request that failed last, so a click can ask again
   let shown = 0;                     // number of the request whose picture is on screen
   let blob = null;                   // the picture on screen, once a render has arrived
   let objectUrl = null;
@@ -42,6 +43,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
       settle(null, blob);
     } catch (error) {
       if (error.aborted || number !== latest) return;
+      failed = number;
       fail.hidden = false;
       firstDone();
       settle(error);
@@ -71,11 +73,68 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
     load() {
       if (shown === latest && blob) return Promise.resolve(blob);
       if (!last) return Promise.reject(new Error("There is no picture yet."));
+      if (failed === latest) this.request(last, { now: true });      // the click asks again
       return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
     },
     first,
     setAlt(text) { img.alt = text; },
     retryButton: retry,
     figure,
+  };
+}
+
+/**
+ * A file made in the background, with no picture of its own (the finished strip): the same rules as the picture. A
+ * request is debounced and the one before it is aborted; the newest request's file is `ready()` when it has arrived and
+ * `load()` waits for it, so Share and Copy act on a file already in hand inside the click.
+ */
+export function createRenderer({ href, key, onChange }) {
+  let latest = 0;
+  let failed = 0;
+  let shown = 0;
+  let blob = null;
+  let timer = 0;
+  let last = null;
+  const waiters = [];
+
+  async function run(number, request) {
+    try {
+      const result = await fetchBlob(href(request.path), { method: "POST", body: request.body, key });
+      if (number !== latest) return;
+      blob = result;
+      shown = number;
+      onChange?.(blob);
+      for (const w of waiters.splice(0)) w.resolve(blob);
+    } catch (error) {
+      if (error.aborted || number !== latest) return;
+      failed = number;
+      for (const w of waiters.splice(0)) w.reject(error);
+    }
+  }
+
+  return {
+    request(request, { now = false } = {}) {
+      last = request;
+      const number = ++latest;
+      clearTimeout(timer);
+      if (now) run(number, request);
+      else timer = setTimeout(() => run(number, request), DEBOUNCE_MS);
+    },
+    /** Nothing is wanted now (another mode is open): drop what is in flight and the file in hand. */
+    drop() {
+      clearTimeout(timer);
+      latest++;
+      cancel(key);
+      blob = null;
+      last = null;
+      for (const w of waiters.splice(0)) w.reject(new Error("There is no file."));
+    },
+    ready: () => (shown === latest ? blob : null),
+    load() {
+      if (shown === latest && blob) return Promise.resolve(blob);
+      if (!last) return Promise.reject(new Error("There is no file yet."));
+      if (failed === latest) this.request(last, { now: true });      // the click asks again
+      return new Promise((resolve, reject) => waiters.push({ resolve, reject }));
+    },
   };
 }

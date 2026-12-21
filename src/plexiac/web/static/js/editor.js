@@ -1,31 +1,39 @@
-// The editor page: the picture, the scrubber, the caption, the send row, Options and the script, in the current mode.
-// The page needs script. Everything the first state needs is in the page (#edit-data); this module wires the pieces.
+// The editor page: the picture, the scrubber, the caption, the send row, Options and the script, in the current mode
+// (Meme, Strip or GIF). The page needs script. Everything the first state needs is in the page (#edit-data); this
+// module wires the pieces and the modes plug into it: Strip in editor-strip.js, GIF in editor-gif.js.
+//
+// The editor's `state` holds the moment and the caption of what the picture shows. In Strip they are the chosen frame's;
+// in GIF the moment is the end that moved last. Every change goes through `draw()`, which asks for the new picture,
+// refreshes the highlighted lines and lets the mode make its own file; `moved()` first records the moment in the address.
 
 import { fetchJSON } from "./net.js";
 import { announce } from "./ui.js";
 import { sendRow } from "./share.js";
-import { captionFromLine, fileStem, formatClock, safeFileName } from "./make-core.js";
+import { captionFromLine, fileStem, formatClock, lengthWords, safeFileName } from "./make-core.js";
 import { getMode } from "./editor-modes.js";
-import { createPicture } from "./editor-picture.js";
+import { createPicture, createRenderer } from "./editor-picture.js";
 import { createScrubber } from "./editor-scrubber.js";
 import { createScript } from "./editor-script.js";
 import { createOptions, remembered } from "./editor-options.js";
+import { createStrip } from "./editor-strip.js";
+import { createGif } from "./editor-gif.js";
 
 const data = JSON.parse(document.getElementById("edit-data").textContent);
 const base = (document.body.dataset.root || "/").replace(/\/$/, "");
 const href = (path) => base + path;
-const mode = getMode(data.mode);
+let mode = getMode("meme");       // setMode below opens the mode the address names
 const editor = document.getElementById("editor");
-editor.dataset.mode = mode.id;
 document.querySelector("[data-nojs]")?.remove();
 
 const memory = remembered();
 const state = {
+  mode: "meme",
   t: data.t,
   caption: data.caption,
   captionAuto: data.captionAuto,
   position: data.position ?? (memory.position === "top" ? "top" : "bottom"),
   size: data.size ?? (["small", "medium", "large"].includes(memory.size) ? memory.size : "medium"),
+  file: data.file ?? (memory.file === "video" ? "video" : "gif"),
 };
 
 const captionBox = document.getElementById("caption");
@@ -45,34 +53,104 @@ const picture = createPicture({
   onChange: () => send.changed(),
 });
 document.getElementById("pic-retry").addEventListener("click", () => picture.retry());
+const stripRender = createRenderer({ href, key: "strip-render", onChange: () => send.changed() });
+
+const ctx = () => ({ itemId: data.item.id, t: state.t, caption: state.caption, position: state.position, size: state.size, file: state.file });
+const title = data.item.title;
+
+// ---- the file each mode hands to Share, Copy and Save --------------------------------------------------------------------
 
 const send = sendRow(document.querySelector("[data-send]"));
+const sources = {
+  meme: {
+    ready: () => picture.ready(),
+    load: () => picture.load(),
+    name: () => safeFileName(fileStem(title, state.t), "jpg"),
+    mime: () => "image/jpeg",
+  },
+  strip: {
+    ready: () => stripRender.ready(),
+    load: () => stripRender.load(),
+    name: () => safeFileName(`${fileStem(title, strip.frames[0]?.t ?? state.t)} strip`, "jpg"),
+    mime: () => "image/jpeg",
+  },
+};
+const source = () => (state.mode === "gif" ? gif.source : sources[state.mode]);
 send.setSource({
-  ready: () => picture.ready(),
-  load: () => picture.load(),
-  name: () => safeFileName(fileStem(data.item.title, state.t), "jpg"),
-  mime: () => "image/jpeg",
+  ready: () => source().ready(), load: () => source().load(), name: () => source().name(), mime: () => source().mime(),
 });
 
-const ctx = () => ({ itemId: data.item.id, t: state.t, caption: state.caption, position: state.position, size: state.size });
+// ---- the address and what is kept -------------------------------------------------------------------------------------
 
+/** One place records the moment, the caption and the mode: in the address and in this history entry (for Back). */
 function touch() {
   const url = new URL(location.href);
-  url.searchParams.set("t", String(state.t));
+  const at = state.mode === "gif" ? gif.start : state.t;
+  url.searchParams.set("t", String(at));
+  url.searchParams.set("mode", state.mode);
+  if (state.mode === "gif") url.searchParams.set("end", String(gif.end)); else url.searchParams.delete("end");
   url.searchParams.delete("saved");                // the piece is no longer the saved one once it changes
-  try { history.replaceState({ t: state.t, caption: state.caption, captionAuto: state.captionAuto }, "", url); } catch { /* the address stays as it was */ }
+  const entry = { t: at, caption: state.caption, captionAuto: state.captionAuto };
+  if (state.mode === "strip") {                    // the frames beyond the chosen one come back with Back too
+    entry.frames = strip.frames.map((f) => ({ t: f.t, caption: f.caption }));
+    entry.chosen = strip.chosen;
+  }
+  try { history.replaceState(entry, "", url); } catch { /* the address stays as it was */ }
 }
 
+/** Every path that sets the caption comes through here, so Back always finds the caption as it was left. */
+function setCaption(text, { auto } = {}) {
+  state.caption = text;
+  if (auto !== undefined) state.captionAuto = auto;
+  if (captionBox.value !== text) captionBox.value = text;
+  touch();
+}
+
+const kept = new Set();             // the pictures already sent to Saved, so one picture is recorded once
+
+/** Everything made is kept: the file in hand goes to Saved in the background, once per distinct piece. */
+function keep(kind, request) {
+  const key = request.path + JSON.stringify(request.body);
+  if (kept.has(key)) return;
+  kept.add(key);
+  fetchJSON(href("/api/saved"), { method: "POST", body: { from: kind, title: data.item.where, ...request.body }, retries: 0 })
+    .catch(() => kept.delete(key));   // a failed background save never blocks or breaks Share, Copy or Save
+}
+
+send.onAct(() => {
+  if (state.mode === "gif") return;                // a GIF is kept when it is made
+  keep(mode.saveKind, state.mode === "strip" ? strip.request() : mode.request(ctx()));
+});
+
+// ---- drawing ----------------------------------------------------------------------------------------------------------------
+
+const modes = () => ({ meme: memeMode, strip, gif })[state.mode];
+
+const memeMode = {
+  marks() {
+    const line = script.lineAt(state.t);
+    return line ? [line.seq] : [];
+  },
+};
+
 function draw({ now = false } = {}) {
+  const controller = modes();
+  controller.sync?.();
+  script.mark(controller.marks(), { scroll: false });
+  if (state.mode === "gif") gif.invalidate();      // any change drops the made file and returns to "Make GIF"
   send.stale();
   picture.request(mode.request(ctx()), { now });
   const caption = state.caption.trim();
   picture.setAlt(`Frame at ${formatClock(state.t, true)}${caption ? `, caption: ${caption.replace(/\s+/g, " ")}` : ""}`);
+  controller.drawn?.();
 }
 
-function setCaption(text) {
-  state.caption = text;
-  captionBox.value = text;
+function moved() {
+  touch();
+  modes().sync?.();
+  script.mark(modes().marks());
+  script.ensure(state.t);
+  draw();
 }
 
 // ---- the script and the scrubber ------------------------------------------------------------------------------------
@@ -81,24 +159,26 @@ const script = createScript({
   list: document.getElementById("script"), itemId: data.item.id, href, lines: data.lines,
   moreBefore: data.more_before, moreAfter: data.more_after,
   onPick(pick) {
-    const t = pick.line ? mode.lineTap(pick.line).t : pick.t;
+    if (state.mode === "gif") {
+      const words = gif.tap(pick);
+      state.t = gif.t;
+      if (words !== null) setCaption(words, { auto: true });
+      moved();
+      announce(lengthWords(gif.end - gif.start));
+      return;
+    }
+    const t = pick.line ? Math.round((pick.line.start_ms + pick.line.end_ms) / 2) : pick.t;
     state.t = scrubber.moveTo(t);
-    if (pick.line) { state.captionAuto = true; setCaption(mode.lineTap(pick.line).caption); }
+    if (pick.line) setCaption(captionFromLine(pick.line.text), { auto: true });
     else if (state.captionAuto) setCaption("");
     moved();
     announce(formatClock(state.t, true));
   },
 });
 
-function moved({ redraw = true } = {}) {
-  touch();
-  script.highlight(state.t);
-  script.ensure(state.t);
-  if (redraw) draw();
-}
-
+const scrubRoot = document.querySelector("[data-scrub]");
 const scrubber = createScrubber({
-  root: document.querySelector("[data-scrub]"), itemId: data.item.id, durationMs: data.item.duration_ms, t: state.t, href,
+  root: scrubRoot, itemId: data.item.id, durationMs: data.item.duration_ms, t: state.t, href,
   afterFirstPicture: picture.first,
   onPreview: (url) => picture.preview(url),
   onCommit(t) {
@@ -111,46 +191,94 @@ const scrubber = createScrubber({
   },
 });
 
+const strip = createStrip({
+  panels: document.getElementById("panels"), data, href, state, script, renderer: stripRender, ctx,
+  initial: (left && left.t === data.t && Array.isArray(left.frames) ? left.frames : data.frames) ?? [],
+  initialChosen: left && left.t === data.t && Number.isInteger(left.chosen) ? left.chosen : 0,
+  onChoose(frame) {
+    state.t = scrubber.moveTo(frame.t);
+    setCaption(frame.caption, { auto: frame.auto });
+    moved();
+  },
+});
+
+const gif = createGif({
+  root: editor, data, href, state, script, ctx, send, keep, afterFirstPicture: picture.first,
+  onPreview: (url) => picture.preview(url),
+  onChange() {
+    state.t = gif.t;
+    moved();
+  },
+});
+
 captionBox.addEventListener("input", () => {
-  state.caption = captionBox.value;
-  state.captionAuto = false;
-  touch();
+  if (state.mode === "gif") gif.typed();
+  setCaption(captionBox.value, { auto: false });
   draw();
 });
 
 // ---- Options ---------------------------------------------------------------------------------------------------------
 
-createOptions({
+const options = createOptions({
   sheet: document.getElementById("options"), itemId: data.item.id, href, position: state.position, size: state.size,
-  offsetMs: data.offsetMs,
-  onChange({ position, size }) {
+  file: state.file, offsetMs: data.offsetMs,
+  onChange({ position, size, file }) {
+    if (position === state.position && size === state.size && file === state.file) return;
     state.position = position;
     state.size = size;
+    state.file = file;
+    if (state.mode === "gif" && gif.recap()) state.t = gif.t;     // the new file type may allow less
     touch();
     draw();
   },
   onShift(delta) {
     script.shift(delta);
-    if (state.captionAuto) {
+    if (state.captionAuto && state.mode !== "gif") {
       const line = script.lineAt(state.t);
       const text = line ? captionFromLine(line.text) : "";
       if (text !== state.caption) { setCaption(text); draw(); }
     }
-    script.highlight(state.t);
+    script.mark(modes().marks(), { scroll: false });
   },
 });
 
-// ---- everything made is kept -----------------------------------------------------------------------------------------
+// ---- the mode switch ----------------------------------------------------------------------------------------------------
 
-const kept = new Set();             // the pictures already sent to Saved, so one picture is recorded once
+const tabs = document.querySelector("[data-modes]");
+let switching = 0;
 
-send.onAct(() => {
-  const request = mode.request(ctx());
-  const key = request.path + JSON.stringify(request.body);
-  if (kept.has(key)) return;
-  kept.add(key);
-  fetchJSON(href("/api/saved"), { method: "POST", body: { from: mode.saveKind, title: data.item.where, ...request.body }, retries: 0 })
-    .catch(() => kept.delete(key));   // a failed background save never blocks or breaks Share, Copy or Save
+async function setMode(id, { initial = false } = {}) {
+  if (!initial && id === state.mode) return;
+  const token = ++switching;
+  if (!initial) modes().leave?.();
+  state.mode = id;
+  mode = getMode(id);
+  editor.dataset.mode = id;
+  for (const b of tabs?.querySelectorAll("[data-mode]") ?? []) {
+    const chosen = b.dataset.mode === id;
+    b.setAttribute("aria-pressed", String(chosen));
+    if (chosen) b.setAttribute("aria-current", "true"); else b.removeAttribute("aria-current");
+  }
+  scrubRoot.hidden = id === "gif";
+  options.showFor(id);
+  if (id !== "gif") state.t = scrubber.moveTo(state.t);
+  if (id === "gif") gif.enter({ end: initial ? data.end : null });
+  else if (id === "strip") await strip.enter();
+  if (token !== switching) return;
+  if (id === "gif") state.t = gif.t;
+  send.setSource({});
+  if (initial) {
+    script.mark(modes().marks(), { scroll: false });
+    draw({ now: true });
+  } else {
+    moved();
+    announce(mode.label);
+  }
+}
+
+tabs?.addEventListener("click", (event) => {
+  const button = event.target instanceof Element ? event.target.closest("[data-mode]") : null;
+  if (button) setMode(button.dataset.mode);
 });
 
 // ---- the back arrow ----------------------------------------------------------------------------------------------------
@@ -181,5 +309,4 @@ document.querySelector("[data-back]")?.addEventListener("click", (event) => {
   }
 });
 
-script.highlight(state.t, { scroll: false });
-draw({ now: true });
+setMode(getMode(data.mode).id, { initial: true });
