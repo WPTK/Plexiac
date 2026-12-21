@@ -110,6 +110,12 @@ def target(cfg: LinkConfig) -> str:
     return f"{cfg.endpoint}|{cfg.bucket}|{cfg.public_url}"
 
 
+def same_store(stored: str, cfg: LinkConfig) -> bool:
+    """True when a stored target names the bucket these settings reach. The key and secret belong to the endpoint and
+    the bucket, so only those two are compared; the public address plays no part in deleting an object."""
+    return stored.split("|", 2)[:2] == [cfg.endpoint, cfg.bucket]
+
+
 def enabled(con) -> bool:
     return load(con) is not None
 
@@ -236,25 +242,21 @@ def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport |
 
 
 def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTransport | None = None) -> int:
-    """Try the objects waiting to be deleted, `first` before the rest; forget the ones that are gone. Returns how many
-    remain. The first one that fails ends the pass, so a bucket that does not answer costs one failed request and
-    not one per waiting object. With links turned off the list is kept: it cannot be emptied without the key. An
-    object that went to a bucket other than the one set now is forgotten: the app holds no key for it."""
+    """Try the objects waiting to be deleted, `first` before the rest. Returns how many remain. An entry leaves the
+    list only after the bucket deleted the object or answered that it is not there (404). The first failure ends the
+    pass, so a bucket that does not answer costs one failed request and not one per waiting object. With links turned
+    off the list is kept: it cannot be emptied without the key. An entry for another endpoint or bucket than the
+    settings name is kept as well: the object is still public, and it is tried again whenever the settings match it
+    (the owner may switch back)."""
     rows = [(r[0], r[1]) for r in con.execute("SELECT object_key, target FROM link_deletes ORDER BY object_key")]
     cfg = load(con) if rows else None
     if cfg is None:
         return len(rows)
-    here = target(cfg)
-    keys = []
-    for key, where in rows:
-        if where == here:
-            keys.append(key)
-        else:
-            con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
+    keys = [key for key, where in rows if same_store(where, cfg)]
+    left = len(rows)
     if first in keys:
         keys.remove(first)
         keys.insert(0, first)
-    left = len(keys)
     for key in keys:
         if not delete_object(cfg, key, transport=transport):
             break

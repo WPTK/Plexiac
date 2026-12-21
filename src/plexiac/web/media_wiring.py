@@ -78,6 +78,7 @@ async def start_media(app: Any, cfg: Config) -> None:
     app.state.media = MediaContext(cfg, connect, runner, cache, paths.resolver(cfg, connect))
     app.state.media.crops.reopen()                                    # a reused object must accept requests again
     app.state.media_tasks = set()
+    app.state.link_tasks = set()                                      # background flushes of the link deletion list
     app.state.media_closing = False
     # objects whose piece is gone and whose delete failed: tried in the background, so a bucket that does not answer
     # never delays start-up
@@ -98,7 +99,7 @@ async def cancel_media_work(app: Any) -> None:
     app.state.media_closing = True               # from here _serve starts no new work, so the list below is complete
     await media.crops.close()
     tasks = [t for t in (getattr(app.state, "media_selftest", None), getattr(app.state, "media_links_retry", None),
-                         *getattr(app.state, "media_tasks", ())) if t]
+                         *getattr(app.state, "media_tasks", ()), *getattr(app.state, "link_tasks", ())) if t]
     for task in tasks:
         task.cancel()
     for task in tasks:

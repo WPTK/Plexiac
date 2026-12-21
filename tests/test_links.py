@@ -157,6 +157,17 @@ def test_the_word_list_is_the_eff_large_list_without_dashes():
     assert len(set(links.ALPHABET)) == 32 and links.ALPHABET == "0123456789abcdefghjkmnpqrstvwxyz"
 
 
+def test_the_vendored_word_file_is_the_one_that_was_checked():
+    """The file is pinned, so a changed word cannot slip into names unreviewed. Its words (before the dashes of four
+    of them are dropped) are sorted and unique and there are 7,776 of them, one per roll of five dice."""
+    raw = links.WORD_FILE.read_bytes()
+    assert hashlib.sha256(raw).hexdigest() == "addd35536511597a02fa0a9ff1e5284677b8883b83e986e43f15a3db996b903e"
+    words = [line.split("	")[1] for line in raw.decode("utf-8").splitlines() if line.strip()]
+    assert len(words) == 7776 and len(set(words)) == 7776 and words == sorted(words)
+    # dropping the dash of "yo-yo" meets the list's own "yoyo": the only repeat, a 1 in 3,888 draw of that one word
+    assert [w for w, n in Counter(links.WORDS).items() if n > 1] == ["yoyo"]
+
+
 def test_a_name_has_the_shape_the_worker_accepts():
     for _ in range(300):
         name = links.new_name()
@@ -423,7 +434,7 @@ def test_removing_the_piece_deletes_the_object(home):
     history.link(con, cfg, keeper, transport=bucket.transport())
     history.link(con, cfg, doomed, transport=bucket.transport())
     assert len(bucket.objects) == 2
-    assert history.delete(con, cfg, doomed, transport=bucket.transport()) is True
+    assert history.delete(con, cfg, doomed, transport=bucket.transport(), flush=True) is True
     assert len(bucket.objects) == 1
     assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
     assert con.execute("SELECT link_name FROM saved WHERE id = ?", (keeper,)).fetchone()[0].lower() + ".gif" in bucket.objects
@@ -434,7 +445,7 @@ def test_a_piece_without_a_link_deletes_with_no_request(home):
     turn_on(con)
     bucket = FakeBucket()
     saved = keep_gif(con, cfg)
-    assert history.delete(con, cfg, saved, transport=bucket.transport()) is True and bucket.requests == []
+    assert history.delete(con, cfg, saved, transport=bucket.transport(), flush=True) is True and bucket.requests == []
 
 
 def test_a_failed_object_delete_still_removes_the_row_and_is_retried_at_the_next_delete(home):
@@ -445,11 +456,11 @@ def test_a_failed_object_delete_still_removes_the_row_and_is_retried_at_the_next
     history.link(con, cfg, first, transport=bucket.transport())
     history.link(con, cfg, second, transport=bucket.transport())
     bucket.down = True
-    assert history.delete(con, cfg, first, transport=bucket.transport()) is True
+    assert history.delete(con, cfg, first, transport=bucket.transport(), flush=True) is True
     assert con.execute("SELECT COUNT(*) FROM saved WHERE id = ?", (first,)).fetchone()[0] == 0     # the row is gone
     assert len(bucket.objects) == 2 and con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 1
     bucket.down = False
-    assert history.delete(con, cfg, second, transport=bucket.transport()) is True                    # the next delete
+    assert history.delete(con, cfg, second, transport=bucket.transport(), flush=True) is True                    # the next delete
     assert bucket.objects == {} and con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
 
 
@@ -460,7 +471,7 @@ def test_the_list_is_worked_through_at_start(home):
     saved = keep_gif(con, cfg)
     history.link(con, cfg, saved, transport=bucket.transport())
     bucket.down = True
-    history.delete(con, cfg, saved, transport=bucket.transport())
+    history.delete(con, cfg, saved, transport=bucket.transport(), flush=True)
     assert links.flush_deletes(con, transport=bucket.transport()) == 1        # still down: it stays on the list
     bucket.down = False
     assert links.flush_deletes(con, transport=bucket.transport()) == 0
@@ -481,7 +492,7 @@ def test_a_dead_bucket_costs_one_failed_request_per_pass_not_one_per_waiting_obj
         raise httpx.ConnectError("refused")
     dead = httpx.MockTransport(refuse)
     for s in saved:
-        history.delete(con, cfg, s, transport=dead)
+        history.delete(con, cfg, s, transport=dead, flush=True)
     assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 3
     assert len(calls) == 3 * 2                    # each delete tried its own object (twice: one retry), nothing more
     assert links.flush_deletes(con, transport=dead) == 3 and len(calls) == 3 * 2 + 2
@@ -500,7 +511,7 @@ def test_a_link_is_never_handed_out_under_another_bucket(home):
     assert history.link(con, cfg, saved, transport=other.transport()) == second and len(other.requests) == 1
 
 
-def test_deleting_a_piece_made_for_another_bucket_asks_the_new_bucket_for_nothing(home):
+def test_an_object_of_another_bucket_stays_on_the_list_and_is_deleted_when_the_settings_match_again(home):
     con, cfg = home
     turn_on(con)
     bucket = FakeBucket()
@@ -508,8 +519,62 @@ def test_deleting_a_piece_made_for_another_bucket_asks_the_new_bucket_for_nothin
     history.link(con, cfg, saved, transport=bucket.transport())
     settings.set(con, "links_bucket", "other-bucket")
     other = FakeBucket(bucket="other-bucket")
-    assert history.delete(con, cfg, saved, transport=other.transport()) is True
-    assert other.requests == [] and con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+    assert history.delete(con, cfg, saved, transport=other.transport(), flush=True) is True
+    assert other.requests == [] and len(bucket.objects) == 1                    # nothing sent to the wrong bucket
+    assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 1  # and nothing forgotten
+    assert links.flush_deletes(con, transport=other.transport()) == 1 and other.requests == []
+    settings.set(con, "links_bucket", BUCKET)                                   # the owner switches back
+    assert links.flush_deletes(con, transport=bucket.transport()) == 0
+    assert bucket.objects == {}
+
+
+def test_a_changed_public_address_does_not_stop_the_delete(home):
+    """The key belongs to the endpoint and the bucket; the public address is only where the Worker answers."""
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    settings.set(con, "links_public_url", "https://moved.example")
+    assert history.delete(con, cfg, saved, transport=bucket.transport(), flush=True) is True
+    assert bucket.objects == {} and con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+
+
+def test_a_404_on_delete_clears_the_entry_and_another_answer_keeps_it(home):
+    con, _ = home
+    turn_on(con)
+    con.execute("INSERT INTO link_deletes(object_key, target) VALUES ('gone.gif', ?)", (links.target(link_config()),))
+    assert links.flush_deletes(con, transport=httpx.MockTransport(lambda r: httpx.Response(404))) == 0
+    con.execute("INSERT INTO link_deletes(object_key, target) VALUES ('stuck.gif', ?)", (links.target(link_config()),))
+    assert links.flush_deletes(con, transport=httpx.MockTransport(lambda r: httpx.Response(403))) == 1
+
+
+def test_a_link_replaced_after_the_bucket_changed_queues_the_old_object(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    (old_key,) = bucket.objects
+    old_target = links.target(links.load(con))
+    settings.set(con, "links_bucket", "other-bucket")
+    other = FakeBucket(bucket="other-bucket")
+    history.link(con, cfg, saved, transport=other.transport())
+    assert [tuple(r) for r in con.execute("SELECT object_key, target FROM link_deletes")] == [(old_key, old_target)]
+    settings.set(con, "links_bucket", BUCKET)                                   # the owner switches back
+    assert links.flush_deletes(con, transport=bucket.transport()) == 0 and bucket.objects == {}
+
+
+def test_delete_only_queues_unless_asked_to_flush(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    before = len(bucket.requests)
+    assert history.delete(con, cfg, saved, transport=bucket.transport()) is True
+    assert len(bucket.requests) == before and len(bucket.objects) == 1          # no network call
+    assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 1
 
 
 def test_a_file_over_the_size_limit_is_not_uploaded(home, monkeypatch):
@@ -535,7 +600,7 @@ async def test_start_up_works_through_the_list_in_the_background(tmp_path):
                 saved = keep_gif(app.state.con, cfg)
                 history.link(app.state.con, cfg, saved, transport=bucket.transport())
                 bucket.down = True
-                history.delete(app.state.con, cfg, saved, transport=bucket.transport())
+                history.delete(app.state.con, cfg, saved, transport=bucket.transport(), flush=True)
                 assert len(bucket.objects) == 1
                 bucket.down = False
             else:
@@ -550,7 +615,7 @@ def test_the_list_waits_while_links_are_turned_off(home):
     saved = keep_gif(con, cfg)
     history.link(con, cfg, saved, transport=bucket.transport())
     bucket.down = True
-    history.delete(con, cfg, saved, transport=bucket.transport())
+    history.delete(con, cfg, saved, transport=bucket.transport(), flush=True)
     settings.set(con, "links_secret", "")
     bucket.down = False
     before = len(bucket.requests)
@@ -672,6 +737,58 @@ async def test_a_delete_does_not_wait_for_a_bucket_that_does_not_answer(site):
     assert bucket.objects == {} and app.state.con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
 
 
+async def test_the_flush_tasks_are_created_at_start_up_and_forgotten_when_done(site):
+    client, app, _, cfg = site
+    assert app.state.link_tasks == set()
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    await client.post(f"/api/saved/{saved}/link")
+    await client.delete(f"/api/saved/{saved}")
+    assert len(app.state.link_tasks) in (0, 1)
+    await asyncio.gather(*app.state.link_tasks)
+    await asyncio.sleep(0)
+    assert app.state.link_tasks == set()
+
+
+async def test_shutdown_does_not_wait_for_a_flush_the_bucket_never_answers(site):
+    from plexiac.web.media_wiring import cancel_media_work
+    client, app, _, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    await client.post(f"/api/saved/{saved}/link")
+    gate = threading.Event()
+    app.state.links_transport = httpx.MockTransport(lambda request: (gate.wait(timeout=20), httpx.Response(204))[1])
+    assert (await client.delete(f"/api/saved/{saved}")).status_code == 204
+    running = set(app.state.link_tasks)
+    assert len(running) == 1 and not next(iter(running)).done()
+    try:
+        await asyncio.wait_for(cancel_media_work(app), timeout=5)
+    finally:
+        gate.set()
+    assert all(t.done() for t in running) and app.state.link_tasks == set()
+
+
+async def test_a_failing_flush_is_logged_once_without_the_name_or_the_secret(site, caplog):
+    client, app, bucket, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    await client.post(f"/api/saved/{saved}/link")
+    (key,) = bucket.objects
+    def explode(request):
+        raise RuntimeError(f"boom {key} {SECRET}")
+    app.state.links_transport = httpx.MockTransport(explode)
+    with caplog.at_level("WARNING"):
+        await client.delete(f"/api/saved/{saved}")
+        await asyncio.gather(*app.state.link_tasks, return_exceptions=True)
+        for _ in range(50):                                   # the done callback runs on the next loop turn
+            if not app.state.link_tasks:
+                break
+            await asyncio.sleep(0.01)
+    flush_records = [r for r in caplog.records if "link" in r.getMessage()]
+    assert len(flush_records) == 1
+    assert key not in caplog.text and key.split(".")[0] not in caplog.text and SECRET not in caplog.text
+
+
 def test_a_piece_removed_while_links_are_off_is_finished_once_they_are_back(home):
     con, cfg = home
     turn_on(con)
@@ -680,26 +797,12 @@ def test_a_piece_removed_while_links_are_off_is_finished_once_they_are_back(home
     history.link(con, cfg, saved, transport=bucket.transport())
     settings.set(con, "links_secret", "")                                      # "Forget secret"
     before = len(bucket.requests)
-    assert history.delete(con, cfg, saved, transport=bucket.transport()) is True
+    assert history.delete(con, cfg, saved, transport=bucket.transport(), flush=True) is True
     assert len(bucket.requests) == before and len(bucket.objects) == 1         # nothing can be sent without the key
     assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 1
     settings.set(con, "links_secret", SECRET)
     assert links.flush_deletes(con, transport=bucket.transport()) == 0
     assert bucket.objects == {}
-
-
-def test_a_piece_removed_while_links_are_off_is_forgotten_if_the_bucket_changed(home):
-    con, cfg = home
-    turn_on(con)
-    bucket = FakeBucket()
-    saved = keep_gif(con, cfg)
-    history.link(con, cfg, saved, transport=bucket.transport())
-    settings.set(con, "links_secret", "")
-    history.delete(con, cfg, saved, transport=bucket.transport())
-    turn_on(con)
-    settings.set(con, "links_bucket", "other-bucket")
-    other = FakeBucket(bucket="other-bucket")
-    assert links.flush_deletes(con, transport=other.transport()) == 0 and other.requests == []
 
 
 async def test_a_client_may_send_back_what_it_read_from_the_settings(site):

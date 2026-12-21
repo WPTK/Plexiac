@@ -133,14 +133,16 @@ def thumb(con: sqlite3.Connection, cfg: Config, saved_id: int) -> Path | None:
     return _inside(cfg, row["thumb_path"]) if row["thumb_path"] else None
 
 
-def delete(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None, flush: bool = True) -> bool:
+def delete(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None, flush: bool = False) -> bool:
     """Remove the row and both files, and end its share link. False when there was no such entry.
 
     This is the only place a saved row is removed, by the user and by pruning alike. A link ends with its piece:
-    the object's name goes onto a list in the same transaction as the row, then the list is worked through. A
-    delete the bucket does not accept stays on the list and is tried again at start and at the next delete. The list
-    keeps an object while links are off too, and works through it once they are on again for the same bucket.
-    `flush=False` leaves the work of the list to the caller (a request does it in the background)."""
+    the object's name goes onto a list in the same transaction as the row. By default that is all: no network call is
+    made, so no caller can be slowed by a bucket that does not answer, and the list is worked through at start and by
+    the next flush. A caller that wants the object gone at once schedules `links.flush_deletes` in the background
+    (the API does), or passes `flush=True` where waiting is acceptable (tests, scripts). A delete the bucket does not
+    accept stays on the list. The list keeps an object while links are off, and while the settings name another
+    endpoint or bucket, and works through it once they match it again."""
     row = con.execute("SELECT path, thumb_path, link_name, link_target, mime FROM saved WHERE id = ?",
                       (saved_id,)).fetchone()
     if row is None:
@@ -172,8 +174,8 @@ def link(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None)
     ext = EXTENSIONS[entry["mime"]]
     if entry["link_name"] and entry["link_target"] == links.target(links_cfg):
         return links.public_link(links_cfg, entry["link_name"], ext)
-    # shortcut: after the bucket or address is changed the earlier object stays in the old bucket (the app holds no
-    # key for it); a new one is uploaded here under a new name. Upgrade when old targets need cleaning up.
+    # the stored link does not match the settings (another bucket or address): a new object is uploaded under a new
+    # name, and the old one goes on the deletion list below, in the same transaction as the new name.
     try:
         if path.stat().st_size > MAX_SHARE_BYTES:
             raise links.LinkFailed("The file is too large to share.")
@@ -188,6 +190,9 @@ def link(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None)
     with db.transaction(con):
         current = con.execute("SELECT link_name, link_target FROM saved WHERE id = ?", (saved_id,)).fetchone()
         if current is not None and (not current["link_name"] or current["link_target"] != links.target(links_cfg)):
+            if current["link_name"]:                           # the object the old name pointed to is still public
+                con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
+                            (links.object_key(current["link_name"], ext), current["link_target"] or ""))
             con.execute("UPDATE saved SET link_name = ?, link_target = ? WHERE id = ?",
                         (name, links.target(links_cfg), saved_id))
             return links.public_link(links_cfg, name, ext)

@@ -144,8 +144,10 @@ ALTER TABLE saved ADD COLUMN link_name TEXT;
 ALTER TABLE saved ADD COLUMN link_target TEXT;
 CREATE UNIQUE INDEX saved_link_name ON saved(lower(link_name)) WHERE link_name IS NOT NULL;
 
--- Objects in the bucket whose piece is gone and whose delete has not succeeded yet. Retried at start and on the
--- next delete, and kept while links are off. The target says which bucket holds the object.
+-- Objects in the bucket whose piece is gone, or whose link was replaced, and whose delete has not succeeded yet.
+-- Retried at start and at the next delete. An entry leaves only after a successful delete or a 404. It is kept while
+-- links are off and while the settings name another endpoint or bucket; it is tried again once they match the
+-- target (endpoint and bucket; the public address does not matter) again.
 CREATE TABLE link_deletes(
     object_key TEXT PRIMARY KEY,              -- lowercase "<name>.<ext>"
     target TEXT NOT NULL

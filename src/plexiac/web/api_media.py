@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -79,6 +80,8 @@ class _MediaRoute(APIRoute):
                 return _fail(422, _describe(list(e.errors())))
         return handler
 
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(route_class=_MediaRoute)
 
@@ -687,6 +690,27 @@ async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     return FileResponse(path, media_type=JPEG, headers={"Cache-Control": "private, max-age=86400"})
 
 
+def _link_task_done(request: Request, task: asyncio.Task) -> None:
+    request.app.state.link_tasks.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:                          # the type only: a message can hold the file name or the bucket
+        log.warning("links cleanup failed: %s", type(error).__name__)
+
+
+def _flush_links_later(request: Request) -> None:
+    """Work through the deletion list after the answer is ready, so a bucket that does not answer never holds up a
+    request. The task is kept in `app.state.link_tasks` (made at start-up) so shutdown can cancel it."""
+    state = request.app.state
+    if getattr(state, "media_closing", False) or getattr(state, "link_tasks", None) is None:
+        return
+    transport = getattr(state, "links_transport", None)
+    task = asyncio.create_task(_db(request, lambda con: links.flush_deletes(con, transport=transport)))
+    state.link_tasks.add(task)
+    task.add_done_callback(lambda t: _link_task_done(request, t))
+
+
 @router.post("/api/saved/{saved_id}/link")
 async def saved_link(request: Request, saved_id: Whole) -> Response:
     """The share link of a saved piece. The first call uploads the file to the owner's bucket; later calls answer the
@@ -701,6 +725,7 @@ async def saved_link(request: Request, saved_id: Whole) -> Response:
         return _fail(409, "Links are not turned on. Fill in the Links part of Settings, Web address.")
     except links.LinkFailed as e:
         return _fail(502, str(e))
+    _flush_links_later(request)                   # a replaced link leaves its old object on the list
     return JSONResponse({"url": address})
 
 
@@ -710,12 +735,7 @@ async def saved_delete(request: Request, saved_id: Whole) -> Response:
     transport = getattr(request.app.state, "links_transport", None)
     if not await _db(request, lambda con: history.delete(con, cfg, saved_id, transport=transport, flush=False)):
         return _fail(404, "There is no such saved item.")
-    # the bucket is asked after the answer is ready, so a bucket that does not answer never holds up a delete
-    task = asyncio.create_task(_db(request, lambda con: links.flush_deletes(con, transport=transport)))
-    tasks: set = getattr(request.app.state, "link_tasks", None) or set()
-    request.app.state.link_tasks = tasks
-    tasks.add(task)
-    task.add_done_callback(tasks.discard)
+    _flush_links_later(request)               # the bucket is asked after the answer is ready
     return Response(status_code=204)
 
 
