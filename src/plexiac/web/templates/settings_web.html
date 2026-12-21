@@ -21,11 +21,10 @@
       <input id="w-path" name="path" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="/plexiac" value="{{ values.path }}"{% if errors.path %} aria-invalid="true" aria-describedby="w-path-err"{% endif %}></label>
     {% if errors.path %}<p class="problem" id="w-path-err"><span class="vh">Error: </span>{{ errors.path }}</p>{% endif %}
     <h2 id="links-head">Links</h2>
-    <p class="note" id="links-state">{% if links_on() %}Links are on.{% else %}Links are off.{% endif %}</p>
     {{ links_field("endpoint", "Bucket address", "url") }}
     {{ links_field("bucket", "Bucket name", "text") }}
     {{ links_field("key_id", "Access key") }}
-    {{ links_field("secret", "Secret key", "password", "Stored" if secret_set else "", "new-password") }}
+    {{ links_field("secret", "Secret key (stored)" if secret_set else "Secret key", "password", "", "new-password") }}
     {{ links_field("public_url", "Public address", "url") }}
     <div class="acts"><button class="btn main" type="submit">Save</button>{% if secret_set %}<button class="btn quiet" type="submit" name="forget_secret" value="1">Forget secret</button>{% endif %}</div>
   </form>

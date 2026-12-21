@@ -139,6 +139,9 @@ SCHEMA_V3 = """
 -- A share link: the random name of the object uploaded for a saved piece (shown with capitals, matched without).
 -- Added by the optional links feature; NULL until someone asks for a link.
 ALTER TABLE saved ADD COLUMN link_name TEXT;
+-- Where that object went (bucket address, bucket name and public address), so a link made for one bucket is never
+-- handed out under another.
+ALTER TABLE saved ADD COLUMN link_target TEXT;
 CREATE UNIQUE INDEX saved_link_name ON saved(lower(link_name)) WHERE link_name IS NOT NULL;
 
 -- Objects in the bucket whose piece is gone and whose delete has not succeeded yet. Retried at start and on the

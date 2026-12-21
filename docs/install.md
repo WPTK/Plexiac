@@ -429,9 +429,8 @@ bound to it with no public `workers.dev` address, its own domain, HTTPS only, a 
 that bucket.
 
 **Turn it on.** Open **Settings, Web address** and fill in the five boxes under **Links**: the bucket address and
-name, the access key, the secret key and the public address. When all five are filled in the page says "Links are on."
-and **Copy link** appears on a saved GIF or video. The secret key is write-only: Plexiac keeps it but never shows it
-again, and leaving the box empty keeps the one it has. **Forget secret** removes it.
+name, the access key, the secret key and the public address. When all five are filled in, **Copy link** appears on a saved GIF or video. The secret key is write-only: Plexiac keeps it but never shows it
+again (its label then reads "Secret key (stored)"), and leaving the box empty keeps the one it has. **Forget secret** removes it.
 
 **Turn it off.** Empty the bucket address, or press **Forget secret**. Files already in the bucket stay there until their pieces are removed
 from Saved (or you empty the bucket yourself); a removal made while links are off is remembered and finished once links

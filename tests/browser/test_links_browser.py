@@ -58,7 +58,7 @@ def test_the_links_part_has_five_labelled_fields_one_filled_button_and_no_helper
 def test_all_five_save_with_the_keyboard_turn_links_on_and_the_secret_is_never_shown(page_wide, scratch_app_url):
     page = page_wide
     page.goto(scratch_app_url + "/settings/web")
-    expect(page.locator("#links-state")).to_have_text("Links are off.")
+    expect(page.locator("label:has(#l-secret) span")).to_have_text("Secret key")
     page.locator("#l-endpoint").focus()
     for i, (selector, value) in enumerate(FIVE.items()):
         expect(page.locator(selector)).to_be_focused()
@@ -67,20 +67,18 @@ def test_all_five_save_with_the_keyboard_turn_links_on_and_the_secret_is_never_s
             page.keyboard.press("Tab")
     page.keyboard.press("Enter")                                  # a form submits from a field
     expect(page.locator("#web-saved")).to_have_text("Saved.")
-    expect(page.locator("#links-state")).to_have_text("Links are on.")
+    expect(page.locator("label:has(#l-secret) span")).to_have_text("Secret key (stored)")      # the state is in the label, not a placeholder
     secret = page.locator("#l-secret")
     expect(secret).to_have_value("")
-    expect(secret).to_have_attribute("placeholder", "Stored")
     assert SECRET not in page.content()
     assert SECRET not in page.evaluate("JSON.stringify(Array.from(document.querySelectorAll('input')).map(i => [i.value, i.placeholder]))")
     expect(page.locator("#l-bucket")).to_have_value("links-bucket")
     # saving again with the secret box empty keeps the secret: links stay on
     page.locator("button.btn.main").click()
-    expect(page.locator("#links-state")).to_have_text("Links are on.")
+    expect(page.locator("label:has(#l-secret) span")).to_have_text("Secret key (stored)")
     page.get_by_role("button", name="Forget secret").click()
-    expect(page.locator("#links-state")).to_have_text("Links are off.")
+    expect(page.locator("label:has(#l-secret) span")).to_have_text("Secret key")
     expect(page.get_by_role("button", name="Forget secret")).to_have_count(0)
-    expect(page.locator("#l-secret")).not_to_have_attribute("placeholder", "Stored")
 
 
 def test_a_refused_address_is_explained_beside_its_field_and_keeps_what_was_typed(page_phone, scratch_app_url):
@@ -116,9 +114,9 @@ def test_the_links_states_pass_axe_and_reflow(browser, scratch_app_url, scheme, 
             if state == "refused":
                 page.locator("#l-endpoint").fill("http://storage.example")
             page.locator("button.btn.main").click()
-            page.locator("#l-endpoint-err" if state == "refused" else "#links-state").wait_for()
+            page.locator("#l-endpoint-err" if state == "refused" else "#web-saved").wait_for()
             if state == "saved":
-                expect(page.locator("#links-state")).to_have_text("Links are on.")
+                expect(page.locator("label:has(#l-secret) span")).to_have_text("Secret key (stored)")
                 assert page.get_by_role("button", name="Forget secret").count() == 1
             page.wait_for_load_state("networkidle")
             bad = [v for v in AXE.run(page, options=AXE_OPTIONS).response["violations"] if v["impact"] in ("critical", "serious")]
@@ -156,6 +154,18 @@ def link_site(tmp_path_factory):
 
 
 @pytest.mark.chromium_only("the clipboard permissions are a Chromium context option")
+def test_copy_link_is_left_out_where_the_browser_cannot_write_to_the_clipboard(browser, link_site):
+    base, _, _ = link_site
+    context = browser.new_context()
+    page = context.new_page()
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true });")
+    try:
+        page.goto(base + "/settings")
+        assert page.evaluate("import('/static/js/share.js').then(m => m.canCopyShareLink())") is False
+    finally:
+        context.close()
+
+
 def test_copy_link_makes_the_link_once_copies_it_and_says_so(browser, link_site):
     base, saved_id, bucket = link_site
     context = browser.new_context(permissions=["clipboard-read", "clipboard-write"], viewport={"width": 390, "height": 844},
@@ -214,7 +224,7 @@ def test_a_failed_upload_puts_one_sentence_in_the_error_line_and_says_nothing_wa
             expect(error).to_be_visible()
             expect(error).to_have_text("Could not reach the bucket.")
             assert page.evaluate("document.getElementById('live').textContent") != "Link copied"
-            assert page.evaluate("navigator.clipboard.readText()") != PUBLIC
+            assert page.evaluate("navigator.clipboard.readText()") == "before"
             bucket.down = False                                    # and the next press works and clears the line
             assert page.evaluate(f"window.__share.copyShareLink({saved_id}, {{ errorEl: document.getElementById('send-error') }})") is True
             expect(error).to_be_hidden()

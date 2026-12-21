@@ -105,6 +105,11 @@ def load(con) -> LinkConfig | None:
                       values["links_public_url"], values["links_secret"])
 
 
+def target(cfg: LinkConfig) -> str:
+    """Where a file uploaded under this configuration lives: stored with the name, compared before a link is reused."""
+    return f"{cfg.endpoint}|{cfg.bucket}|{cfg.public_url}"
+
+
 def enabled(con) -> bool:
     return load(con) is not None
 
@@ -230,17 +235,21 @@ def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport |
     return False
 
 
-def flush_deletes(con, *, transport: httpx.BaseTransport | None = None) -> int:
-    """Try every object still waiting to be deleted; forget the ones that are gone. Returns how many remain.
-    With links turned off the list is kept: it cannot be emptied without the key."""
+def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTransport | None = None) -> int:
+    """Try the objects waiting to be deleted, `first` before the rest; forget the ones that are gone. Returns how many
+    remain. The first one that fails ends the pass, so a bucket that does not answer costs one failed request and
+    not one per waiting object. With links turned off the list is kept: it cannot be emptied without the key."""
     keys = [r[0] for r in con.execute("SELECT object_key FROM link_deletes ORDER BY object_key")]
+    if first in keys:
+        keys.remove(first)
+        keys.insert(0, first)
     cfg = load(con) if keys else None
     if cfg is None:
         return len(keys)
-    left = 0
+    left = len(keys)
     for key in keys:
-        if delete_object(cfg, key, transport=transport):
-            con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
-        else:
-            left += 1
+        if not delete_object(cfg, key, transport=transport):
+            break
+        con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
+        left -= 1
     return left

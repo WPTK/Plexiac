@@ -53,10 +53,10 @@ def clean_pending(directory: Path) -> int:
     return removed
 
 
-def _retry_link_deletes(connect: Any) -> None:
+def _retry_link_deletes(connect: Any, transport: Any = None) -> None:
     con = connect()
     try:
-        links.flush_deletes(con)
+        links.flush_deletes(con, transport=transport)
     finally:
         con.close()
 
@@ -72,7 +72,6 @@ async def start_media(app: Any, cfg: Config) -> None:
         con.close()
     await asyncio.to_thread(clean_scratch, cfg.data_dir / "tmp")      # before the first request can use it
     await asyncio.to_thread(clean_pending, cfg.saved_dir)
-    await asyncio.to_thread(_retry_link_deletes, connect)            # objects whose piece is gone and whose delete failed
     runner = Runner(workers)
     cache = DiskCache(connect, cfg.cache_dir, cap_bytes)
     await asyncio.to_thread(cache.reconcile)
@@ -80,6 +79,10 @@ async def start_media(app: Any, cfg: Config) -> None:
     app.state.media.crops.reopen()                                    # a reused object must accept requests again
     app.state.media_tasks = set()
     app.state.media_closing = False
+    # objects whose piece is gone and whose delete failed: tried in the background, so a bucket that does not answer
+    # never delays start-up
+    app.state.media_links_retry = asyncio.create_task(
+        asyncio.to_thread(_retry_link_deletes, connect, getattr(app.state, "links_transport", None)))
     app.state.media_selftest = asyncio.create_task(_probe_vulkan(app, runner))
 
 
@@ -94,7 +97,8 @@ async def cancel_media_work(app: Any) -> None:
         return
     app.state.media_closing = True               # from here _serve starts no new work, so the list below is complete
     await media.crops.close()
-    tasks = [t for t in (getattr(app.state, "media_selftest", None), *getattr(app.state, "media_tasks", ())) if t]
+    tasks = [t for t in (getattr(app.state, "media_selftest", None), getattr(app.state, "media_links_retry", None),
+                         *getattr(app.state, "media_tasks", ())) if t]
     for task in tasks:
         task.cancel()
     for task in tasks:

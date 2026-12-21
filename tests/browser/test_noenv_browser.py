@@ -40,7 +40,9 @@ def test_the_page_has_one_filled_button_three_labelled_fields_and_few_words(page
     assert page.locator("p:not(.row):not(.note):not(.problem)").count() == 0             # no helper sentence
     text = page.locator("main").inner_text()
     assert not BANNED.search(text) and not JARGON.search(text), text
-    assert words(text.split("Links")[0] + "Save") <= 12, text                     # everything above the Links part
+    above = page.evaluate("""() => { const r = document.createRange(); r.setStart(document.querySelector('main'), 0);
+        r.setEndBefore(document.querySelector('main h2')); return r.toString(); }""")        # everything above the Links part
+    assert words(above + " Save") <= 12, above
     for label in page.locator(".btn, label span").all_inner_texts():
         assert words(label) <= 3 and not label.endswith("."), label
 

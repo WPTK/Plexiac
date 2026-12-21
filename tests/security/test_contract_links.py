@@ -109,7 +109,7 @@ async def test_the_secret_appears_in_no_page_and_no_answer(site):
         assert SECRET not in r.text and SECRET not in str(r.headers), r.request.url
     assert settings.get(app.state.con, "links_secret") == SECRET
     page = seen[0].text
-    assert 'name="secret"' in page and 'type="password"' in page and "placeholder=\"Stored\"" in page
+    assert 'name="secret"' in page and 'type="password"' in page and "Secret key (stored)" in page
     assert KEY_ID in page
 
 
@@ -142,9 +142,9 @@ async def test_the_page_refuses_an_http_address_and_keeps_what_was_typed(site):
 
 async def test_links_on_is_true_for_every_page_only_when_set_up(site):
     client, app, _, _ = site
-    assert "Links are off." in (await client.get("/settings/web")).text
+    assert "(stored)" not in (await client.get("/settings/web")).text
     turn_on(app.state.con)
-    assert "Links are on." in (await client.get("/settings/web")).text
+    assert "Secret key (stored)" in (await client.get("/settings/web")).text
 
 
 def test_what_leaves_the_machine_is_the_file_and_its_type_only():

@@ -466,6 +466,82 @@ def test_the_list_is_worked_through_at_start(home):
     assert bucket.objects == {}
 
 
+def test_a_dead_bucket_costs_one_failed_request_per_pass_not_one_per_waiting_object(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = [keep_gif(con, cfg, (n, n, n)) for n in (1, 2, 3)]
+    for s in saved:
+        history.link(con, cfg, s, transport=bucket.transport())
+    bucket.fail_next = 0
+    calls = []
+    def refuse(request):
+        calls.append(request.method)
+        raise httpx.ConnectError("refused")
+    dead = httpx.MockTransport(refuse)
+    for s in saved:
+        history.delete(con, cfg, s, transport=dead)
+    assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 3
+    assert len(calls) == 3 * 2                    # each delete tried its own object (twice: one retry), nothing more
+    assert links.flush_deletes(con, transport=dead) == 3 and len(calls) == 3 * 2 + 2
+
+
+def test_a_link_is_never_handed_out_under_another_bucket(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    first = history.link(con, cfg, saved, transport=bucket.transport())
+    settings.set(con, "links_bucket", "other-bucket")
+    other = FakeBucket(bucket="other-bucket")
+    second = history.link(con, cfg, saved, transport=other.transport())
+    assert second != first and len(other.objects) == 1                          # uploaded again, to where it is served from
+    assert history.link(con, cfg, saved, transport=other.transport()) == second and len(other.requests) == 1
+
+
+def test_deleting_a_piece_made_for_another_bucket_asks_the_new_bucket_for_nothing(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    settings.set(con, "links_bucket", "other-bucket")
+    other = FakeBucket(bucket="other-bucket")
+    assert history.delete(con, cfg, saved, transport=other.transport()) is True
+    assert other.requests == [] and con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+
+
+def test_a_file_over_the_size_limit_is_not_uploaded(home, monkeypatch):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    monkeypatch.setattr(history, "MAX_SHARE_BYTES", 10)
+    with pytest.raises(links.LinkFailed, match="too large"):
+        history.link(con, cfg, saved, transport=bucket.transport())
+    assert bucket.requests == [] and con.execute("SELECT link_name FROM saved WHERE id = ?", (saved,)).fetchone()[0] is None
+
+
+async def test_start_up_works_through_the_list_in_the_background(tmp_path):
+    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0)
+    bucket = FakeBucket()
+    for run in (1, 2):
+        app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
+        app.state.links_transport = bucket.transport()
+        async with app.router.lifespan_context(app):
+            if run == 1:
+                turn_on(app.state.con)
+                saved = keep_gif(app.state.con, cfg)
+                history.link(app.state.con, cfg, saved, transport=bucket.transport())
+                bucket.down = True
+                history.delete(app.state.con, cfg, saved, transport=bucket.transport())
+                assert len(bucket.objects) == 1
+                bucket.down = False
+            else:
+                await app.state.media_links_retry
+                assert bucket.objects == {} and app.state.con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+
+
 def test_the_list_waits_while_links_are_turned_off(home):
     con, cfg = home
     turn_on(con)

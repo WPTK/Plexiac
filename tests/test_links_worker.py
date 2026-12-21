@@ -4,6 +4,7 @@ The fake bucket holds one object. Its `put` and `list` throw, so any code path t
 fail loudly. Node is needed; the tests are skipped when it is not installed."""
 from __future__ import annotations
 
+import hashlib
 import json
 import shutil
 import subprocess
@@ -175,6 +176,10 @@ def test_the_bucket_is_only_ever_read_by_name(answers):
     assert {c.split(" ", 1)[1] for c in calls} <= {f"{NAME}.gif", f"{NAME}.mp4", "unknownname1234567.gif"}
 
 
-def test_the_worker_is_a_copy_of_the_one_in_production_with_no_writes_in_it():
+WORKER_SHA256 = "cb2bdff997994ab418b42712bf5a39043fb1b16a33a08a591e9d0334d8430d54"
+
+
+def test_the_worker_is_the_unchanged_copy_of_the_one_in_production_and_has_no_writes_in_it():
+    assert hashlib.sha256(WORKER.read_bytes()).hexdigest() == WORKER_SHA256, "deploy/links-worker.js was edited"
     text = WORKER.read_text(encoding="utf-8")
     assert "BUCKET.put" not in text and "BUCKET.list" not in text and "BUCKET.delete" not in text

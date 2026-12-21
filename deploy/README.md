@@ -63,6 +63,10 @@ Other S3-compatible stores and hosts work the same way. The names below are exam
    name, the access key, the secret key and the public address (`https://links.example`). All five must be filled in
    before the **Copy link** button appears. The secret is stored but never shown again; leave the box empty to keep it.
 
+If you change the bucket, its address or the public address later, links made before the change stay where they
+were uploaded: the next **Copy link** uploads the file again to the new bucket under a new name, and the old objects
+are yours to empty from the old bucket. A file over 100 MB is not shared.
+
 To stop sharing everything at once, empty the bucket, or take the key away. To stop one link, remove its piece.
 
 ## Word list
