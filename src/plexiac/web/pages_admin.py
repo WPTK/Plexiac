@@ -1,15 +1,13 @@
-"""HTML pages: Saved, Status, Settings and Setup, plus the component kit used while developing the UI.
+"""HTML pages: Settings, Status and first-run Setup.
 
-Setup, Status and Settings work as plain documents: every action is a link or a POST form that answers with a
-redirect or a page. htmx and the small scripts only enhance them. The handlers call the same in-process functions the
+Every page works as a plain document: each action is a link or a POST form that answers with a redirect or a page.
+htmx and the small scripts only enhance them. The handlers call the same in-process functions the
 JSON API routes use (`web/api.py`, `web/api_plex.py`); nothing here goes over HTTP.
 """
 from __future__ import annotations
 
 import json
-import math
 import re
-from dataclasses import dataclass, field
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -79,11 +77,12 @@ async def _noop_sync(con: Any, client: Any, library_id: int) -> None:
 # ==== Setup ===========================================================================================================
 
 STEPS = ("Connect", "Server", "Libraries", "Files", "Start")
+BACK = ("/", "/setup/connect", "/setup/server?pick=1", "/setup/libraries", "/setup/files")      # where the arrow goes, per step; ?pick keeps the one-server skip from sending the arrow forward again
 
 
 def _setup(request: Request, template: str, step: int, status_code: int = 200, **ctx: Any) -> HTMLResponse:
-    return render(request, template, status_code=status_code, title=f"Set up: {STEPS[step - 1]}", nav="status",
-                  step=step, steps=STEPS, **ctx)
+    return render(request, template, status_code=status_code, title=f"Set up {step} of {len(STEPS)}", nav="status",
+                  step=step, steps=STEPS, back=url(request, BACK[step - 1]), **ctx)
 
 
 async def _current_setup_path(request: Request) -> str:
@@ -110,9 +109,14 @@ def _connect_page(request: Request, status_code: int = 200, **ctx: Any) -> HTMLR
     return _setup(request, "setup_connect.html", 1, status_code, **base)
 
 
+def _digits(raw: str) -> bool:
+    """A short run of plain digits: safe to hand to int()."""
+    return raw.isascii() and raw.isdigit() and len(raw) <= 12
+
+
 def _pin_from_query(request: Request) -> dict[str, Any] | None:
     pin, code = request.query_params.get("pin", ""), request.query_params.get("code", "")
-    if pin.isdigit() and re.fullmatch(r"[A-Za-z0-9]{3,12}", code):
+    if _digits(pin) and re.fullmatch(r"[A-Za-z0-9]{3,12}", code):
         return {"id": int(pin), "code": code.upper()}
     return None
 
@@ -136,7 +140,7 @@ async def setup_connect_check(request: Request) -> Response:
     form = await _read_form(request)
     code = form.get("code", "")
     pin_id = form.get("pin", "")
-    pin = {"id": int(pin_id), "code": code.upper()} if pin_id.isdigit() and re.fullmatch(r"[A-Za-z0-9]{3,12}", code) else None
+    pin = {"id": int(pin_id), "code": code.upper()} if _digits(pin_id) and re.fullmatch(r"[A-Za-z0-9]{3,12}", code) else None
     if pin is None:
         return _redirect(request, "/setup/connect")
     try:
@@ -187,15 +191,8 @@ async def _server_page(request: Request, status_code: int = 200, errors: dict[st
     return _setup(request, "setup_server.html", 2, status_code, errors=errors or {}, chosen=chosen or first, **ctx)
 
 
-@router.get("/setup/server", response_class=HTMLResponse)
-async def setup_server(request: Request) -> Response:
-    return await _server_page(request)
-
-
-@router.post("/setup/server")
-async def setup_server_save(request: Request) -> Response:
-    form = await _read_form(request)
-    uri = form.get("uri", "")
+async def _choose_server(request: Request, uri: str) -> Response:
+    """Save the chosen address (the same validation for the form and for the one-server skip), then fetch the libraries."""
     try:
         await api_plex.choose_server(_as_json(request, {"uri": uri}))
     except ApiError as e:
@@ -204,6 +201,24 @@ async def setup_server_save(request: Request) -> Response:
     if failed:
         return await _libraries_page(request, 200, refresh_error=failed)
     return _redirect(request, "/setup/libraries")
+
+
+@router.get("/setup/server", response_class=HTMLResponse)
+async def setup_server(request: Request) -> Response:
+    if "pick" not in request.query_params:
+        try:
+            servers = (await _server_ctx(request))["servers"]
+        except ApiError:
+            servers = []                                # the page below shows the error
+        if len(servers) == 1 and len(servers[0]["choices"]) == 1:
+            return await _choose_server(request, servers[0]["choices"][0]["uri"])
+    return await _server_page(request)
+
+
+@router.post("/setup/server")
+async def setup_server_save(request: Request) -> Response:
+    form = await _read_form(request)
+    return await _choose_server(request, form.get("uri", ""))
 
 
 # -- 3. libraries --
@@ -222,7 +237,7 @@ async def _refresh_libraries(request: Request) -> str | None:
             if hasattr(client, "aclose"):
                 await client.aclose()
     except Exception:   # any failure is reported in plain words without its text, which could carry an address
-        return "Plexiac could not get the list of libraries from your Plex server. Check that it is running, then try again."
+        return "Could not get the libraries from Plex. Check that it is running, then try again."
     return None
 
 
@@ -408,27 +423,31 @@ async def setup_start_go(request: Request) -> Response:
 # ==== Status ==========================================================================================================
 
 STATE_ORDER = ("indexed", "pending", "none", "bitmap", "captions", "foreign", "failed")
+# What a title's state is called when one title is shown (Find a title, the coverage list heading).
 STATE_LABELS = {
-    "indexed": "Indexed", "pending": "Waiting to be read", "none": "No subtitles",
+    "indexed": "Searchable", "pending": "Not read yet", "none": "No subtitles",
     "bitmap": "Picture subtitles only", "captions": "Closed captions only", "foreign": "Other language only",
     "failed": "Could not be read",
 }
-STATE_HELP = {
-    "indexed": "Searchable now.", "pending": "In the queue; the indexer has not reached these yet.",
-    "none": "No subtitle track was found.", "bitmap": "The subtitles are pictures, which cannot be searched.",
-    "captions": "Only closed captions inside the video were found.", "foreign": "Only subtitles in another language.",
-    "failed": "Something went wrong reading these.",
+# The same states as a count: one line each, a link to the list. {n} is the number with thousands separators.
+STATE_COUNT = {
+    "pending": ("{n} title not read yet", "{n} titles not read yet"),
+    "none": ("{n} title has no subtitles", "{n} titles have no subtitles"),
+    "bitmap": ("{n} title has picture subtitles only", "{n} titles have picture subtitles only"),
+    "captions": ("{n} title has closed captions only", "{n} titles have closed captions only"),
+    "foreign": ("{n} title has subtitles in another language only", "{n} titles have subtitles in another language only"),
+    "failed": ("{n} title could not be read", "{n} titles could not be read"),
 }
-DONE_TEXT = {"started": "Indexing has started.", "paused": "Indexing is paused.", "resumed": "Indexing is running again.",
-             "synced": "Plexiac is checking Plex for new and changed titles.", "cleared": "The picture cache is empty.",
-             "busy": "A check of Plex is already running."}
+DONE_TEXT = {"started": "Reading started.", "paused": "Paused.", "resumed": "Reading again.",
+             "synced": "Syncing with Plex.", "cleared": "Cache emptied.", "busy": "Already syncing."}
+FIND_LIMIT = 8
 
 
 def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
     """Plain words for what the indexer is doing: a short title, and the reason when there is one."""
     state, reason = crawler.get("state", "unknown"), crawler.get("reason") or ""
     low = reason.lower()
-    tone = "ok"
+    tone, until = "ok", ""
     if state == "running":
         title = "Reading subtitles"
     elif state == "slowed":
@@ -441,13 +460,15 @@ def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
             title = "Paused for a transcode"
         elif low.startswith("quiet hours"):
             m = re.search(r"\(\d{2}:\d{2}-(\d{2}:\d{2})\)", reason)
-            title = f"Quiet hours until {m.group(1)}" if m else "Quiet hours"
+            until = m.group(1) if m else ""
+            title = f"Reading starts again at {until}" if until else "Paused for now"
+            reason = ""            # the raw "Quiet hours (...) are on" text says nothing a reader can use
         elif "playing" in low:
             title = "Paused: someone is watching"
         elif "turned off" in low:
             title = "Switched off"
         elif "from the status page" in low:
-            title = "Paused by you"
+            title, reason = "Paused by you", ""
         else:
             title = "Paused"
     elif state == "idle":
@@ -457,19 +478,28 @@ def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
     else:
         title, tone = "Starting", "info"
     return {"title": title, "reason": reason, "tone": tone, "paused": state == "paused" and "status page" in low,
-            "state": state}
+            "state": state, "until": until}
+
+
+def _counts(con: Any) -> dict[str, int]:
+    """Titles per state across the libraries that are turned on."""
+    rows = con.execute("SELECT i.sub_state, COUNT(*) FROM item i JOIN library l ON l.id = i.library_id "
+                       "WHERE i.gone = 0 AND l.enabled = 1 GROUP BY i.sub_state")
+    return {state: n for state, n in rows}
 
 
 def _read_status_data(request: Request) -> dict[str, Any]:
     """Runs in the threadpool, on that thread's read connection."""
-    cov = api.coverage_report(request)["libraries"]
     con = api._read(request)
-    failed = []
-    for lib in cov:
-        if lib["states"].get("failed"):
-            for it in bucket_items(con, lib["library_id"], "failed", limit=5):
-                failed.append({**it, "library": lib["title"]})
-    return {"coverage": cov, "failed": failed[:8]}
+    failed = con.execute(
+        "SELECT i.id, i.kind, i.title, i.show_title, i.season, i.episode, i.year, i.sub_detail, l.title AS library "
+        "FROM item i JOIN library l ON l.id = i.library_id "
+        "WHERE i.gone = 0 AND l.enabled = 1 AND i.sub_state = 'failed' ORDER BY i.id DESC LIMIT 8").fetchall()
+    items = []
+    for r in failed:
+        detail = json.loads(r["sub_detail"]) if r["sub_detail"] else {}
+        items.append({**dict(r), "reason": detail.get("reason")})
+    return {"counts": _counts(con), "failed": items}
 
 
 def _title_line(it: dict[str, Any]) -> dict[str, str]:
@@ -478,60 +508,117 @@ def _title_line(it: dict[str, Any]) -> dict[str, str]:
     return {"name": show or it["title"], "episode": ep, "sub": it["title"] if show else (str(it["year"]) if it.get("year") else "")}
 
 
-async def _status_ctx(request: Request, flash: str | None = None, flash_tone: str = "ok") -> dict[str, Any]:
+def _lead(counts: dict[str, int], indexer: dict[str, Any]) -> str:
+    total, done, waiting = sum(counts.values()), counts.get("indexed", 0), counts.get("pending", 0)
+    if not total:
+        return "No titles yet."
+    if done == total:
+        return "Everything is searchable."
+    ratio = f"{_number(done)} of {_number(total)} titles are searchable."
+    if not waiting:
+        return ratio[0].upper() + ratio[1:]
+    if indexer.get("until"):
+        return f"Reading starts again at {indexer['until']}. {ratio}"
+    return f"{'Paused' if indexer['paused'] else 'Still reading subtitles'}. {ratio}"
+
+
+def _like(text: str) -> str:
+    return "%" + text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
+
+def _find_titles(con: Any, q: str) -> list[dict[str, Any]]:
+    """Up to FIND_LIMIT titles whose name contains `q`, each with its state. Reads the item table only."""
+    q = q.strip()[:100]
+    if not q:
+        return []
+    like = _like(q)
+    rows = con.execute(
+        "SELECT i.id, i.kind, i.title, i.show_title, i.season, i.episode, i.year, i.sub_state FROM item i "
+        "JOIN library l ON l.id = i.library_id "
+        "WHERE i.gone = 0 AND l.enabled = 1 AND (i.title LIKE ?1 ESCAPE '\\' OR i.show_title LIKE ?1 ESCAPE '\\') "
+        "ORDER BY (COALESCE(i.show_title, i.title) LIKE ?2 ESCAPE '\\') DESC, COALESCE(i.show_title, i.title), "
+        "i.season, i.episode, i.title LIMIT ?3", (like, like[1:], FIND_LIMIT)).fetchall()
+    return [{**_title_line(dict(r)), "state": r["sub_state"], "label": STATE_LABELS[r["sub_state"]],
+             "ok": r["sub_state"] == "indexed"} for r in rows]
+
+
+async def _status_counts_ctx(request: Request, flash: str | None = None, flash_tone: str = "ok") -> dict[str, Any]:
+    """What the sentence, the bar, Pause and the reasons need: counts and the indexer, nothing else."""
     app = request.app
     crawler = app.state.crawler.status()
     data = await run_in_threadpool(_read_status_data, request)
-    libs = []
-    for lib in data["coverage"]:
-        total = lib["total"]
-        rows = []
-        for state in STATE_ORDER:
-            n = lib["states"].get(state, {}).get("total", 0)
-            if n == 0 and state not in ("indexed",):
-                continue
-            rows.append({"state": state, "label": STATE_LABELS[state], "help": STATE_HELP[state], "n": n,
-                         "count": _number(n), "pct": f"{n * 100 / total:.1f}%" if total else "0%",
-                         "href": url(request, f"/status/coverage?library={lib['library_id']}&state={state}") if n else None})
-        indexed = lib["states"].get("indexed", {}).get("total", 0)
-        libs.append({"id": lib["library_id"], "title": lib["title"], "enabled": lib["enabled"], "total": total,
-                     "total_text": _number(total), "indexed": indexed, "rows": rows,
-                     "path_ok": lib["path_ok"]})
+    counts, indexer = data["counts"], describe_indexer(crawler)
+    total = sum(counts.values())
+    reasons = []
+    for state in STATE_ORDER[1:]:
+        n = counts.get(state, 0)
+        if n:
+            one, many = STATE_COUNT[state]
+            reasons.append({"state": state, "text": (one if n == 1 else many).format(n=_number(n)),
+                            "href": url(request, f"/status/coverage?state={state}")})
+    done = counts.get("indexed", 0)
+    return {"indexer": indexer, "crawler": crawler, "lead": _lead(counts, indexer), "total": total,
+            "waiting": counts.get("pending", 0), "done": done, "pct": f"{done * 100 // total}%" if total else "0%",
+            "reasons": reasons, "failed_rows": data["failed"], "flash": flash, "flash_tone": flash_tone}
+
+
+async def _status_ctx(request: Request, flash: str | None = None, flash_tone: str = "ok") -> dict[str, Any]:
+    """The whole page: the counts, plus the cache, saved store, workers, sync and failures inside Details."""
+    ctx = await _status_counts_ctx(request, flash, flash_tone)
+    app, crawler = request.app, ctx["crawler"]
     media = getattr(app.state, "media", None)
     cache = encoder = None
     if media is not None:
         usage = await run_in_threadpool(media.cache.usage)
-        cap = usage["cap"] or 1
-        cache = {"used": _size(usage["bytes"]), "cap": _size(usage["cap"]), "entries": _number(usage["entries"]),
-                 "bytes": usage["bytes"], "cap_bytes": usage["cap"], "pct": min(100, round(usage["bytes"] * 100 / cap))}
+        cache = {"used": _size(usage["bytes"]), "cap": _size(usage["cap"]), "entries": _number(usage["entries"])}
         st = media.runner.stats()
         encoder = {"running": st.get("running", 0), "waiting": st.get("waiting", 0)}
+    saved = None
+    if hasattr(app.state, "con"):
+        from plexiac.media import history
+        used = await run_in_threadpool(lambda: history.usage(api._read(request)))
+        saved = {"used": _size(used["bytes"]), "cap": _size(used["cap"]), "entries": _number(used["entries"])}
     sync = dict(app.state.sync)
-    stats = sync.get("stats") or {}
-    return {"indexer": describe_indexer(crawler), "crawler": crawler, "libraries": libs, "sync": sync,
-            "synced_libraries": len(stats), "search_ready": app.state.search_ready.is_set(),
+    failed = ctx.pop("failed_rows")
+    return {**ctx, "sync": sync, "synced_libraries": len(sync.get("stats") or {}),
+            "search_ready": app.state.search_ready.is_set(),
             "media_ready": bool(getattr(app.state, "media_ready", False)),
-            "cache": cache, "encoder": encoder, "failed": [{**f, **_title_line(f)} for f in data["failed"]],
+            "cache": cache, "saved": saved, "encoder": encoder,
+            "failed": [{**f, **_title_line(f)} for f in failed],
             "error_count": int(crawler.get("errors") or 0),
-            "rate": crawler.get("items_per_minute"), "current": (crawler.get("current") or {}).get("title"),
-            "total_items": _number(sum(lib["total"] for lib in libs)), "flash": flash, "flash_tone": flash_tone}
+            "rate": crawler.get("items_per_minute"), "current": (crawler.get("current") or {}).get("title")}
 
 
 @router.get("/status", response_class=HTMLResponse)
-async def status_page(request: Request) -> HTMLResponse:
+async def status_page(request: Request, q: str = "") -> HTMLResponse:
     ctx = await _status_ctx(request, flash=DONE_TEXT.get(request.query_params.get("done", "")))
     version = await api.version_info(request)
-    return render(request, "status.html", title="Status", nav="status", version=version, **ctx)
+    found = await run_in_threadpool(lambda: _find_titles(api._read(request), q)) if q.strip() else None
+    return render(request, "status.html", title="Status", nav="status", version=version, q=q.strip()[:100],
+                  found=found, **ctx)
 
 
 @router.get("/status/live", response_class=HTMLResponse)
 async def status_live(request: Request) -> HTMLResponse:
-    return render(request, "_status_live.html", **await _status_ctx(request))
+    return render(request, "_status_live.html", oob=True, **await _status_counts_ctx(request))
+
+
+@router.get("/status/details", response_class=HTMLResponse)
+async def status_details(request: Request) -> HTMLResponse:
+    return render(request, "_status_details.html", version=await api.version_info(request),
+                  **await _status_ctx(request))
+
+
+@router.get("/status/title", response_class=HTMLResponse)
+async def status_title(request: Request, q: str = "") -> HTMLResponse:
+    """The answer to "Find a title": a fragment. It reads the item table only."""
+    found = await run_in_threadpool(lambda: _find_titles(api._read(request), q))
+    return render(request, "_status_title.html", q=q.strip()[:100], found=found if q.strip() else None)
 
 
 async def _status_answer(request: Request, done: str, tone: str = "ok") -> Response:
     if _is_htmx(request):
-        return render(request, "_status_live.html", **await _status_ctx(request, flash=DONE_TEXT[done], flash_tone=tone))
+        return render(request, "_status_live.html", oob=True, **await _status_counts_ctx(request, flash=DONE_TEXT[done], flash_tone=tone))
     return _redirect(request, f"/status?done={done}")
 
 
@@ -555,7 +642,7 @@ async def status_sync(request: Request) -> Response:
         if e.status == 409:
             return await _status_answer(request, "busy", "warn")
         if _is_htmx(request):
-            return render(request, "_status_live.html", **await _status_ctx(request, flash=e.message, flash_tone="danger"))
+            return render(request, "_status_live.html", oob=True, **await _status_counts_ctx(request, flash=e.message, flash_tone="danger"))
         raise HTTPException(e.status, e.message) from None
     return await _status_answer(request, "synced")
 
@@ -569,331 +656,166 @@ async def status_cache_clear(request: Request) -> Response:
     return await _status_answer(request, "cleared")
 
 
+def _bucket_all(con: Any, state: str, limit: int, offset: int) -> list[dict[str, Any]]:
+    """The titles in one state across the libraries that are turned on (`bucket_items` takes one library)."""
+    rows = con.execute(
+        "SELECT i.id, i.kind, i.title, i.show_title, i.season, i.episode, i.year, i.sub_detail FROM item i "
+        "JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND l.enabled = 1 AND i.sub_state = ? "
+        "ORDER BY COALESCE(i.show_title, i.title), i.season, i.episode, i.title LIMIT ? OFFSET ?",
+        (state, limit, offset)).fetchall()
+    return [{**dict(r), "reason": (json.loads(r["sub_detail"]) if r["sub_detail"] else {}).get("reason")} for r in rows]
+
+
 @router.get("/status/coverage", response_class=HTMLResponse)
 async def coverage_page(request: Request, library: Whole | None = None, state: str | None = None,
                         page: Whole = 1) -> Response:
-    if library is None or state is None:
+    """The titles in one state: of one library, or of all the libraries that are turned on."""
+    if state is None:
         return _redirect(request, "/status")
-    if state not in STATE_LABELS or page < 1:
+    if state not in STATE_LABELS or (state == "indexed" and library is None) or page < 1:
         raise HTTPException(404)
     con = request.app.state.con
-    lib = con.execute("SELECT id, title FROM library WHERE id = ?", (library,)).fetchone()
-    if lib is None:
+    if library is not None and con.execute("SELECT 1 FROM library WHERE id = ?", (library,)).fetchone() is None:
         raise HTTPException(404)
 
     def load() -> list[dict[str, Any]]:
-        return bucket_items(api._read(request), library, state, limit=PAGE_SIZE + 1, offset=(page - 1) * PAGE_SIZE)
+        read = api._read(request)
+        if library is None:
+            return _bucket_all(read, state, PAGE_SIZE + 1, (page - 1) * PAGE_SIZE)
+        return bucket_items(read, library, state, limit=PAGE_SIZE + 1, offset=(page - 1) * PAGE_SIZE)
     items = await run_in_threadpool(load)
     more = len(items) > PAGE_SIZE
     rows = [{**it, **_title_line(it)} for it in items[:PAGE_SIZE]]
-    base = f"/status/coverage?library={library}&state={state}"
-    return render(request, "coverage_list.html", title=f"{STATE_LABELS[state]} in {lib['title']}", nav="status",
-                  library=lib["title"], state_label=STATE_LABELS[state], state_help=STATE_HELP[state], rows=rows,
-                  page=page, first=(page - 1) * PAGE_SIZE + 1,
+    base = f"/status/coverage?{f'library={library}&' if library is not None else ''}state={state}"
+    return render(request, "coverage_list.html", title=STATE_LABELS[state], nav="status",
+                  state_label=STATE_LABELS[state], rows=rows, page=page, first=(page - 1) * PAGE_SIZE + 1,
                   prev_url=url(request, f"{base}&page={page - 1}") if page > 1 else None,
                   next_url=url(request, f"{base}&page={page + 1}") if more else None)
 
 
 # ==== Settings ========================================================================================================
+# Five sections. Each is a small form that saves when it is changed: htmx posts it and swaps the section, a plain
+# POST answers with a redirect. Every other stored setting keeps its value and leaves this page; the API still takes
+# all of them.
 
-@dataclass(frozen=True)
-class F:
-    """One control. `name` is the form field, `setting` the stored setting it feeds, `scale` converts the stored
-    number to what the person sees (milliseconds to seconds)."""
-    name: str
-    label: str
-    help: str
-    kind: str = "number"           # number | bool | select
-    unit: str = ""
-    scale: float = 1
-    options: tuple[tuple[str, str], ...] = ()
-    restart: bool = False
-    setting: str = ""
-
-    @property
-    def key(self) -> str:
-        return self.setting or self.name
+NIGHT = "07:00-23:00"                  # "At night": the crawler's quiet hours are the day, so reading runs from 23:00 to 07:00
+STORAGE_MB = (5000, 10000, 20000)      # 5, 10 and 20 GB for the saved store
+SECTIONS = ("plex", "libraries", "reading", "storage", "look")
+SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading times saved.", "storage": "Storage saved.",
+              "look": "Look saved."}
+BAD_CHOICE = "That choice is not available. Choose one of the buttons."
 
 
-@dataclass
-class Section:
-    id: str
-    title: str
-    intro: str
-    fields: list[F] = field(default_factory=list)
+def _gb(mb: int) -> str:
+    return f"{mb / 1000:g} GB" if mb >= 1000 else f"{mb} MB"
 
 
-def _theme_options() -> tuple[tuple[str, str], ...]:
-    from plexiac.web.themes import THEMES
-    return tuple((t.id, t.name) for t in THEMES)
+def _hours(ranges: list[str]) -> str:
+    return ", ".join(r.replace("-", " to ") for r in ranges)
 
 
-TONEMAPS = (("hable", "Hable: keeps highlights, a good default"), ("mobius", "Mobius: gentle, softer highlights"),
-            ("reinhard", "Reinhard: simple and a little flat"))
-
-SDH_OPTIONS = (("keep", "Leave them as they are"), ("prefer", "Prefer subtitle tracks that describe sounds"),
-               ("strip", "Remove sound descriptions and speaker names"))
-
-
-def _sections() -> list[Section]:
-    return [
-        Section("appearance", "Appearance", "How Plexiac looks on every device. Light and dark follow the device.", [
-            F("default_theme", "Colour theme", "Every device shows this theme.", "select", options=_theme_options())]),
-        Section("plex", "Plex", "The Plex server Plexiac reads from."),
-        Section("libraries", "Libraries", "Choose which libraries are searchable."),
-        Section("files", "Files", "Where Plexiac finds the video files. Media is only ever read, never changed."),
-        Section("indexing", "Indexing", "How and when subtitles are read. Reading is slowed or paused while people watch.", [
-            F("crawler_enabled", "Index in the background", "Turn off to stop all reading until you turn it on again.", "bool"),
-            F("embedded_lane_enabled", "Read subtitles inside video files",
-              "Some subtitles live inside the video file. Reading them takes more effort from your server.", "bool"),
-            F("slow_at_streams", "Slow down when this many people are watching",
-              "Use 1 to slow down as soon as anyone is watching.", unit="people"),
-            F("pause_at_streams", "Pause when this many people are watching", "Reading stops completely at this number.", unit="people"),
-            F("pause_on_transcode", "Pause while Plex is transcoding", "A transcode is Plex converting a video for a device that cannot play it as it is.", "bool"),
-            F("slow_readrate", "Reading speed while slowed", "How much faster than playback speed files are read. Lower is gentler on your server.", unit="times playback speed"),
-            F("idle_workers", "Files read at once when nobody is watching", "More is faster but busier.", unit="files")]),
-        Section("search", "Search", "How lines are matched.", [
-            F("scene_gap_ms", "Pause that ends a scene", "A silence this long splits a scene, so a phrase cannot match across it. Applies to files read from now on.",
-              unit="seconds", scale=1000),
-            F("near_distance", "How close words must be", "When nothing matches exactly, results with all the words this close together are shown.", unit="words apart"),
-            F("max_cue_span", "Subtitle lines a phrase may run across", "A phrase can continue onto the next lines of a subtitle.", unit="lines"),
-            F("sdh_mode", "Descriptions for the hard of hearing", "Things like [door slams] and speaker names. Applies to files read from now on.",
-              "select", options=SDH_OPTIONS)]),
-        Section("media", "Media", "Pictures, strips and clips.", [
-            F("cache_cap_mb", "Picture cache size", "Stillframes and renders are kept up to this size. Saved items are not counted. Applies after Plexiac restarts.",
-              unit="MB", restart=True),
-            F("ffmpeg_workers", "Pictures and clips made at once", "Applies after Plexiac restarts.", unit="at a time", restart=True),
-            F("ffmpeg_threads", "Processor threads for each", "More is faster but uses more of the processor.", unit="threads"),
-            F("still_height", "Height of still pictures", "Taller is sharper and larger.", unit="pixels"),
-            F("tonemap", "Colour handling for HDR video", "How bright HDR video is mapped to a normal picture.", "select", options=TONEMAPS),
-            F("auto_crop", "Crop black bars", "Removes bars above and below the picture when Plexiac is sure of them.", "bool"),
-            F("clip_gif", "Longest GIF", "", unit="seconds", setting="clip_max_s"),
-            F("clip_webp", "Longest WebP clip", "", unit="seconds", setting="clip_max_s"),
-            F("clip_mp4", "Longest MP4 clip", "", unit="seconds", setting="clip_max_s")]),
-    ]
-
-
-SECTION_IDS = [s.id for s in _sections()]
-SAVED_TEXT = {"appearance": "Appearance settings saved.", "plex": "Plex connection changed.", "libraries": "Libraries saved.",
-              "files": "File settings saved.", "indexing": "Indexing settings saved.", "search": "Search settings saved.",
-              "media": "Media settings saved."}
-PAIRS = {"files", }
-QUIET = {"indexing"}
-
-
-def _display(f: F, stored: dict[str, Any]) -> str | bool:
-    if f.name == "sdh_mode":
-        return "strip" if stored["strip_sdh"] else "prefer" if stored["prefer_sdh"] else "keep"
-    if f.name.startswith("clip_"):
-        return f"{stored['clip_max_s'][f.name[5:]]:g}"
-    v = stored[f.key]
-    if f.kind == "bool":
-        return bool(v)
-    if f.kind == "number":
-        return f"{v / f.scale:g}"
-    return str(v)
-
-
-def _bounds_text(f: F) -> tuple[float, float, str]:
-    if f.name.startswith("clip_"):
-        lo, hi = settings.CLIP_MAX_S
-        return lo, hi, "seconds"
-    lo, hi = settings.BOUNDS[f.key]
-    return lo / f.scale, hi / f.scale, f.unit
-
-
-def _parse_fields(fields: list[F], form: dict[str, str]) -> tuple[dict[str, Any], dict[str, str], dict[str, str | bool]]:
-    """Per field: the value to store (by field name), the messages (by field name) and what to show again."""
-    values: dict[str, Any] = {}
-    errors: dict[str, str] = {}
-    shown: dict[str, str | bool] = {}
-    for f in fields:
-        raw = form.get(f.name, "")
-        if f.kind == "bool":
-            values[f.name] = shown[f.name] = f.name in form
-            continue
-        shown[f.name] = raw
-        if f.kind == "select":
-            if raw not in {k for k, _ in f.options}:
-                errors[f.name] = f"Choose one of the options for {f.label.lower()}."
-            else:
-                values[f.name] = raw
-            continue
-        lo, hi, unit = _bounds_text(f)
-        try:
-            num = float(raw.strip())
-            if not math.isfinite(num):
-                raise ValueError(raw)
-        except ValueError:
-            errors[f.name] = "Enter a number."
-            continue
-        whole = f.scale == 1
-        if whole and num != int(num):
-            errors[f.name] = "Enter a whole number."
-            continue
-        if not lo <= num <= hi:
-            errors[f.name] = f"{f.label} must be between {lo:g} and {hi:g}{' ' + unit if unit and unit != 'times playback speed' else ''}."
-            continue
-        values[f.name] = round(num * f.scale)
-    return values, errors, shown
-
-
-def _assemble(fields: list[F], values: dict[str, Any]) -> dict[str, Any]:
-    out: dict[str, Any] = {}
-    for f in fields:
-        if f.name not in values:
-            continue
-        v = values[f.name]
-        if f.name == "sdh_mode":
-            out["prefer_sdh"], out["strip_sdh"] = v == "prefer", v == "strip"
-        elif f.name.startswith("clip_"):
-            out.setdefault("clip_max_s", {})[f.name[5:]] = v
-        else:
-            out[f.key] = v
-    return out
-
-
-def _parse_quiet(form: dict[str, str]) -> tuple[list[str], list[dict[str, Any]], str | None]:
-    """The ranges to store, the rows to show again and a message for the list."""
-    rows, ranges, error = [], [], None
-    for i in sorted({int(m.group(1)) for k in form if (m := re.fullmatch(r"qh_from_(\d{1,3})", k))}):
-        a, b = form.get(f"qh_from_{i}", "").strip(), form.get(f"qh_to_{i}", "").strip()
-        remove = f"qh_remove_{i}" in form
-        if remove or not (a or b):
-            continue
-        rows.append({"from": a, "to": b})
-        if not (a and b):
-            error = "Fill in both times for each quiet period, or remove the row."
-        else:
-            ranges.append(f"{a}-{b}")
-    return ranges, rows, error
-
-
-def _quiet_rows(ranges: list[str]) -> list[dict[str, str]]:
-    return [{"from": r.split("-")[0], "to": r.split("-")[-1]} for r in ranges]
-
-
-async def _section_ctx(request: Request, sid: str, *, form: dict[str, str] | None = None,
-                       errors: dict[str, Any] | None = None, saved: str | None = None, results: bool = False,
-                       shown: dict[str, Any] | None = None) -> dict[str, Any]:
+async def _section_ctx(request: Request, sid: str, *, saved: str | None = None, error: str | None = None,
+                       form: dict[str, str] | None = None) -> dict[str, Any]:
     app = request.app
     con = app.state.con
     stored = settings.all(con)
-    sec = next(s for s in _sections() if s.id == sid)
-    ctx: dict[str, Any] = {"id": sid, "title": sec.title, "intro": sec.intro, "errors": errors or {}, "saved": saved,
-                           "fields": [], "restart": any(f.restart for f in sec.fields)}
-    for f in sec.fields:
-        value = shown[f.name] if shown is not None and f.name in shown else _display(f, stored)
-        lo = hi = None
-        if f.kind == "number":
-            lo, hi, _ = _bounds_text(f)
-        ctx["fields"].append({"name": f.name, "label": f.label, "help": f.help, "kind": f.kind, "unit": f.unit,
-                              "options": f.options, "value": value, "min": lo, "max": hi, "restart": f.restart,
-                              "step": "any" if f.scale != 1 else "1", "error": (errors or {}).get(f.name)})
-    if sid == "indexing":
-        ctx["quiet"] = (_quiet_rows(stored["quiet_hours"]) if form is None else (shown or {}).get("_quiet", []))
-    if sid == "files":
-        ctx.update(await _files_ctx(request, form, (errors or {}).get("_rows"), test=results))
-        ctx["tested"] = results
+    ctx: dict[str, Any] = {"id": sid, "saved": saved, "error": error}
     if sid == "plex":
         ctx["plex"] = connection.state(app.state.cfg, con)
-    if sid == "libraries":
-        ctx["libraries"] = (await api.list_libraries(request))["libraries"]
+    elif sid == "libraries":
+        libs = (await api.list_libraries(request))["libraries"]
         if form is not None:
-            for lib in ctx["libraries"]:
+            for lib in libs:
                 lib["enabled"] = f"lib_{lib['id']}" in form
+        ctx["libraries"] = libs
+    elif sid == "reading":
+        quiet = stored["quiet_hours"]
+        counts = await run_in_threadpool(lambda: _counts(api._read(request)))
+        ctx["choice"] = "any" if not quiet else "night" if quiet == [NIGHT] else "other"
+        ctx["other"] = _hours(quiet) if ctx["choice"] == "other" else ""
+        ctx["count"] = f"{_number(counts.get('indexed', 0))} of {_number(sum(counts.values()))} titles searchable"
+    elif sid == "storage":
+        cap = stored["saved_cap_mb"]
+        ctx["sizes"] = [{"mb": mb, "label": _gb(mb)} for mb in STORAGE_MB]
+        ctx["other"] = _gb(cap) if cap not in STORAGE_MB else ""
+        ctx["cap"] = cap
+    elif sid == "look":
+        ctx["themes"] = render_themes()
+        ctx["current"] = stored["default_theme"]
     return ctx
 
 
-async def _all_sections(request: Request, replace: dict[str, dict[str, Any]] | None = None,
-                        saved: str | None = None) -> list[dict[str, Any]]:
-    out = []
-    for sid in SECTION_IDS:
-        if replace and sid in replace:
-            out.append(replace[sid])
-        else:
-            out.append(await _section_ctx(request, sid, saved=SAVED_TEXT[sid] if saved == sid else None))
-    return out
+def render_themes() -> list[dict[str, str]]:
+    from plexiac.web.themes import THEMES
+    return [{"id": t.id, "name": t.name} for t in THEMES]
 
 
 async def _settings_page(request: Request, replace: dict[str, dict[str, Any]] | None = None,
-                         status_code: int = 200, saved: str | None = None) -> HTMLResponse:
-    return render(request, "settings.html", status_code=status_code, title="Settings", nav="status",
-                  sections=await _all_sections(request, replace, saved))
+                         saved: str | None = None) -> HTMLResponse:
+    sections = []
+    for sid in SECTIONS:
+        sections.append(replace[sid] if replace and sid in replace
+                        else await _section_ctx(request, sid, saved=SAVED_TEXT.get(sid) if saved == sid else None))
+    return render(request, "settings.html", title="Settings", nav="status", sections=sections,
+                  flash=SAVED_TEXT.get(saved or ""))
 
 
 @router.get("/settings", response_class=HTMLResponse)
 async def settings_page(request: Request) -> HTMLResponse:
     saved = request.query_params.get("saved")
-    return await _settings_page(request, saved=saved if saved in SECTION_IDS else None)
-
-
-def _section_answer(request: Request, ctx: dict[str, Any], sid: str, status_code: int = 200) -> Any:
-    if _is_htmx(request):
-        return render(request, "_settings_one.html", status_code=status_code, s=ctx)
-    return None
-
-
-async def _respond(request: Request, sid: str, ctx: dict[str, Any], ok: bool) -> Response:
-    if ok and not _is_htmx(request):
-        return _redirect(request, f"/settings?saved={sid}#sec-{sid}")
-    status = 200  # shortcut: validation failures answer 200 so browsers log no console error; use 422 if a client needs the status
-    if _is_htmx(request):
-        return render(request, "_settings_one.html", status_code=status, s=ctx)
-    return await _settings_page(request, {sid: ctx}, status_code=status)
+    return await _settings_page(request, saved=saved if saved in SAVED_TEXT else None)
 
 
 @router.post("/settings/plex/disconnect")
 async def settings_plex_disconnect(request: Request) -> Response:
+    await _read_form(request)
     await api_plex.disconnect(request)
     return _redirect(request, "/setup/connect")
 
 
+async def _done(request: Request, sid: str, error: str | None = None, form: dict[str, str] | None = None) -> Response:
+    """Answer a save: the section for htmx, a redirect or the page for a plain POST."""
+    if error is None and not _is_htmx(request):
+        return _redirect(request, f"/settings?saved={sid}#sec-{sid}")
+    ctx = await _section_ctx(request, sid, saved=SAVED_TEXT[sid] if error is None else None, error=error, form=form)
+    if _is_htmx(request):
+        return render(request, "_settings_one.html", s=ctx)
+    return await _settings_page(request, {sid: ctx})     # shortcut: a refused plain POST answers 200, like the rest
+
+
+async def _put(request: Request, body: dict[str, Any]) -> str | None:
+    try:
+        await api.put_settings(_as_json(request, body))
+    except ApiError as e:
+        return e.message
+    return None
+
+
 @router.post("/settings/{section}")
 async def settings_save(request: Request, section: str) -> Response:
-    if section not in SECTION_IDS or section == "plex":
+    if section not in SECTIONS or section == "plex":
         raise HTTPException(404)
     form = await _read_form(request)
     if section == "libraries":
         libs = (await api.list_libraries(request))["libraries"]
         for lib in libs:
             await api.update_library(_as_json(request, {"enabled": f"lib_{lib['id']}" in form}), lib["id"])
-        ctx = await _section_ctx(request, "libraries", saved=SAVED_TEXT["libraries"])
-        return await _respond(request, section, ctx, True)
-    sec = next(s for s in _sections() if s.id == section)
-    if section == "files" and form.get("action") == "test":
-        ctx = await _section_ctx(request, "files", results=True, saved="The file paths were checked again.")
-        return await _respond(request, section, ctx, True)
-    values, errors, shown = _parse_fields(sec.fields, form)
-    body = _assemble(sec.fields, values)
-    if section in QUIET:
-        ranges, rows, qerr = _parse_quiet(form)
-        shown["_quiet"] = rows
-        if qerr:
-            errors["quiet_hours"] = qerr
-        body["quiet_hours"] = ranges
-    pairs_errors: dict[int, dict[str, str]] = {}
-    if section in PAIRS:
-        pairs, pairs_errors = _parse_mappings(form)
-        body["path_mappings"] = pairs
-    if not errors and not pairs_errors:
-        for key, value in body.items():       # the server's own checks, so every message names the right field
-            try:
-                settings.validate(key, value)
-            except (TypeError, ValueError) as e:
-                target = next((f.name for f in sec.fields if f.key == key), key)
-                label = next((f.label for f in sec.fields if f.key == key), key)
-                errors[target] = re.sub(r"^[a-z_]+", label, str(e), count=1)
-    if errors or pairs_errors:
-        if pairs_errors:
-            errors["_rows"] = pairs_errors
-        ctx = await _section_ctx(request, section, form=form, errors=errors, shown=shown, results=False)
-        return await _respond(request, section, ctx, False)
-    try:
-        await api.put_settings(_as_json(request, body))
-    except ApiError as e:
-        target = e.field if e.field in {f.name for f in sec.fields} else (sec.fields[0].name if sec.fields else "quiet_hours")
-        ctx = await _section_ctx(request, section, form=form, errors={target: e.message}, shown=shown)
-        return await _respond(request, section, ctx, False)
-    ctx = await _section_ctx(request, section, saved=SAVED_TEXT[section], results=section == "files")
-    return await _respond(request, section, ctx, True)
+        return await _done(request, section)
+    if section == "reading":
+        choice = form.get("when", "")
+        if choice not in ("any", "night", "other"):
+            return await _done(request, section, BAD_CHOICE)
+        if choice != "other":                                  # "other" is the stored value shown as it is: no change
+            return await _done(request, section, await _put(request, {"quiet_hours": [NIGHT] if choice == "night" else []}))
+        return await _done(request, section)
+    if section == "storage":
+        raw = form.get("size", "")
+        if raw == "other":
+            return await _done(request, section)
+        if not _digits(raw) or int(raw) not in STORAGE_MB:
+            return await _done(request, section, BAD_CHOICE)
+        return await _done(request, section, await _put(request, {"saved_cap_mb": int(raw)}))
+    theme = form.get("theme", "")                              # look
+    if theme not in {t["id"] for t in render_themes()}:
+        return await _done(request, section, BAD_CHOICE)
+    return await _done(request, section, await _put(request, {"default_theme": theme}))

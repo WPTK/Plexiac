@@ -28,6 +28,7 @@ log = logging.getLogger(__name__)
 MAX_RETRIES = 2              # a failed job is tried again twice, then marked failed
 VOCAB_EVERY = 200            # refresh the typo vocabulary after this many newly indexed items
 RATE_WINDOW_S = 300
+PAUSED_BY_USER = "Paused from the status page."
 EXTRACT_TIMEOUT_S = 1800.0
 STALE_RUNNING_S = EXTRACT_TIMEOUT_S + 600.0   # a job 'running' longer than this, and not ours, is put back to pending
 LANES = ("api", "embedded")
@@ -108,9 +109,12 @@ class Crawler:
 
     def pause(self) -> None:
         self._manual_pause = True
+        self._set("paused", PAUSED_BY_USER)             # status() is read straight after; the next tick would be late
 
     def resume(self) -> None:
         self._manual_pause = False
+        if self._reason == PAUSED_BY_USER:
+            self._set("starting", "")
 
     def status(self) -> dict[str, Any]:
         """State (running, slowed, paused, idle, stopped), why, the item being worked on, jobs per lane, rate."""
@@ -165,7 +169,7 @@ class Crawler:
     async def _tick(self, con: sqlite3.Connection) -> None:
         s = settings.all(con)
         if self._manual_pause:
-            self._set("paused", "Paused from the status page.")
+            self._set("paused", PAUSED_BY_USER)
             return await asyncio.sleep(self._tick_s)
         if not s["crawler_enabled"]:
             self._set("paused", "The crawler is turned off in the settings.")

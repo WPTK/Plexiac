@@ -131,6 +131,16 @@ async def test_manual_pause_and_resume(path, con):
         await until(lambda: len(fake.indexed) == 1)
 
 
+async def test_status_follows_pause_and_resume_at_once(path, con):
+    """The status page asks right after Pause or Resume; it must not see the state from before the click."""
+    crawler = make(path, FakeDeps())
+    assert crawler.status()["state"] == "starting"
+    crawler.pause()
+    assert crawler.status()["state"] == "paused" and "status page" in crawler.status()["reason"]
+    crawler.resume()
+    assert crawler.status()["state"] != "paused"
+
+
 async def test_three_streams_pause_everything(path, con):
     add_item(con, add_library(con), "A")
     fake = FakeDeps()

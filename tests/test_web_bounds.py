@@ -89,18 +89,28 @@ async def test_a_number_out_of_range_on_a_page_shows_the_normal_error_page(env):
 async def test_form_row_numbers_are_capped_in_digits(env):
     client, *_ = env
     key = "9" * 5000
+    for path, field in (("/make/meme", f"text-{key}"), ("/make/strip", f"ptext-{key}")):
+        r = await client.post(path, data={field: "x"})
+        assert r.status_code < 500, path
     for path, field in (("/setup/files", f"map_plex_{key}"), ("/settings/files", f"map_plex_{key}"),
                         ("/settings/indexing", f"qh_from_{key}")):
         r = await client.post(path, data={field: "x"})
         assert r.status_code < 500, path
+    for path, data in (("/settings/storage", {"size": key}), ("/settings/reading", {"when": key}),
+                       ("/settings/look", {"theme": key}), ("/settings/libraries", {f"lib_{key}": "1"})):
+        r = await client.post(path, data=data)
+        assert r.status_code in (200, 303), path
+    assert (await client.get("/status/title", params={"q": key})).status_code == 200
+    assert (await client.get("/setup/connect", params={"pin": key, "code": "ABCD"})).status_code == 200
+    assert (await client.post("/setup/connect/check", data={"pin": key, "code": "ABCD"})).status_code < 500
 
 
 async def test_settings_numbers_that_are_not_finite_are_a_message(env):
     client, *_ = env
     for raw in ("inf", "nan", "-inf", "1e999"):
-        r = await client.post("/settings/indexing", data={"slow_at_streams": raw, "idle_workers": raw})
+        r = await client.post("/settings/storage", data={"size": raw})
         assert r.status_code < 500, raw
-        assert "Enter a number" in r.text, raw
+        assert "That choice is not available." in r.text, raw
 
 
 # ---- S2: params of a saved entry ----------------------------------------------------------------------------------
