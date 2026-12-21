@@ -852,3 +852,20 @@ def test_the_frame_picture_is_hidden_from_assistive_technology_while_the_made_pi
     page.locator("#caption").fill("changed")
     expect(page.locator("#make-gif")).to_be_visible()
     assert pic.get_attribute("aria-hidden") is None, "the picture comes back when the made piece goes"
+
+def test_a_saved_gif_opened_from_saved_by_clicking_edits_in_gif_mode_with_its_span(page_wide, scratch_app_url):
+    page = page_wide
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    page.locator("#caption").fill("click through")
+    with page.expect_response(lambda r: r.url.endswith("/api/saved") and r.request.method == "POST", timeout=MADE) as saved:
+        page.locator("#make-gif").click()
+    entry = saved.value.json()
+    page.goto(f"{scratch_app_url}/saved", wait_until="domcontentloaded")
+    page.locator(f"a[href$='/saved/{entry['id']}']").click()
+    page.get_by_role("link", name="Edit").click()
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    expect(page.locator("[data-modes] [data-mode=gif]")).to_have_attribute("aria-current", "true")
+    assert ends(page) == (entry["params"]["start"], entry["params"]["end"])
+    expect(page.locator("#caption")).to_have_value("click through")
+    page.evaluate("localStorage.clear()")

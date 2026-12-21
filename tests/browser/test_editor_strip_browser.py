@@ -548,3 +548,29 @@ def test_a_busy_answer_is_retried_and_the_strip_still_arrives(page_wide, scratch
     assert page.evaluate("window.__shared[0].size") > 1000, "Share got the real strip after the busy answer"
     page.unroute("**/api/strip")
     forgive(page, 429)
+
+def test_a_saved_strip_opened_from_saved_by_clicking_edits_in_strip_mode_with_its_frames(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script(RECORDERS)
+    open_strip(page, scratch_app_url, t=1800, item=1)
+    page.locator("#panels .btn.add").click()
+    page.locator("#caption").fill("third words")
+    page.locator("#panels .pan").nth(0).click()
+    page.locator("#caption").fill("first words")
+    wait_for_strip(page)
+    page.wait_for_load_state("networkidle")
+    wait_for_strip(page)
+    with (page.expect_response(lambda r: r.url.endswith("/api/saved") and r.request.method == "POST") as saved,
+          page.expect_download()):
+        page.locator("[data-act=save]").click()
+    piece = saved.value.json()["id"]
+    page.goto(f"{scratch_app_url}/saved", wait_until="domcontentloaded")
+    page.locator(f"a[href$='/saved/{piece}']").click()
+    page.get_by_role("link", name="Edit").click()
+    page.locator("#panels .pan").first.wait_for()
+    expect(page.locator("[data-modes] [data-mode=strip]")).to_have_attribute("aria-current", "true")
+    assert [f["label"] for f in frames(page)] == ["Frame 1", "Frame 2", "Frame 3"] and chosen(page) == 0
+    expect(page.locator("#caption")).to_have_value("first words")
+    page.locator("#panels .pan").nth(2).click()
+    expect(page.locator("#caption")).to_have_value("third words")
+    page.evaluate("localStorage.clear()")
