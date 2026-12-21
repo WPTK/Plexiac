@@ -64,6 +64,8 @@
   .w > span + span { opacity: 0; }
   [data-flash] .w > span:first-child { opacity: 0; }
   [data-flash] .w > span + span { opacity: 1; }
+  /* Copy link while its file is being uploaded. */
+  [data-act="copy-link"][aria-busy="true"] { opacity: .6; cursor: progress; }
   .btn.main { background: var(--accent); color: var(--on-accent); }
   .btn.quiet { background: none; color: var(--muted); padding: 0 var(--space-2); }
   .btn:disabled, .btn[aria-disabled="true"] { opacity: .5; }

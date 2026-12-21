@@ -234,6 +234,31 @@ def test_the_saved_gif_page_offers_copy_link_makes_the_link_once_copies_it_and_s
     guard.check()
 
 
+def test_copy_link_is_marked_busy_while_the_upload_runs_and_a_second_press_sends_nothing(browser, link_site):
+    base, _ = link_site
+    saved = keep(base, "busy.gif", "image/gif", gif_bytes((30, 30, 200)))
+    context = browser.new_context()
+    page = context.new_page()
+    page.add_init_script(CLIPBOARD_STUB)
+    held: list = []
+    page.route("**/link", lambda route: held.append(route))      # the request waits until the test lets it go
+    posts = link_posts(page)
+    try:
+        page.goto(f"{base}/saved/{saved}")
+        button = page.locator("[data-act=copy-link]")
+        button.click()
+        expect(button).to_have_attribute("aria-busy", "true")
+        button.click()
+        page.wait_for_timeout(200)
+        assert len(posts) == 1 and len(held) == 1
+        held[0].continue_()
+        page.wait_for_function("() => window.__copied.length === 1")
+        expect(button).not_to_have_attribute("aria-busy", "true")
+        assert button.evaluate(SHOWN) == "Link copied"
+    finally:
+        context.close()
+
+
 def test_a_still_picture_keeps_copy_and_has_no_copy_link(browser, link_site):
     base, _ = link_site
     saved = keep(base, "a.png", "image/png", still_bytes())

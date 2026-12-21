@@ -218,6 +218,7 @@ export function sendRow(root) {
     if (linking) return;
     linking = true;
     unflash(copyLink);
+    copyLink.setAttribute("aria-busy", "true");                 // an upload can take a while: the control shows it
     try {
       await copyShareLink(await savedId);
       report("");
@@ -228,6 +229,7 @@ export function sendRow(root) {
       report(error?.message || "Couldn't copy the link");
     } finally {
       linking = false;
+      copyLink.removeAttribute("aria-busy");
     }
   });
 
