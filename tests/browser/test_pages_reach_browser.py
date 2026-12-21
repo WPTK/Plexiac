@@ -33,7 +33,7 @@ def top(page) -> float:
 
 # 195 px is a 390 px phone at 200 % zoom: the sentence above the button then wraps to many lines, and a reserved height
 # in lines would not hold. The button must not depend on any sentence that changes.
-@pytest.mark.parametrize("size", PHONES + [(195, 400), (240, 500)], ids=lambda s: f"{s[0]}x{s[1]}")
+@pytest.mark.parametrize("size", [*PHONES, (195, 400), (240, 500)], ids=lambda s: f"{s[0]}x{s[1]}")
 def test_pause_and_resume_do_not_move_the_button(browser, waiting_app_url, size):
     context, page = new_page(browser, size, touch=True)
     try:
