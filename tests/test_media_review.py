@@ -313,15 +313,68 @@ def cfg(tmp_path) -> Config:
                   plex_url=None, plex_token=None)
 
 
-def test_a_full_gallery_refuses_the_next_save_and_leaves_nothing_behind(con, cfg) -> None:
+def test_a_full_gallery_removes_the_oldest_to_make_room_and_keeps_the_new_one(con, cfg) -> None:
     settings.set(con, "saved_cap_mb", 50)
     big = b"\0" * (26 * 1024 * 1024)
     history.save(con, cfg, kind="clip", title="one", item_id=None, params={}, data=big, mime="video/mp4")
-    with pytest.raises(history.GalleryFull, match=r"The saved gallery is full\. Delete something or raise the limit"):
-        history.save(con, cfg, kind="clip", title="two", item_id=None, params={}, data=big, mime="video/mp4")
-    assert len(list(cfg.saved_dir.iterdir())) == 1
-    used = history.usage(con)
-    assert used == {"bytes": len(big), "entries": 1, "cap": 50 * 1024 * 1024}
+    second = history.save(con, cfg, kind="clip", title="two", item_id=None, params={}, data=big, mime="video/mp4")
+    assert [e["id"] for e in history.listing(con)] == [second]
+    assert [p.name for p in cfg.saved_dir.iterdir()] == [f"{second}.mp4"]             # the old row and its file are gone
+    assert history.usage(con) == {"bytes": len(big), "entries": 1, "cap": 50 * 1024 * 1024}
+    assert history.get(con, cfg, second)[0]["title"] == "two" and history.get(con, cfg, second)[1].exists()
+
+
+def test_the_oldest_go_first_and_only_as_many_as_needed(con, cfg) -> None:
+    settings.set(con, "saved_cap_mb", 50)
+    chunk = b"\0" * (20 * 1024 * 1024)
+    ids = [history.save(con, cfg, kind="clip", title=str(i), item_id=None, params={}, data=chunk, mime="video/mp4")
+           for i in range(2)]
+    third = history.save(con, cfg, kind="clip", title="2", item_id=None, params={}, data=chunk, mime="video/mp4")
+    assert [e["id"] for e in history.listing(con)] == [third, ids[1]]              # one removal made room for 20 MB
+
+
+def test_a_file_larger_than_the_whole_cap_is_refused_and_nothing_is_removed(con, cfg) -> None:
+    settings.set(con, "saved_cap_mb", 50)
+    kept = history.save(con, cfg, kind="meme", title="s", item_id=None, params={}, data=b"\0" * 1000, mime="image/jpeg")
+    with pytest.raises(ValueError, match="larger than the saved limit"):
+        history.save(con, cfg, kind="clip", title="h", item_id=None, params={}, data=b"\0" * (51 * 1024 * 1024),
+                     mime="video/mp4")
+    assert [e["id"] for e in history.listing(con)] == [kept]
+    assert history.get(con, cfg, kept)[1].exists()
+    assert not [p for p in cfg.saved_dir.iterdir() if p.name.startswith(".pending")]
+
+
+def test_pruning_a_meme_removes_its_thumbnail_and_keeps_the_entry_being_written(con, cfg) -> None:
+    settings.set(con, "saved_cap_mb", 50)
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 64), (200, 30, 30)).save(buf, "JPEG")
+    meme = history.save(con, cfg, kind="meme", title="m", item_id=None, params={}, data=buf.getvalue(),
+                        mime="image/jpeg")
+    assert any(p.name == f"{meme}.thumb.jpg" for p in cfg.saved_dir.iterdir())              # the thumbnail exists
+    big = b"\0" * (50 * 1024 * 1024 - 100)
+    only = history.save(con, cfg, kind="clip", title="c", item_id=None, params={}, data=big, mime="video/mp4")
+    assert [e["id"] for e in history.listing(con)] == [only]
+    assert not [p for p in cfg.saved_dir.iterdir() if p.name.endswith(".thumb.jpg")]       # the meme's thumbnail went too
+    assert history.get(con, cfg, only)[1].exists()
+
+
+def test_save_with_reuse_returns_the_existing_entry_inside_the_transaction(con, cfg) -> None:
+    params = {"t": 1, "boxes": []}
+    first = history.save(con, cfg, kind="meme", title="a", item_id=7, params=params, data=b"\0" * 10,
+                         mime="image/jpeg", reuse=True)
+    again = history.save(con, cfg, kind="meme", title="a", item_id=7, params=params, data=b"\0" * 10,
+                         mime="image/jpeg", reuse=True)
+    assert again == first and len(history.listing(con)) == 1
+    assert sorted(p.name for p in cfg.saved_dir.iterdir()) == [f"{first}.jpg"]
+
+
+def test_find_same_matches_kind_item_and_params(con, cfg) -> None:
+    saved = history.save(con, cfg, kind="meme", title="a", item_id=7, params={"t": 1, "boxes": []}, data=b"\0" * 10,
+                         mime="image/jpeg")
+    assert history.find_same(con, kind="meme", item_id=7, params={"t": 1, "boxes": []})["id"] == saved
+    assert history.find_same(con, kind="strip", item_id=7, params={"t": 1, "boxes": []}) is None
+    assert history.find_same(con, kind="meme", item_id=8, params={"t": 1, "boxes": []}) is None
+    assert history.find_same(con, kind="meme", item_id=7, params={"t": 2, "boxes": []}) is None
 
 
 def test_a_failed_insert_cleans_up_the_files(con, cfg, monkeypatch) -> None:
@@ -447,19 +500,43 @@ async def test_a_picture_bomb_upload_is_refused_before_it_is_decoded(env, bomb) 
     assert r.status_code == 422 and "too large" in r.json()["error"]
 
 
-async def test_a_full_gallery_answers_507_and_the_usage_is_listed(env) -> None:
+async def test_a_full_gallery_makes_room_through_the_api_and_the_usage_is_listed(env) -> None:
     client, app, _ = env
     settings.set(app.state.con, "saved_cap_mb", 50)
     big = b"\0" * (26 * 1024 * 1024)
     first = await client.post("/api/saved", data={"kind": "clip"}, files={"file": ("a.mp4", big, "video/mp4")})
     assert first.status_code == 201
     second = await client.post("/api/saved", data={"kind": "clip"}, files={"file": ("b.mp4", big, "video/mp4")})
-    assert second.status_code == 507
-    assert second.json()["error"] == "The saved gallery is full. Delete something or raise the limit in Settings."
+    assert second.status_code == 201
+    listed = (await client.get("/api/saved")).json()["items"]
+    assert [e["id"] for e in listed] == [second.json()["id"]]
     info = (await client.get("/api/cache")).json()
     assert info["saved"] == {"bytes": len(big), "entries": 1, "cap": 50 * 1024 * 1024}
     limits = (await client.get("/api/media/limits")).json()
     assert limits["saved"] == info["saved"]
+
+
+async def test_a_piece_larger_than_the_whole_gallery_is_refused_with_a_sentence(env) -> None:
+    client, app, _ = env
+    settings.set(app.state.con, "saved_cap_mb", 50)
+    kept = await client.post("/api/saved", data={"kind": "clip"}, files={"file": ("a.mp4", b"\0" * 1000, "video/mp4")})
+    assert kept.status_code == 201
+    big = b"\0" * (51 * 1024 * 1024)
+    r = await client.post("/api/saved", data={"kind": "clip"}, files={"file": ("b.mp4", big, "video/mp4")})
+    assert r.status_code == 422 and "larger than the saved limit" in r.json()["error"]
+    assert [e["id"] for e in (await client.get("/api/saved")).json()["items"]] == [kept.json()["id"]]
+
+
+async def test_saving_the_same_piece_twice_answers_with_the_entry_that_exists(env) -> None:
+    client, app, ids = env
+    body = {"item": ids["ok"], "t": 1000, "boxes": [], "style": {"font": "noto", "uppercase": False}, "height": 480}
+    from plexiac.web.api_media import MemeIn
+    params = MemeIn.model_validate(body).model_dump()
+    kept = history.save(app.state.con, app.state.media.cfg, kind="meme", title="t", item_id=ids["ok"], params=params,
+                        data=b"\0" * 100, mime="image/jpeg")
+    again = await client.post("/api/saved", json={"from": "meme", "title": "other title", **body})
+    assert again.status_code == 200 and again.json()["id"] == kept               # nothing was rendered or stored
+    assert len((await client.get("/api/saved")).json()["items"]) == 1
 
 
 async def test_a_clip_response_releases_its_pins_once_sent(env) -> None:

@@ -8,8 +8,11 @@
    A right-hand shade covers the rest of the track: --x is where it starts and --w is 100 minus --x. */
 @layer components {
   .stage { position: sticky; top: 60px; z-index: 1; background: var(--bg); }
-  figure.pic { position: relative; margin: 0; background: var(--pic); container-type: inline-size; }
-  figure.pic img { display: block; width: 100%; height: auto; max-height: 34dvh; object-fit: contain; }
+  /* The stage is always one 16:9 box and the picture is fitted inside it (object-fit: contain), so a film of any
+     shape fills the same room and nothing below it moves when the first picture arrives. */
+  figure.pic { position: relative; margin: 0; background: var(--pic); container-type: inline-size; aspect-ratio: 16 / 9; max-height: 34dvh; width: 100%; }
+  figure.pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
+  figure.pic img:not([src]) { visibility: hidden; }
   .scrub { padding: var(--space-1) var(--space-2) var(--space-2); }
   .clock { display: flex; align-items: center; justify-content: center; }
   .clock.two { justify-content: space-between; }
@@ -62,7 +65,7 @@
   .err { flex: 1; margin: 0; line-height: 1.3; }
 
   .lines { padding: 0 var(--space-4) var(--space-6); }
-  .where { margin: var(--space-2) 0 var(--space-1); font-size: var(--fs-1); color: var(--muted); }
+  .where { margin: var(--space-2) 0 var(--space-1); font-size: var(--fs-1); font-weight: var(--fw-1); color: var(--muted); }
   .script { list-style: none; margin: 0 calc(-1 * var(--space-4)); padding: 0; }
   .script button { display: flex; align-items: baseline; gap: var(--space-3); width: 100%; min-height: 44px;
     padding: 11px var(--space-4); border: 0; background: none; text-align: left; line-height: 1.35; cursor: pointer;
@@ -77,16 +80,42 @@
   .timing .btn { flex: 1; }
   .timing output { flex: 1; text-align: center; font-variant-numeric: tabular-nums; }
 
+  .opt > span { display: flex; justify-content: space-between; align-items: baseline; gap: var(--space-3); }
+  .opt .shift { color: var(--text); font-variant-numeric: tabular-nums; }
+  .timing .btn.quiet { color: var(--text); font-weight: var(--fw-1); }
+
+  .needs-js { margin: var(--space-4); }
+  figure.pic .fail { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: var(--space-3); padding: var(--space-4); background: var(--shade); color: var(--burn); text-align: center; }
+  figure.pic .fail[hidden] { display: none; }
+  .make .err { color: var(--text); }
+  .script .gap button { color: var(--muted); }
+  .script .gap span { font-size: var(--fs-1); }
+  .script li { scroll-margin-block: calc(var(--space-7) + 34dvh) var(--space-4); }
+
   @media (pointer: coarse), (max-width: 699.98px) { .step { height: 44px; } }
+
+  /* a short window (landscape, 200 % zoom): the stage scrolls with the page so nothing sits under it */
+  @media (max-width: 999px) and (max-height: 520px) {
+    .stage { position: static; }
+  }
+
+  /* on a phone the keyboard takes the room: the stage stops sticking and the picture gives height back */
+  @media (max-width: 999px) {
+    .editor:has(.cap textarea:focus) .stage { position: static; }
+    .editor:has(.cap textarea:focus) figure.pic { max-height: 24dvh; }
+  }
 
   @media (min-width: 1000px) {
     .editor { display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto 1fr; gap: 0 var(--space-6);
       max-width: 1320px; margin: 0 auto; padding: 0 var(--space-5) var(--space-5); align-items: start; }
     .stage { position: static; grid-column: 1; grid-row: 1; }
     .make { grid-column: 1; grid-row: 2; padding: var(--space-2) 0; max-width: 640px; }
-    .lines { grid-column: 2; grid-row: 1 / span 2; padding: 0; }
-    figure.pic img { border-radius: 8px; max-height: 58dvh; }
-    figure.pic { background: none; display: flex; justify-content: center; }
+    .lines { grid-column: 2; grid-row: 1 / span 2; padding: 0; position: sticky; top: 76px; max-height: calc(100dvh - 92px);
+      overflow-y: auto; overscroll-behavior: contain; }
+    .script li { scroll-margin-block: var(--space-5); }
+    figure.pic { background: none; max-height: 58dvh; }
+    figure.pic img { border-radius: 8px; }
     .scrub, .panels { padding-left: 0; padding-right: 0; }
     .track { margin-left: 0; margin-right: 0; height: 64px; }
     .clock { justify-content: flex-start; }

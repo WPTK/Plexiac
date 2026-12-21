@@ -28,11 +28,15 @@ def whole_or_none(value: object) -> int | None:
 
 
 # ---- the `params` of a saved entry ----------------------------------------------------------------------------------
-# What a saved entry remembers so the Saved page can link back to the scene. An upload may carry only these keys.
+# What a saved entry remembers so the editor can reopen it as it was. An upload may carry only these keys. Entries
+# made before `caption`, `position` and `size` existed stay valid: every key is optional.
 
 MAX_PARAMS_CHARS = 4096
-PARAM_KEYS = frozenset({"t", "start", "end", "panels"})
+PARAM_KEYS = frozenset({"t", "start", "end", "panels", "caption", "position", "size"})
+POSITIONS = ("top", "bottom")
+SIZES = ("small", "medium", "large")
 MAX_PANELS = 4
+MAX_CAPTION = 300
 
 
 def _ms(value: object) -> bool:
@@ -49,6 +53,12 @@ def saved_params_problem(params: object) -> str | None:
     for key in ("t", "start", "end"):
         if key in params and not _ms(params[key]):
             return f"'{key}' must be a whole number of milliseconds."
+    if "caption" in params and not (isinstance(params["caption"], str) and len(params["caption"]) <= MAX_CAPTION):
+        return f"'caption' must be text of at most {MAX_CAPTION} characters."
+    if "position" in params and params["position"] not in POSITIONS:
+        return "'position' must be top or bottom."
+    if "size" in params and params["size"] not in SIZES:
+        return "'size' must be small, medium or large."
     if "panels" in params:
         panels = params["panels"]
         if not isinstance(panels, list) or len(panels) > MAX_PANELS:

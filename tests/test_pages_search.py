@@ -189,6 +189,15 @@ async def test_a_cell_opens_the_editor_at_the_middle_of_its_line(site):
         assert row["start_ms"] <= t <= row["end_ms"]
 
 
+async def test_a_result_link_opens_the_editor_page(site):
+    html = (await site.get("/search", params={"q": ROBOT}, headers=HX)).text
+    links = re.findall(r'<a class="go" href="(/edit/\d+\?t=\d+)"', html)
+    assert links
+    for link in links:
+        page = await site.get(link)
+        assert page.status_code == 200 and "<!doctype html>" in page.text.lower(), link
+
+
 async def test_a_title_with_more_matching_lines_has_an_n_lines_link_to_that_title(site):
     html = (await site.get("/search", params={"q": ROBOT}, headers=HX)).text
     links = re.findall(r'<a class="lk" href="([^"]+)" aria-label="[^"]+">(\d+) lines</a>', html)

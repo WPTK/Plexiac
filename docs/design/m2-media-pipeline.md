@@ -318,11 +318,12 @@ def get(con, cfg, saved_id: int) -> tuple[dict, Path]
 def delete(con, cfg, saved_id: int) -> bool
 ```
 
-Files live under `<data>/saved/` and are never evicted. A small JPEG thumbnail is written for each entry.
+Files live under `<data>/saved/`; the oldest entries are removed to make room when the gallery passes its cap. A small JPEG thumbnail is written for each entry.
 The copy and the thumbnail are made under temporary names before the write transaction opens; the transaction holds
 only the cap check, the row insert and two renames, and the files are removed if it fails. The gallery has a total cap,
-`saved_cap_mb` (default 2000, 50 to 200000): past it `save` raises `GalleryFull` and the API answers 507 ("The saved
-gallery is full. Delete something or raise the limit in Settings."). `history.usage(con)` is `{bytes, entries, cap}`. Pillow cannot read an MP4, so a clip passes
+`saved_cap_mb` (default 2000, 50 to 200000): past it `save` removes the oldest entries (rows and files) until the new one fits, never the one being written;
+the gallery is never "full" except that one file larger than the whole cap is refused (422) before anything is removed. `history.find_same` finds an entry with the same kind, item and params, and saving from JSON
+answers with that entry instead of storing a copy (the check runs inside the write transaction: `save(..., reuse=True)`). `history.usage(con)` is `{bytes, entries, cap}`. Pillow cannot read an MP4, so a clip passes
 `thumb` (the poster frame from `render_clip`, as bytes or a file); other types may pass one too.
 
 ## Web API (`web/api_media.py`, wired by `web/media_wiring.py`)
@@ -365,7 +366,7 @@ and to the mimes `history.save` accepts (413 and 415 otherwise); image uploads m
 megapixels (422). The limit is enforced while reading: the body is wrapped in a running byte counter and parsed from
 that bounded stream (one file part, at most 8 small fields), so a chunked upload with no `Content-Length` is cut off
 at 64 MB plus about 1 MB of framing (413) instead of being spooled to disk; a `Content-Length` that is not a plain
-number is a 400, and a second file part or too many fields is a 422. A full gallery is a 507. Saving from JSON renders
+number is a 400, and a second file part or too many fields is a 422. Saving from JSON renders
 (or reads the cache) on the server and stores the result, with the clip's poster frame as its thumbnail.
 
 Upload handling is limited to two at a time (`MediaContext.gates.upload`) and Pillow decode and compose work
