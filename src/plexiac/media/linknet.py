@@ -2,7 +2,10 @@
 
 httpx times each read and write on its own, so a peer that sends a byte now and then keeps a request open for good.
 `DeadlineTransport` builds the connection pool on a network layer that stops every read, write and connect at one
-point in time, whatever the other side does. Used by `links` for every upload and delete."""
+point in time, whatever the other side does. Used by `links` for every upload and delete.
+
+The limit covers reading, writing and the handshake. Looking up the name and trying each of its addresses is not under
+it: each connect attempt is bounded by the connect timeout, once per address."""
 from __future__ import annotations
 
 import time
