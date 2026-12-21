@@ -1,36 +1,39 @@
-// Sharing: Copy, Share, Save, Keep and Copy link. Every choice is a feature test, never a browser name.
+// The send row: Share, Copy and Save for one file. Every choice is a feature test, never a browser name.
 //
-//   import { initOutputBar, capabilities } from "./share.js";
-//   const bar = initOutputBar(document.querySelector("[data-output]"), {
-//     getBlob: () => Promise<Blob>, fileName: "name.jpg", mime: "image/jpeg",
-//     linkUrl: "/scene/3?t=1000", keepBody: () => ({ from: "meme", ... }), animated: false });
-//   bar.update({ fileName, mime });   // when the picture changes
-//   bar.prepare(blobOrPromise);       // the finished picture, ready before anyone taps
-//   bar.invalidate();                 // the picture is out of date (an edit is on its way)
+//   <div class="send" data-send data-url data-mime data-name> with [data-act=share], [data-act=copy], a[data-act=save]
+//   (templates/_send.html). This module wires every [data-send] on the page when it loads. A page that makes its own
+//   file (the editor) takes the row over:
 //
-// The rule for Share, Copy and Save (iOS gives a tap only a short window to start them): the picture is made ready
-// ahead of the tap, and when it is ready the tap calls navigator.share / clipboard.write / the download link straight
-// away, with no await in front of it. When it is not ready the tap waits for it, and if the browser then refuses
-// because the tap is used up, the person is told to tap again (the picture is ready by then).
+//     const send = sendRow(document.querySelector("[data-send]"));
+//     send.setSource({ ready: () => Blob | null, load: () => Promise<Blob>, name: () => "a.jpg", mime: () => "image/jpeg" });
+//     send.changed();                  // the file changed: Save points at the new one
+//     send.stale();                    // an edit is on its way: Save waits for the next file
+//     send.onAct((act) => { ... });    // Share, Copy or Save was pressed; the file is the one in hand
+//
+// The rule for Share and Copy (iOS gives a tap only a short window to start them): both act on the file already in
+// hand, inside the click. When the file is not ready yet the click waits for it; if the browser then refuses because
+// the tap is used up, nothing breaks and a second tap works. A button that cannot work here is left out, never
+// disabled. Without Share and Copy, Save is the filled button and one line says to press and hold the picture.
 
-import { fetchJSON } from "./net.js";
 import { announce } from "./ui.js";
 
-const FLASH_MS = 2000;
+const rows = new WeakMap();
 
-/** What this page can do with a picture of `mime`. Animated files are never copied as images. */
-export function capabilities(mime = "image/png", fileName = "picture") {
+/** What this page can do with a file of `mime`. */
+export function capabilities(mime = "image/png", name = "picture") {
   const secure = typeof window !== "undefined" && window.isSecureContext === true;
   const clipboard = typeof navigator !== "undefined" ? navigator.clipboard : undefined;
-  const copyImage = secure && !!clipboard && typeof clipboard.write === "function" && typeof ClipboardItem !== "undefined";
+  let copy = secure && !!clipboard && typeof clipboard.write === "function" && typeof ClipboardItem !== "undefined";
+  if (copy && typeof ClipboardItem.supports === "function") {
+    try { copy = ClipboardItem.supports("image/png") !== false; } catch { /* keep the answer above */ }
+  }
   let share = false;
   try {
-    if (typeof navigator.canShare === "function" && typeof navigator.share === "function") {
-      share = navigator.canShare({ files: [new File([], fileName, { type: mime })] });
+    if (secure && typeof navigator.canShare === "function" && typeof navigator.share === "function") {
+      share = navigator.canShare({ files: [new File([], name, { type: mime })] });
     }
   } catch { share = false; }
-  const copyText = secure && !!clipboard && typeof clipboard.writeText === "function";
-  return { secure, copyImage, share, copyText };
+  return { secure, copy: !!copy && !mime.startsWith("video/") && mime !== "image/gif", share };
 }
 
 /** A PNG blob from any image blob (the clipboard takes PNG everywhere). */
@@ -38,213 +41,151 @@ export async function toPng(blob) {
   if (blob.type === "image/png") return blob;
   const bitmap = await createImageBitmap(blob);
   try {
-    let canvas;
-    if (typeof OffscreenCanvas !== "undefined") {
-      canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
-    } else {
-      canvas = document.createElement("canvas");
-      canvas.width = bitmap.width;
-      canvas.height = bitmap.height;
-    }
+    const canvas = document.createElement("canvas");
+    canvas.width = bitmap.width;
+    canvas.height = bitmap.height;
     canvas.getContext("2d").drawImage(bitmap, 0, 0);
-    if (canvas.convertToBlob) return await canvas.convertToBlob({ type: "image/png" });
     return await new Promise((resolve, reject) => canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("no png"))), "image/png"));
   } finally {
     bitmap.close?.();
   }
 }
 
-function flash(button, ok, doneText, failText) {
-  if (!button) return;
-  const label = button.querySelector("[data-label]");
-  const original = button.dataset.original ?? label?.textContent ?? "";
-  button.dataset.original = original;
-  button.dataset.state = ok ? "ok" : "error";
-  if (label) label.textContent = ok ? doneText : failText;
-  clearTimeout(button._flash);
-  button._flash = setTimeout(() => {
-    delete button.dataset.state;
-    if (label) label.textContent = original;
-  }, FLASH_MS);
-  announce(ok ? doneText : failText);
-}
-
-/** Another action is starting: whatever the live region still says belongs to an earlier one. */
-function clearStatus() {
-  announce("");
-}
-
-function absolute(path) {
-  return new URL(path, window.location.href).href;
-}
-
-export function initOutputBar(root, options) {
-  const opts = { ...options };
+/** Wire one [data-send] element. Calling it twice for the same element returns the same controller. */
+export function sendRow(root) {
+  if (rows.has(root)) return rows.get(root);
   const q = (act) => root.querySelector(`[data-act="${act}"]`);
-  const copy = q("copy"), share = q("share"), save = q("save"), keep = q("keep"), link = q("link");
-  const hint = root.querySelector("[data-role=hint]");
-  const linkField = root.querySelector("[data-role=linkfield]");
-  let fallbackHref = save?.getAttribute("href") ?? null;   // what Save links to until a finished picture is ready
-  let saveUrl = null;                                      // object URL of the ready picture
-  let ready = null;                                        // the finished Blob, once known
-  let pending = null;                                      // the promise for it
+  const share = q("share"), copy = q("copy"), save = q("save");
+  const handlers = [];
+  let objectUrl = null;
+  let fetched = null;                                 // the blob of data-url, once asked for
+  let source = {
+    ready: () => fetched?.blob ?? null,
+    load: () => {
+      if (!fetched) {
+        const promise = fetch(root.dataset.url).then((r) => {
+          if (!r.ok) throw new Error("fetch");
+          return r.blob();
+        });
+        fetched = { promise, blob: null };
+        promise.then((b) => { if (fetched?.promise === promise) { fetched.blob = b; } }, () => { fetched = null; });
+      }
+      return fetched.promise;
+    },
+    name: () => root.dataset.name || "picture",
+    mime: () => root.dataset.mime || "image/jpeg",
+  };
+  const caps = () => capabilities(source.mime(), source.name());
 
   function show() {
-    const caps = capabilities(opts.mime || "image/png", opts.fileName || "picture");
-    const animated = !!opts.animated;
-    if (copy) copy.hidden = animated || !caps.copyImage;
-    if (hint) hint.hidden = animated || caps.copyImage;
-    if (share) share.hidden = !caps.share;
-    if (keep) keep.hidden = !opts.keepBody;
-    if (save && opts.fileName) save.setAttribute("download", opts.fileName);
-  }
-  show();
-
-  const isStaticSave = () => save?.dataset.static !== undefined || !opts.getBlob;
-
-  function dropSaveUrl() {
-    if (saveUrl) URL.revokeObjectURL(saveUrl);
-    saveUrl = null;
-    if (save && !isStaticSave() && fallbackHref !== null) save.setAttribute("href", fallbackHref);
-  }
-
-  /** Make `source` (a Blob or a promise for one) the picture that is ready, and point Save at it. */
-  function prepare(source) {
-    ready = null;
-    const mine = Promise.resolve(source);
-    pending = mine;
-    mine.then((blob) => {
-      if (pending !== mine || !blob) return;
-      ready = blob;
-      if (save && !isStaticSave()) {
-        if (saveUrl) URL.revokeObjectURL(saveUrl);
-        saveUrl = URL.createObjectURL(blob);
-        save.setAttribute("href", saveUrl);
-      }
-    }).catch(() => { if (pending === mine) pending = null; });
-    return mine;
-  }
-
-  function invalidate() {
-    ready = null;
-    pending = null;
-    dropSaveUrl();
-  }
-
-  /** The picture, waiting for it when it is not ready yet. */
-  async function blobNow() {
-    if (ready) return ready;
-    const blob = await (pending ?? prepare(opts.getBlob()));
-    if (!blob) throw new Error("There is no picture yet.");
-    return blob;
-  }
-
-  copy?.addEventListener("click", async () => {
-    clearStatus();
-    const wasReady = ready !== null;
-    try {
-      // Safari needs the ClipboardItem built inside the tap, from a promise for the picture.
-      const png = Promise.resolve(ready ?? pending ?? prepare(opts.getBlob())).then((b) => { if (!b) throw new Error("none"); return toPng(b); });
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
-      flash(copy, true, "Copied", "");
-    } catch (error) {
-      if (error?.name === "NotAllowedError" && !wasReady) flash(copy, true, "Ready. Tap Copy again.", "");
-      else flash(copy, false, "", "Could not copy");
+    const c = caps();
+    if (share) share.hidden = !c.share;
+    if (copy) copy.hidden = !c.copy;
+    // the first button on offer is the filled one; Save when it is the only one
+    const order = [share, copy, save].filter((b) => b && !b.hidden);
+    for (const b of [share, copy, save]) b?.classList.toggle("main", b === order[0]);
+    const holder = root.closest(".acts") ?? root;
+    let hint = holder.parentElement?.querySelector("[data-hold]");
+    const wantHint = !c.share && !c.copy && !source.mime().startsWith("video/");
+    if (wantHint && !hint) {
+      hint = document.createElement("p");
+      hint.className = "hint";
+      hint.dataset.hold = "";
+      hint.textContent = "Press and hold the picture to share or copy it.";
+      holder.after(hint);
+    } else if (!wantHint && hint) {
+      hint.remove();
     }
-  });
+    if (save) save.setAttribute("download", source.name());
+  }
+
+  function dropUrl() {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+    objectUrl = null;
+  }
+
+  /** Point Save at the file in hand, once there is one. */
+  function pointSave() {
+    const blob = source.ready();
+    if (!save || !blob) return;
+    dropUrl();
+    objectUrl = URL.createObjectURL(blob);
+    save.setAttribute("href", objectUrl);
+  }
+
+  // A failure is said beside the row (a sighted person sees it) and to the live region; the next success clears it.
+  const note = root.closest("section, main, body")?.querySelector("[data-send-error]") ?? null;
+  function report(message) {
+    announce(message);
+    if (!note) return;
+    note.textContent = message;
+    note.hidden = !message;
+  }
+
+  function fire(act) {
+    for (const fn of handlers) {
+      try { fn(act); } catch { /* a listener never breaks the buttons */ }
+    }
+  }
 
   share?.addEventListener("click", async () => {
-    clearStatus();
-    if (!capabilities(opts.mime || "image/png", opts.fileName || "picture").share) {
-      flash(share, false, "", "Sharing is not available here");
-      return;
-    }
-    const wasReady = ready !== null;
+    fire("share");
     try {
-      const blob = ready ?? await blobNow();      // when ready, nothing is awaited before navigator.share
-      const file = new File([blob], opts.fileName || "picture", { type: blob.type || opts.mime });
+      const blob = source.ready() ?? await source.load();      // when ready, nothing is awaited before navigator.share
+      const file = new File([blob], source.name(), { type: blob.type || source.mime() });
       await navigator.share({ files: [file] });
-      flash(share, true, "Shared", "");
+      report("");
+      announce("Shared");
     } catch (error) {
-      if (error?.name === "AbortError") { flash(share, false, "", "Not shared"); return; }      // the person closed the share sheet
-      if (error?.name === "NotAllowedError" && !wasReady) flash(share, true, "Ready. Tap Share again.", "");
-      else flash(share, false, "", "Could not share");
+      if (error?.name === "AbortError") return;                // the person closed the share sheet
+      report(error?.name === "NotAllowedError" ? "Tap Share again" : "Couldn't share this");
     }
   });
 
+  copy?.addEventListener("click", async () => {
+    fire("copy");
+    try {
+      // Safari needs the ClipboardItem built inside the tap, from a promise for the picture.
+      const ready = source.ready();
+      const png = (ready ? Promise.resolve(ready) : source.load()).then(toPng);
+      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+      report("");
+      announce("Copied");
+    } catch (error) {
+      report(error?.name === "NotAllowedError" ? "Tap Copy again" : "Couldn't copy this");
+    }
+  });
+
+  let resaving = false;
   save?.addEventListener("click", async (event) => {
-    clearStatus();
-    if (isStaticSave() || saveUrl) { flash(save, true, "Saving", ""); return; }   // the link already points at the file
-    event.preventDefault();
+    if (!resaving) fire("save");
+    if (objectUrl || (root.dataset.url && save.getAttribute("href") === root.dataset.url)) { announce("Saved"); return; }
+    event.preventDefault();                                    // no file in hand yet: wait for it, then download
     try {
-      await blobNow();
-      flash(save, true, "Saving", "");
-      save.click();                                  // now the link has its href, so this downloads
+      await source.load();
+      pointSave();
+      report("");
+      announce("Saved");
+      resaving = true;
+      save.click();
+      resaving = false;
     } catch {
-      flash(save, false, "", "Could not save");
+      resaving = false;
+      report("Couldn't save this");
     }
   });
 
-  let keeping = false;
-  keep?.addEventListener("click", async () => {
-    if (!opts.keepBody || keeping) return;
-    clearStatus();
-    keeping = true;
-    keep.setAttribute("aria-busy", "true");          // not disabled: a disabled button would drop keyboard focus
-    try {
-      const root_ = document.body.dataset.root || "/";
-      const entry = await fetchJSON(`${root_}api/saved`, { method: "POST", body: opts.keepBody(), key: "keep", retries: 0 });
-      const a = document.createElement("a");
-      a.className = "btn btn-primary";
-      a.href = `${root_}saved/${entry.id}`;
-      a.textContent = "Kept. Open it in Saved";
-      const hadFocus = document.activeElement === keep || document.activeElement === document.body;
-      keep.replaceWith(a);
-      if (hadFocus) a.focus();
-      announce("Kept in Saved");
-    } catch (error) {
-      keep.removeAttribute("aria-busy");
-      flash(keep, false, "", error.aborted ? "Cancelled" : (error.message || "Could not keep"));
-    } finally {
-      keeping = false;
-    }
-  });
-
-  link?.addEventListener("click", async () => {
-    clearStatus();
-    const target = absolute(typeof opts.linkUrl === "function" ? opts.linkUrl() : opts.linkUrl);
-    const caps = capabilities();
-    if (caps.copyText) {
-      try {
-        await navigator.clipboard.writeText(target);
-        flash(link, true, "Link copied", "");
-        return;
-      } catch { /* fall through to the field */ }
-    }
-    if (linkField) {
-      linkField.hidden = false;
-      const input = linkField.querySelector("input");
-      input.value = target;
-      input.focus();
-      input.select();
-      announce("The link is selected. Copy it with your keyboard or menu.");
-    } else {
-      flash(link, false, "", "Could not copy the link");
-    }
-  });
-
-  return {
-    /** Tell the bar the picture changed (a new file name, type or fallback link). */
-    update(next) {
-      const { saveHref, ...rest } = next;
-      Object.assign(opts, rest);
-      if (saveHref !== undefined) { fallbackHref = saveHref; if (!saveUrl && save && !isStaticSave()) save.setAttribute("href", saveHref); }
-      show();
-    },
-    prepare,
-    invalidate,
-    /** True when Share or Copy is on offer, so a page knows whether fetching the picture early is worth it. */
-    wants: () => !!(share && !share.hidden) || !!(copy && !copy.hidden),
-    destroy() { dropSaveUrl(); },
+  const controller = {
+    setSource(next) { source = { ...source, ...next }; show(); },
+    changed() { dropUrl(); pointSave(); show(); },
+    /** The file in hand is out of date (an edit is on its way): Save waits for the next one. */
+    stale() { dropUrl(); save?.setAttribute("href", "#"); },
+    onAct(fn) { handlers.push(fn); },
   };
+  rows.set(root, controller);
+  show();
+  if (root.dataset.url && (caps().share || caps().copy)) source.load().catch(() => {});   // ready before the tap
+  return controller;
 }
+
+for (const root of document.querySelectorAll("[data-send]")) sendRow(root);
