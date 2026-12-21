@@ -7,29 +7,33 @@ It runs as one Docker container on your own machine, with no login and no cloud 
 
 ## What it looks like
 
-Search on a phone: type a quote, typos and all, and every scene that says it appears with the matching line.
+Type a quote, typos and all. Results are a wall of pictures with the line under each frame. A result says how many
+more lines in the same episode match.
 
-![A phone showing the search page with a quote typed in and a list of matching scenes, each with a still frame and the line of dialogue highlighted](docs/img/search-phone.png)
+![A phone showing the search box with a quote typed in and a wall of still frames, each with its matching line under it and the match in bold](docs/img/results-amber-light-phone.png)
 
-The same page on a wide screen, with the filters (show, season, actor, director, genre, decade) beside the results.
+On a wide screen the wall has more pictures to a row.
 
-![A wide screen showing the search results with a column of filters on the left and result rows on the right](docs/img/search-wide.png)
+![A wide dark screen showing three search results as still frames with the matching line under each](docs/img/results-amber-dark-wide.png)
 
-A scene: the surrounding dialogue, frame-by-frame stepping, and a control to fix subtitles that run early or late.
+Pick a frame to open the editor. In Meme mode you move a scrubber to choose the frame and edit the caption. The lines
+around that moment are listed below; tap one to jump to it and use its words. Share, Copy and Save are under the
+caption.
 
-![A phone showing one scene with its still frame, the lines of dialogue around it and buttons to make a picture, a strip or a clip](docs/img/scene-phone.png)
+![A phone showing the editor in Meme mode: a frame with a caption over it, a scrubber of small frames, the caption box, the Share, Copy and Save buttons and the lines of dialogue below](docs/img/editor-meme-amber-light-phone.png)
 
-Make a captioned picture, or a strip of two to four panels.
+Strip mode joins two to four frames, each with its own caption. GIF mode has two handles on one strip of frames, for
+the start and the end. Under Options you can make a video with sound instead of a GIF (Video with sound).
 
-![A phone showing the picture maker with a still frame, a caption typed over it and the Copy, Share and Save buttons](docs/img/meme-phone.png)
+![A phone showing the editor in GIF mode: a frame, two handles on a strip of frames marking the start and the end, the caption box and a Make GIF button](docs/img/editor-gif-amber-light-phone.png)
 
-Trim a clip and choose a size that suits the chat app you will send it to.
+Everything you make is kept in Saved, so you can send it again later.
 
-![A phone showing the clip maker with a start and end handle on a timeline, a format choice of MP4, WebP or GIF and a preview](docs/img/clip-phone.png)
+![A phone showing Saved: a wall of captioned frames, one of them marked GIF](docs/img/saved-amber-light-phone.png)
 
-Many colour themes, each in light and dark, chosen per device.
+There are 24 colour themes. Light or dark follows the device, and you choose the theme in Settings.
 
-![A grid of the same search page in several colour themes, in light and dark](docs/img/themes.png)
+![The same results page in six colour themes, three light and three dark, side by side](docs/img/themes.png)
 
 ## What you need
 
@@ -45,7 +49,8 @@ The short version. [The install guide](docs/install.md) has every step explained
 
 1. Make two folders: one for Plexiac's data, one place to keep the setup file.
 2. Download [`compose.yaml`](compose.yaml) into the second folder.
-3. Open it and change the two folder lines: the folder with your films and series, and the data folder.
+3. Open it and change the four install values: the image, the port and the two folder lines (your films and series,
+   and the data folder). There is no `.env` file. Everything else is in Settings after it starts.
 4. Start it: `docker compose up -d`
 5. Open <http://127.0.0.1:7539> in a browser on that machine and follow the setup pages: sign in to Plex, choose the
    server and libraries, and test that Plexiac can open your files.
@@ -54,7 +59,8 @@ The short version. [The install guide](docs/install.md) has every step explained
 
 Plexiac asks Plex for your libraries, then collects each title's subtitles: first the subtitle files and tracks
 Plex already holds, then the text subtitles stored inside the video files, which it reads in the background, one
-file at a time, and slows down while someone is watching or the machine is busy. It never stops by itself. Each film or episode becomes one searchable
+file at a time. It slows down while someone is watching or the machine is busy, and it never stops by itself. Settings has
+three speeds for this: Gentle, Normal and Fast. Each film or episode becomes one searchable
 document, so a phrase can run across neighbouring lines of dialogue but never across a scene break. Typing is
 forgiving: a word the library has never seen is corrected against the words it has, and a word it does know is never
 rewritten. Pictures and clips are not stored in advance: they are cut on demand from your original files with
