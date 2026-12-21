@@ -1,12 +1,14 @@
 # Plexiac project state
 
-Last updated: 2026-12-21. **Five milestones are merged, four versions are released, and the deployment runs the
+Last updated: 2026-12-21. **Five milestones are merged, seven versions are released, and the deployment runs the
 latest one.** M1 (index and search), M2 (media pipeline), M3 (web interface, memory-weighted FFmpeg admission, the
 2 GB container gate), M4 (compose file, release workflow, install guide) and M5 (the rebuilt interface, three reading
-speeds, settings in the app) are on `main`. Releases: `2026.12.20.4e27f5319647`, `2026.12.20.a782dc938b44`,
-`2026.12.20.d4f91d5389de` and `2026.12.21.ad42335329ec`. Next: optional share links (issue #88), then the rest of the
-QA hardening plan (milestone "QA Hardening", issues #72 to #77). Host-specific facts and raw benchmark data stay in
-the untracked `.local/` folder.
+speeds, settings in the app) are on `main`. Releases since M5: `2026.12.21.ad42335329ec` (the rebuilt interface),
+`2026.12.21.8658a5ae8b43` (the caption box and buttons stay with the picture on a phone), `2026.12.21.ede0de276c46`
+(optional share links, issue #88) and `2026.12.21.0135ec44d2ba` (the reach sweep, issue #103: 17 controls a person
+could not reach, and a test layer that checks reach by finger instead of by an automated click). Next: the rest of the
+QA hardening plan (milestone "QA Hardening", issues #72 to #77 and #106), and the questions the sweep left for the
+owner (#104, #105). Host-specific facts and raw benchmark data stay in the untracked `.local/` folder.
 
 ## Decisions
 
