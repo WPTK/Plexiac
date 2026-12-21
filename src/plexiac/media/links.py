@@ -317,6 +317,8 @@ def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTranspo
             break
         if outcome == "missing":
             queued = con.execute("SELECT queued_at FROM link_deletes WHERE object_key = ?", (key,)).fetchone()[0]
+            # shortcut: wall clock, so a clock set back keeps the entry that much longer (nothing is lost, the
+            # object is only deleted later); treat a negative age as expired if that is ever seen.
             if queued is not None and clock - queued < UPLOAD_GRACE:
                 continue                                                # may still land: the next flush tries again
         con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
