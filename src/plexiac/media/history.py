@@ -228,18 +228,27 @@ def link(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None)
     while con.execute("SELECT 1 FROM saved WHERE lower(link_name) = ?", (name.lower(),)).fetchone():
         name = links.new_name()                            # a name already in use is never overwritten
     key = links.object_key(name, ext)
-    links.upload(links_cfg, key, data, entry["mime"], transport=transport)
-    with db.transaction(con):
-        current = con.execute("SELECT link_name, link_target FROM saved WHERE id = ?", (saved_id,)).fetchone()
-        if current is not None and (not current["link_name"] or current["link_target"] != links.target(links_cfg)):
-            if current["link_name"]:                           # the object the old name pointed to is still public
-                con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
-                            (links.object_key(current["link_name"], ext), current["link_target"] or ""))
-            con.execute("UPDATE saved SET link_name = ?, link_target = ? WHERE id = ?",
-                        (name, links.target(links_cfg), saved_id))
-            return links.public_link(links_cfg, name, ext)
-        con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
-                    (key, links.target(links_cfg)))   # someone else won, or it was removed
+    # The key goes on the deletion list, committed, before the file leaves the machine; the transaction that stores the
+    # name takes it off again. Whatever fails in between (the upload, the database, a killed process) leaves the
+    # object on the list, and the next flush deletes it (a 404 for an object that never arrived clears the entry).
+    # The key is "in flight" until the name is stored, so a flush running meanwhile leaves it alone. That is kept in
+    # memory, not in the table: a restart ends every upload, so nothing in flight can outlive the process.
+    with links.in_flight(key):
+        with db.transaction(con):
+            con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
+                        (key, links.target(links_cfg)))
+        links.upload(links_cfg, key, data, entry["mime"], transport=transport)
+        with db.transaction(con):
+            current = con.execute("SELECT link_name, link_target FROM saved WHERE id = ?", (saved_id,)).fetchone()
+            if current is not None and (not current["link_name"] or current["link_target"] != links.target(links_cfg)):
+                if current["link_name"]:                       # the object the old name pointed to is still public
+                    con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
+                                (links.object_key(current["link_name"], ext), current["link_target"] or ""))
+                con.execute("UPDATE saved SET link_name = ?, link_target = ? WHERE id = ?",
+                            (name, links.target(links_cfg), saved_id))
+                con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
+                return links.public_link(links_cfg, name, ext)
+            # someone else won, or the piece was removed: the entry made above stays and the object is deleted below
     links.flush_deletes(con, first=key, transport=transport)
     if current is None:
         raise KeyError(saved_id)

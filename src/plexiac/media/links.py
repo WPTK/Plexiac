@@ -17,6 +17,8 @@ import hmac
 import logging
 import re
 import secrets
+import threading
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -241,6 +243,28 @@ def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport |
     return False
 
 
+_IN_FLIGHT: set[str] = set()
+_IN_FLIGHT_LOCK = threading.Lock()
+
+
+@contextmanager
+def in_flight(key: str):
+    """Mark an object as being uploaded right now. A flush leaves such a key alone: its entry on the deletion list
+    belongs to a link that is still being made. Held in memory on purpose; see `history.link`."""
+    with _IN_FLIGHT_LOCK:
+        _IN_FLIGHT.add(key)
+    try:
+        yield
+    finally:
+        with _IN_FLIGHT_LOCK:
+            _IN_FLIGHT.discard(key)
+
+
+def _in_flight(key: str) -> bool:
+    with _IN_FLIGHT_LOCK:
+        return key in _IN_FLIGHT
+
+
 def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTransport | None = None) -> int:
     """Try the objects waiting to be deleted, `first` before the rest. Returns how many remain. An entry leaves the
     list only after the bucket deleted the object or answered that it is not there (404). The first failure ends the
@@ -258,6 +282,13 @@ def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTranspo
         keys.remove(first)
         keys.insert(0, first)
     for key in keys:
+        # In-flight first, then the entry: a link clears the entry before it leaves flight, so a key that is not in
+        # flight and still listed belongs to a link that did not finish, and its object is not in use.
+        if _in_flight(key):
+            continue
+        if con.execute("SELECT 1 FROM link_deletes WHERE object_key = ?", (key,)).fetchone() is None:
+            left -= 1                                                   # a link stored it since the list was read
+            continue
         if not delete_object(cfg, key, transport=transport):
             break
         con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))

@@ -9,6 +9,7 @@ import asyncio
 import hashlib
 import io
 import re
+import sqlite3
 import threading
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -647,6 +648,66 @@ def test_a_link_made_while_the_piece_was_removed_is_not_left_in_the_bucket(home,
     with pytest.raises(KeyError):
         history.link(con, cfg, saved, transport=bucket.transport())
     assert bucket.objects == {}
+
+
+def _listed(con) -> list[str]:
+    return [r[0] for r in con.execute("SELECT object_key FROM link_deletes")]
+
+
+def test_a_failed_name_store_leaves_the_object_on_the_list_and_the_next_flush_deletes_it(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    con.execute("CREATE TRIGGER no_name BEFORE UPDATE OF link_name ON saved BEGIN SELECT RAISE(ABORT, 'database is locked'); END")
+    with pytest.raises(sqlite3.DatabaseError):
+        history.link(con, cfg, saved, transport=bucket.transport())
+    (key,) = bucket.objects                                   # the object arrived and is public
+    assert _listed(con) == [key]                              # and something tracks it
+    con.execute("DROP TRIGGER no_name")
+    assert links.flush_deletes(con, transport=bucket.transport()) == 0
+    assert bucket.objects == {} and _listed(con) == []
+
+
+def test_a_normal_link_leaves_nothing_on_the_list_and_the_object_in_place(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    assert _listed(con) == [] and len(bucket.objects) == 1
+    assert links.flush_deletes(con, transport=bucket.transport()) == 0 and len(bucket.objects) == 1
+
+
+def test_an_entry_for_an_object_that_never_arrived_is_cleared_by_the_next_flush(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    bucket.down = True
+    saved = keep_gif(con, cfg)
+    with pytest.raises(links.LinkFailed):
+        history.link(con, cfg, saved, transport=bucket.transport())
+    assert len(_listed(con)) == 1
+    bucket.down = False
+    assert links.flush_deletes(con, transport=bucket.transport()) == 0 and _listed(con) == []
+
+
+def test_a_flush_during_the_upload_leaves_the_object_alone(home, monkeypatch):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    real_upload = links.upload
+    seen = {}
+
+    def upload_with_a_flush(*args, **kw):
+        real_upload(*args, **kw)
+        seen["left"] = links.flush_deletes(con, transport=bucket.transport())      # a flush while the link is unfinished
+        seen["objects"] = len(bucket.objects)
+    monkeypatch.setattr(links, "upload", upload_with_a_flush)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    assert seen == {"left": 1, "objects": 1}
+    assert [r.method for r in bucket.requests] == ["PUT"] and len(bucket.objects) == 1 and _listed(con) == []
 
 
 def test_the_migration_adds_one_nullable_unique_column(con):
