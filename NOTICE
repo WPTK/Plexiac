@@ -1,0 +1,6 @@
+Plexiac includes the following material that is not covered by the project licence.
+
+EFF long wordlist (src/plexiac/media/data/eff_large_wordlist.txt)
+  Copyright Electronic Frontier Foundation. Licensed under Creative Commons Attribution (CC BY).
+  Source: the EFF post "Deep Dive: EFF's New Wordlists for Random Passphrases" (2016), file eff_large_wordlist.txt.
+  Used unchanged. Two words from it, picked at random, begin the name of a share link.

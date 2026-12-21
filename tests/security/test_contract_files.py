@@ -343,7 +343,7 @@ async def test_a_refused_address_causes_no_request_to_it(tmp_path: Path) -> None
 
 # T11 and the "nothing else leaves the machine" invariants ------------------------------------------------------------
 
-HTTP_CLIENTS = {"httpx", "requests", "aiohttp", "urllib3", "http.client", "urllib.request", "socket", "ftplib", "smtplib",
+HTTP_CLIENTS = {"httpx", "httpcore", "requests", "aiohttp", "urllib3", "http.client", "urllib.request", "socket", "ftplib", "smtplib",
                 "telnetlib", "websockets", "websocket"}
 
 
@@ -358,12 +358,16 @@ def _imports(tree: ast.AST) -> set[str]:
     return out
 
 
-def test_only_the_plex_package_imports_a_network_library() -> None:
+# The Plex client, and the optional share-link upload with its time-limited transport (T19).
+NETWORK_FILES = ("plex/", "media/links.py", "media/linknet.py")
+
+
+def test_only_the_plex_package_and_the_link_upload_import_a_network_library() -> None:
     offenders = {}
     for path in sorted(PACKAGE.rglob("*.py")):
         rel = path.relative_to(PACKAGE).as_posix()
         hit = sorted(i for i in _imports(ast.parse(path.read_text(encoding="utf-8"))) if i in HTTP_CLIENTS)
-        if hit and not rel.startswith("plex/"):
+        if hit and not rel.startswith(NETWORK_FILES):
             offenders[rel] = hit
     assert not offenders, offenders
 

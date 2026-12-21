@@ -9,12 +9,14 @@
 //     send.changed();                  // the file changed: Save points at the new one
 //     send.stale();                    // an edit is on its way: Save waits for the next file
 //     send.onAct((act) => { ... });    // Share, Copy or Save was pressed; the file is the one in hand
+//     send.setSaved(idOrPromise);      // the file has a place in Saved: "Copy link" may be offered (when links are on)
 //
 // The rule for Share and Copy (iOS gives a tap only a short window to start them): both act on the file already in
 // hand, inside the click. When the file is not ready yet the click waits for it; if the browser then refuses because
 // the tap is used up, nothing breaks and a second tap works. A button that cannot work here is left out, never
 // disabled. Without Share and Copy, Save is the filled button and one line says to press and hold the picture.
 
+import { fetchJSON } from "./net.js";
 import { announce } from "./ui.js";
 
 const rows = new WeakMap();
@@ -37,7 +39,8 @@ export function capabilities(mime = "image/png", name = "picture") {
     // a GIF is copied as a GIF, only where the browser says it takes one (the clipboard has no other way to keep it moving)
     try { copy = typeof ClipboardItem.supports === "function" && ClipboardItem.supports("image/gif") === true; } catch { copy = false; }
   }
-  return { secure, copy: !!copy && !mime.startsWith("video/"), share };
+  const copyText = secure && !!clipboard && typeof clipboard.writeText === "function";
+  return { secure, copy: !!copy && !mime.startsWith("video/"), share, copyText };
 }
 
 /** A PNG blob from any image blob (the clipboard takes PNG everywhere). */
@@ -55,11 +58,38 @@ export async function toPng(blob) {
   }
 }
 
+/** True when this browser can put text on the clipboard. "Copy link" is left out of the page when it cannot. */
+export function canCopyShareLink() {
+  return capabilities().copyText;
+}
+
+/** Ask the app for the share link of one saved piece (the first time the app uploads the file) and put it on the
+ *  clipboard. Resolves to the address, or throws an Error whose message is one sentence for the person.
+ *  shortcut: the text is written after the wait, which Safari may refuse on the first tap; a second tap works because
+ *  the app then answers at once. */
+export async function copyShareLink(saveId, root = document.body.dataset.root || "/") {
+  let answer;
+  try {
+    answer = await fetchJSON(`${root}api/saved/${encodeURIComponent(saveId)}/link`, { method: "POST", key: "share-link", retries: 0 });
+  } catch (error) {
+    if (error?.aborted) throw error;
+    throw new Error(error?.message || "Couldn't make the link");
+  }
+  try {
+    await navigator.clipboard.writeText(answer.url);
+  } catch {
+    throw new Error("Couldn't copy the link");
+  }
+  return answer.url;
+}
+
 /** Wire one [data-send] element. Calling it twice for the same element returns the same controller. */
 export function sendRow(root) {
   if (rows.has(root)) return rows.get(root);
   const q = (act) => root.querySelector(`[data-act="${act}"]`);
   const share = q("share"), copy = q("copy"), save = q("save");
+  const copyLink = q("copy-link");                    // only on the page when links are set up (templates/_send.html)
+  let savedId = Number.isInteger(Number(root.dataset.saved)) && root.dataset.saved ? Number(root.dataset.saved) : null;   // a number, or a promise of one (the editor)
   const handlers = [];
   let objectUrl = null;
   let fetched = null;                                 // the blob of data-url, once asked for
@@ -85,6 +115,9 @@ export function sendRow(root) {
     const c = caps();
     if (share) share.hidden = !c.share;
     if (copy) copy.hidden = !c.copy;
+    // "Copy link" is for a moving piece that has a place in Saved, and only where the browser can write text
+    const moving = source.mime() === "image/gif" || source.mime().startsWith("video/");
+    if (copyLink) copyLink.hidden = !(c.copyText && moving && savedId != null);
     // the first button on offer is the filled one; Save when it is the only one
     const order = [share, copy, save].filter((b) => b && !b.hidden);
     for (const b of [share, copy, save]) b?.classList.toggle("main", b === order[0]);
@@ -180,6 +213,26 @@ export function sendRow(root) {
     }
   });
 
+  let linking = false;                                          // one link request at a time
+  copyLink?.addEventListener("click", async () => {
+    if (linking) return;
+    linking = true;
+    unflash(copyLink);
+    copyLink.setAttribute("aria-busy", "true");                 // an upload can take a while: the control shows it
+    try {
+      await copyShareLink(await savedId);
+      report("");
+      announce("Link copied");
+      flash(copyLink);
+    } catch (error) {
+      if (error?.aborted) return;
+      report(error?.message || "Couldn't copy the link");
+    } finally {
+      linking = false;
+      copyLink.removeAttribute("aria-busy");
+    }
+  });
+
   let resaving = false;
   save?.addEventListener("click", async (event) => {
     if (!resaving) { unflash(save); fire("save"); }
@@ -206,6 +259,8 @@ export function sendRow(root) {
     /** The file in hand is out of date (an edit is on its way): Save waits for the next one. */
     stale() { dropUrl(); save?.setAttribute("href", "#"); },
     onAct(fn) { handlers.push(fn); },
+    /** The saved id of the file in hand (a number or a promise of one), or null when it has none. */
+    setSaved(id) { savedId = id ?? null; show(); },
   };
   rows.set(root, controller);
   show();

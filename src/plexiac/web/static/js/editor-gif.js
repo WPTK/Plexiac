@@ -276,7 +276,9 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
       mark.hidden = false;
       pic.setAttribute("aria-hidden", "true");           // the made piece is the figure now; do not read it twice
       show("made");
-      keep("clip", request);                           // recorded in Saved at once; never blocks the buttons
+      const saving = keep("clip", request);            // recorded in Saved at once; never blocks the buttons; "Copy link" waits for its id
+      send.setSaved(saving);
+      saving.catch(() => { if (made?.request === request) send.setSaved(null); });   // no place in Saved: nothing to link to
       announce("GIF made");
     } catch (error) {
       if (error.aborted || number !== run) return;

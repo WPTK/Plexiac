@@ -3,7 +3,8 @@
 Search every line of dialogue in your Plex library, pick the frame, and turn it into a captioned picture, a comic
 strip or a GIF. Like [Frinkiac](https://frinkiac.com/), but for the shows and films on your own server.
 
-It runs as one Docker container on your own machine, with no login and no cloud service.
+It runs as one Docker container on your own machine, with no login and no cloud service. Share links are optional
+and off until you set them up with a bucket of your own.
 
 [![ci](https://github.com/WPTK/Plexiac/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WPTK/Plexiac/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/WPTK/Plexiac)](https://github.com/WPTK/Plexiac/releases/latest)
@@ -111,6 +112,9 @@ the original files.
 - Everything stays on your machine. Plexiac talks to your Plex server and nothing else. The only outside call is to
   plex.tv, during the optional "Sign in with Plex" step, which you can skip by pasting a token.
 - No telemetry, no account, no third-party service.
+- The one exception is yours to switch on. If you fill in the Links boxes under Settings, Web address, the Copy link
+  button uploads the one GIF or video you press it on to your own bucket, and nothing else. Left empty, there is no
+  button and no outgoing request. See "Share links" in [docs/install.md](docs/install.md).
 - Your media is mounted read-only, so nothing can change or delete it.
 - **There is no login.** Plexiac is for a network you trust. Never forward its port from your router to the internet.
   Out of the box it answers only on the machine it runs on.

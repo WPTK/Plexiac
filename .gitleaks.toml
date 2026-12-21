@@ -1,0 +1,10 @@
+# Secret scanning rules: the scanner's defaults, plus two values in tests/test_links.py that are not secrets.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "The example secret key printed in the AWS Signature Version 4 documentation, and the made-up key the tests check is never leaked"
+regexes = [
+  '''wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY''',
+  '''s3cr3t-key-that-must-never-leak-9f2c1d''',
+]

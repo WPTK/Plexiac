@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import re
 import sqlite3
 import time
@@ -28,7 +29,7 @@ from starlette.formparsers import MultiPartException, MultiPartParser
 
 from plexiac.lifecycle import RETRY_AFTER_S
 from plexiac.media import clip as clips
-from plexiac.media import frames, history, knobs, probe
+from plexiac.media import frames, history, knobs, links, probe
 from plexiac.media.cache import Pins
 from plexiac.media.caption import compose_still
 from plexiac.media.context import MediaContext
@@ -79,6 +80,8 @@ class _MediaRoute(APIRoute):
                 return _fail(422, _describe(list(e.errors())))
         return handler
 
+
+log = logging.getLogger(__name__)
 
 router = APIRouter(route_class=_MediaRoute)
 
@@ -585,6 +588,7 @@ async def _store_upload(request: Request, cfg: Any, data: Path, mime: str, kind:
         entry = await _db(request, work)
     except ValueError as e:                 # a file larger than the whole saved limit
         return _fail(422, str(e))
+    _flush_links_later(request)                   # a save that made room left objects on the deletion list
     if entry is None:
         return _fail(404, "That title is gone. Search again.")
     return JSONResponse(entry, status_code=201)
@@ -633,7 +637,9 @@ async def _save_render(request: Request, raw: dict) -> Response:
             return _save(con, cfg, kind=source, title=label, item_id=item, params=params, data=data, mime=mime,
                          thumb=thumb, reuse=True)
         async with _ctx(request).gates.decode.enter():          # the thumbnail is decoded here
-            return JSONResponse(await _db(request, store), status_code=201)
+            stored = await _db(request, store)
+        _flush_links_later(request)               # a save that made room left objects on the deletion list
+        return JSONResponse(stored, status_code=201)
     return await _serve(request, work)
 
 
@@ -689,11 +695,73 @@ async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     return FileResponse(path, media_type=JPEG, headers={"Cache-Control": "private, max-age=86400"})
 
 
+def _link_task_done(request: Request, task: asyncio.Task) -> None:
+    request.app.state.link_tasks.discard(task)
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None:                          # the type only: a message can hold the file name or the bucket
+        log.warning("links cleanup failed: %s", type(error).__name__)
+
+
+async def _flush_links(request: Request) -> None:
+    state = request.app.state
+    transport = getattr(state, "links_transport", None)
+    try:
+        while True:
+            state.link_flush_again = False
+            try:
+                await _db(request, lambda con: links.flush_deletes(con, transport=transport))
+            except Exception as error:                 # the type only: a message can hold the file name or the bucket
+                log.warning("links cleanup failed: %s", type(error).__name__)
+            if not state.link_flush_again:
+                return
+    finally:
+        state.link_flush_running = False
+
+
+def _flush_links_later(request: Request) -> None:
+    """Work through the deletion list after the answer is ready, so a bucket that does not answer never holds up a
+    request. One flush runs at a time: a call made while one runs only sets a flag, and the running one goes round once
+    more when it ends, so a stuck bucket holds one worker thread and not one per request. The task is kept in
+    `app.state.link_tasks` (made at start-up) so shutdown can cancel it."""
+    state = request.app.state
+    if getattr(state, "media_closing", False) or getattr(state, "link_tasks", None) is None:
+        return
+    if getattr(state, "link_flush_running", False):
+        state.link_flush_again = True
+        return
+    state.link_flush_running = True
+    task = asyncio.create_task(_flush_links(request))
+    state.link_tasks.add(task)
+    task.add_done_callback(lambda t: _link_task_done(request, t))
+
+
+@router.post("/api/saved/{saved_id}/link")
+async def saved_link(request: Request, saved_id: Whole) -> Response:
+    """The share link of a saved piece. The first call uploads the file to the owner's bucket; later calls answer the
+    same address. Nothing is stored when the upload fails. 409 when links are not set up."""
+    cfg = _ctx(request).cfg
+    transport = getattr(request.app.state, "links_transport", None)      # a test's stand-in for the bucket
+    try:
+        address = await _db(request, lambda con: history.link(con, cfg, saved_id, transport=transport))
+    except KeyError:
+        return _fail(404, "That is no longer in Saved.")
+    except links.LinksOff:
+        return _fail(409, "Links are not turned on. Fill in the Links part of Settings, Web address.")
+    except links.LinkFailed as e:
+        return _fail(502, str(e))
+    _flush_links_later(request)                   # a replaced link leaves its old object on the list
+    return JSONResponse({"url": address})
+
+
 @router.delete("/api/saved/{saved_id}")
 async def saved_delete(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
-    if not await _db(request, lambda con: history.delete(con, cfg, saved_id)):
+    transport = getattr(request.app.state, "links_transport", None)
+    if not await _db(request, lambda con: history.delete(con, cfg, saved_id, transport=transport, flush=False)):
         return _fail(404, "That is no longer in Saved.")
+    _flush_links_later(request)               # the bucket is asked after the answer is ready
     return Response(status_code=204)
 
 

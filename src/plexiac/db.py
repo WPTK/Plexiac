@@ -135,7 +135,30 @@ CREATE TABLE saved(
 );
 """
 
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2]
+SCHEMA_V3 = """
+-- A share link: the random name of the object uploaded for a saved piece (shown with capitals, matched without).
+-- Added by the optional links feature; NULL until someone asks for a link.
+ALTER TABLE saved ADD COLUMN link_name TEXT;
+-- Where that object went (bucket address, bucket name and public address), so a link made for one bucket is never
+-- handed out under another.
+ALTER TABLE saved ADD COLUMN link_target TEXT;
+CREATE UNIQUE INDEX saved_link_name ON saved(lower(link_name)) WHERE link_name IS NOT NULL;
+
+-- Objects in the bucket whose piece is gone, or whose link was replaced, and whose delete has not succeeded yet.
+-- Retried at start and at the next delete. An entry leaves only after a successful delete or a 404. It is kept while
+-- links are off and while the settings name another endpoint or bucket; it is tried again once they match the
+-- target (endpoint and bucket; the public address does not matter) again.
+CREATE TABLE link_deletes(
+    object_key TEXT PRIMARY KEY,              -- lowercase "<name>.<ext>"
+    target TEXT NOT NULL,
+    -- Set (seconds since 1970) only for an object queued before its upload, which may land after the upload was cut
+    -- off. A 404 clears such an entry only once it is older than the grace period; NULL means the object is known
+    -- to exist, or its piece was removed, and a 404 clears it at once.
+    queued_at REAL
+);
+"""
+
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]
 
 
 class UnsupportedSqlite(RuntimeError):

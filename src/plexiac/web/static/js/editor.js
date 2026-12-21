@@ -113,15 +113,17 @@ function setCaption(text, { auto } = {}) {
   touch();
 }
 
-const kept = new Set();             // the pictures already sent to Saved, so one picture is recorded once
+const kept = new Map();             // the pictures already sent to Saved (a promise of the saved id), so one is recorded once
 
 /** Everything made is kept: the file in hand goes to Saved in the background, once per distinct piece. */
 function keep(kind, request) {
   const key = request.path + JSON.stringify(request.body);
-  if (kept.has(key)) return;
-  kept.add(key);
-  fetchJSON(href("/api/saved"), { method: "POST", body: { from: kind, title: data.item.where, ...request.body }, retries: 0 })
-    .catch(() => kept.delete(key));   // a failed background save never blocks or breaks Share, Copy or Save
+  if (kept.has(key)) return kept.get(key);
+  const saving = fetchJSON(href("/api/saved"), { method: "POST", body: { from: kind, title: data.item.where, ...request.body }, retries: 0 })
+    .then((entry) => entry.id);
+  kept.set(key, saving);
+  saving.catch(() => kept.delete(key));   // a failed background save never blocks or breaks Share, Copy or Save
+  return saving;
 }
 
 send.onAct(() => {
