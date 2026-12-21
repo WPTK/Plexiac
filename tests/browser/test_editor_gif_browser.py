@@ -869,3 +869,31 @@ def test_a_saved_gif_opened_from_saved_by_clicking_edits_in_gif_mode_with_its_sp
     assert ends(page) == (entry["params"]["start"], entry["params"]["end"])
     expect(page.locator("#caption")).to_have_value("click through")
     page.evaluate("localStorage.clear()")
+
+
+@pytest.mark.parametrize("mode, pictures", [("meme", "#thumbs img"), ("gif", "#gif-thumbs img"), ("strip", "#panels img")])
+def test_the_small_pictures_cannot_be_picked_up_and_dragged_away(page_wide, app_url, mode, pictures):
+    """A press on a small picture followed by a move must not start the browser's own picture drag: on a desktop it
+    carries a ghost of the picture around, and in WebKit on Linux the pointer never comes back from it."""
+    page = page_wide
+    page.goto(f"{app_url}/edit/{ITEM}?t=2000&mode={mode}", wait_until="domcontentloaded")
+    page.locator("#script button").first.wait_for()
+    page.locator(pictures).first.wait_for(state="attached")
+    loose = page.evaluate("sel => [...document.querySelectorAll(sel)].filter(i => i.draggable).length", pictures)
+    assert loose == 0, f"{loose} small pictures in {mode} mode can be dragged"
+
+
+def test_pressing_between_the_two_ends_and_moving_does_nothing_and_comes_back(page_wide, app_url):
+    page = page_wide
+    open_gif(page, app_url, t=2000)
+    assert page.evaluate("[...document.querySelectorAll('#gif-thumbs img')].every(i => !i.draggable)"), "checked first: a draggable picture would hang this test in WebKit on Linux"
+    span = page.locator("#gif-span").bounding_box()
+    x, y = span["x"] + span["width"] / 2, span["y"] + span["height"] / 2
+    assert page.evaluate("([x, y]) => document.elementFromPoint(x, y)?.closest('#gif-thumbs') !== null", [x, y]), "the press is on a picture"
+    before = ends(page)
+    for _ in range(10):
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + 60, y, steps=6)
+        page.mouse.up()
+    assert ends(page) == before, "neither end moved"
