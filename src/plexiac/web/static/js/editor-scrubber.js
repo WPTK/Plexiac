@@ -20,6 +20,40 @@ const HOLD_TICK_MS = 90;
 const THUMB_HEIGHT = 120;
 const THUMB_COUNT = 12;
 
+/**
+ * A chevron: a tap is one step (`once`); holding repeats (`tick`, given { frames } for the first half second and
+ * { ms } after that, both for a forward step; the caller applies the direction) and `finish` runs when the hold ends.
+ * A keyboard press (a click with no pointer) is one step too.
+ */
+export function bindStep(button, { once, tick, finish }) {
+  let delay = 0, timer = 0, started = 0, ticked = false;
+  const stop = () => {
+    clearTimeout(delay);
+    clearInterval(timer);
+    if (ticked) finish();
+    ticked = false;
+  };
+  button.addEventListener("pointerdown", (event) => {
+    if (event.button !== 0) return;
+    once();
+    started = performance.now();
+    ticked = false;
+    delay = setTimeout(() => {
+      started = performance.now();
+      timer = setInterval(() => {
+        tick(holdStep(performance.now() - started, 1));
+        ticked = true;
+      }, HOLD_TICK_MS);
+    }, HOLD_DELAY_MS);
+  });
+  for (const type of ["pointerup", "pointercancel", "pointerleave"]) button.addEventListener(type, stop);
+  button.addEventListener("click", (event) => {
+    if (event.detail !== 0) return;                 // a pointer press was handled above; this is the keyboard
+    once();
+  });
+  button.addEventListener("contextmenu", (event) => event.preventDefault());
+}
+
 export function createScrubber({ root, itemId, durationMs, t, href, onPreview, onCommit, afterFirstPicture = Promise.resolve() }) {
   const range = root.querySelector("#scrubber");
   const clock = root.querySelector("#clock");
@@ -129,36 +163,11 @@ export function createScrubber({ root, itemId, durationMs, t, href, onPreview, o
   // the chevrons: a tap steps one frame; a hold repeats
   for (const button of root.querySelectorAll("[data-step]")) {
     const direction = Number(button.dataset.step);
-    let delay = 0, tick = 0, started = 0, ticked = false;
-    const stop = () => {
-      clearTimeout(delay);
-      clearInterval(tick);
-      if (ticked) commit(true);
-      ticked = false;
-    };
-    button.addEventListener("pointerdown", (event) => {
-      if (event.button !== 0) return;
-      place(stepFrames(now, direction, frameMs));
-      commit(true);
-      started = performance.now();
-      ticked = false;
-      delay = setTimeout(() => {
-        started = performance.now();
-        tick = setInterval(() => {
-          const step = holdStep(performance.now() - started, direction);
-          place(step.frames ? stepFrames(now, step.frames, frameMs) : now + step.ms);
-          ticked = true;
-          preview();
-        }, HOLD_TICK_MS);
-      }, HOLD_DELAY_MS);
+    bindStep(button, {
+      once() { place(stepFrames(now, direction, frameMs)); commit(true); },
+      tick(step) { place(step.frames ? stepFrames(now, step.frames * direction, frameMs) : now + step.ms * direction); preview(); },
+      finish() { commit(true); },
     });
-    for (const type of ["pointerup", "pointercancel", "pointerleave"]) button.addEventListener(type, stop);
-    button.addEventListener("click", (event) => {
-      if (event.detail !== 0) return;                 // a pointer press was handled above; this is the keyboard
-      place(stepFrames(now, direction, frameMs));
-      commit(true);
-    });
-    button.addEventListener("contextmenu", (event) => event.preventDefault());
   }
 
   paint();

@@ -1,16 +1,13 @@
-// The editor's modes. A mode is a small object that plugs into the editor; Meme is the first. The next ones (Strip,
-// GIF) register themselves the same way from their own module and are imported by editor.js.
+// The editor's modes: what each one is called, how its picture is asked for and what it is saved as. What a mode does
+// on the page lives in its own module: Strip in editor-strip.js, GIF in editor-gif.js; Meme needs nothing more.
 //
 //   id        the word in the address (?mode=meme) and the key of the registry
 //   label     the word on the mode switch
-//   scrubber  what the scrubber shows: "head" is one moving head over the strip
-//   main      what the main button does: "send" (Share, or Save where Share cannot work); a mode that makes a file in
-//             several steps says "make" and the editor swaps the send row for its own button
 //   saveKind  the `from` of POST /api/saved for what this mode makes
-//   lineTap(line)  what a tap on a script line does: { t, caption }, where caption is the words to put in the box
-//   request(ctx)   the picture to ask the server for: { path, body } (ctx: itemId, t, caption, position, size)
+//   request(ctx)   the picture on the stage: { path, body } (ctx: itemId, t, caption, position, size). Strip shows the
+//                  chosen frame as a meme; GIF shows the frame at the end that moved last.
 
-import { captionFromLine, memeBody } from "./make-core.js";
+import { memeBody } from "./make-core.js";
 
 const registry = new Map();
 
@@ -18,7 +15,7 @@ export function registerMode(mode) {
   registry.set(mode.id, mode);
 }
 
-/** The mode for `id`; Meme when it is unknown or not built yet. */
+/** The mode for `id`; Meme when it is unknown. */
 export function getMode(id) {
   return registry.get(id) ?? registry.get("meme");
 }
@@ -27,12 +24,8 @@ export function modeIds() {
   return [...registry.keys()];
 }
 
-registerMode({
-  id: "meme",
-  label: "Meme",
-  scrubber: "head",
-  main: "send",
-  saveKind: "meme",
-  lineTap: (line) => ({ t: Math.round((line.start_ms + line.end_ms) / 2), caption: captionFromLine(line.text) }),
-  request: (ctx) => ({ path: "/api/meme", body: memeBody(ctx.itemId, ctx.t, ctx.caption, ctx.position, ctx.size) }),
-});
+const stage = (ctx) => ({ path: "/api/meme", body: memeBody(ctx.itemId, ctx.t, ctx.caption, ctx.position, ctx.size) });
+
+registerMode({ id: "meme", label: "Meme", saveKind: "meme", request: stage });
+registerMode({ id: "strip", label: "Strip", saveKind: "strip", request: stage });
+registerMode({ id: "gif", label: "GIF", saveKind: "clip", request: stage });

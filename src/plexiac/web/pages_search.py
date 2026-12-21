@@ -43,7 +43,8 @@ def timecode(ms: int | None) -> str:
 
 def offset_words(ms: int | None) -> str:
     """The subtitle timing in words: "No adjustment", "Subtitles shown 300 ms later", "Subtitles shown 1.5 s earlier".
-    Whole seconds and tenths from one second up; scene.js builds the same words when a press succeeds."""
+    Whole seconds and tenths from one second up. The editor's Options sheet builds its own words in `shiftWords`
+    (static/js/make-core.js)."""
     n = int(ms or 0)
     if n == 0:
         return "No adjustment"
