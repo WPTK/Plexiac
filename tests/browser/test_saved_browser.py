@@ -32,6 +32,13 @@ def start(page, base: str, **kwargs) -> dict:
     return made
 
 
+def forgive(page, marker: str) -> None:
+    """Drop the console errors whose resource address contains `marker` (the loads this test aborted on purpose).
+    Every other problem the page raised stays and fails the test."""
+    aborted = {text for text, url in page.guard._sources if marker in url}
+    page.guard.problems[:] = [t for t in page.guard.problems if t not in aborted]
+
+
 def words(page, selector: str) -> str:
     return page.evaluate("""(sel) => [...document.querySelectorAll(sel)]
       .filter((el) => el.getClientRects().length && !el.closest('[hidden]'))
@@ -79,8 +86,7 @@ def test_the_cell_box_is_reserved_before_the_picture_arrives(page_phone, saved_a
     assert all(h > 100 for h in heights), heights
     page.unroute("**/api/saved/*/thumb")
     # the aborted loads are the point; any other problem the page raised stays and fails the test
-    page.guard.problems[:] = [t for t in page.guard.problems if "/thumb" not in t and "ERR_FAILED" not in t
-                              and "Failed to load resource" not in t]
+    forgive(page, "/thumb")
 
 
 def test_a_moving_piece_carries_the_gif_mark_and_nothing_else_does(page_phone, saved_app_url):
@@ -118,6 +124,28 @@ def test_show_more_appends_in_place_and_moves_focus_to_the_first_new_cell(page_w
     focused = page.evaluate("document.activeElement.getAttribute('href')")
     assert focused == f"/saved/{ids[3]}", focused           # the 37th newest
     assert page.url == saved_app_url + "/saved"
+
+
+def test_a_second_show_more_adds_the_rest_once_each_and_a_failed_fetch_keeps_the_link(page_wide, saved_app_url):
+    page = page_wide
+    page.goto(saved_app_url + "/", wait_until="domcontentloaded")
+    clear(page)
+    ids = [make(page, title=f"P{i}", caption=f"C{i}") for i in range(80)]
+    page.goto(saved_app_url + "/saved")
+    page.route("**/saved?before=*", lambda route: route.abort())
+    page.locator("#more").click()
+    expect(page.locator("#more-error")).to_be_visible()
+    assert page.locator("#wall .hit").count() == 36 and page.locator("#more").count() == 1, "the real link is still there"
+    page.unroute("**/saved?before=*")
+    page.locator("#more").click()
+    page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 72")
+    expect(page.locator("#more-error")).to_be_hidden()
+    page.locator("#more").click()
+    page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 80")
+    hrefs = page.eval_on_selector_all("#wall .hit a", "els => els.map(e => e.getAttribute('href'))")
+    assert hrefs == [f"/saved/{i}" for i in reversed(ids)], "newest first, every piece once"
+    assert page.locator("#more").count() == 0
+    forgive(page, "/saved?before=")
 
 
 def test_show_more_works_without_script(browser, saved_app_url):
@@ -201,7 +229,7 @@ def test_on_a_plain_address_save_is_the_filled_button_with_the_hold_line(page_ph
     assert page.locator(".btn.main:visible").count() == 1
 
 
-def test_a_gif_plays_in_a_loop_as_a_picture(page_phone, saved_app_url):
+def test_a_gif_is_an_img_of_the_saved_file(page_phone, saved_app_url):
     page = page_phone
     made = start(page, saved_app_url)
     page.goto(f"{saved_app_url}/saved/{made['gif']}")
