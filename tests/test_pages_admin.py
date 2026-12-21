@@ -510,14 +510,14 @@ async def test_settings_holds_six_things_each_with_its_current_value(site):
     assert "My Server" in html and ">Change</button>" in html
     assert html.count('role="switch"') == 2 and html.count(" checked") == 2
     assert re.search(r'id="pace-normal"[^>]*aria-pressed="true"', html)
-    assert re.search(r'id="size-2000"', html) is None and ">2 GB</button>" in html     # the stored 2000 MB is its own entry
-    assert re.search(r'id="size-other"[^>]*aria-pressed="true"', html)
+    assert re.search(r'id="size-5000"[^>]*aria-pressed="true"', html) and 'id="size-other"' not in html   # the default is the first choice
+    assert re.search(r"<p[^>]*>When Saved is full, the oldest pieces are removed\.</p>", html)
     assert len(THEMES) == 24 == html.count('class="sw"')
     assert re.search(r'id="theme-amber"[^>]*aria-pressed="true"', html)
     for t in THEMES:
         assert f'data-theme="{t.id}"' in html and f'<span class="nm">{t.name}</span>' in html
     assert "0 of 0 titles searchable" in html and 'href="/status"' in html
-    assert "btn main" not in html and "Save" not in re.sub(r"<noscript>.*?</noscript>", "", html, flags=re.S)
+    assert "btn main" not in html and ">Save<" not in re.sub(r"<noscript>.*?</noscript>", "", html, flags=re.S)
     for old in ("Indexing", "Search", "Media", "Appearance", "Files", "restart"):
         assert old not in html
 
@@ -754,7 +754,7 @@ async def test_libraries_switch_when_changed(site):
 
 async def test_other_settings_keep_their_values_and_the_api_still_takes_them(site):
     before = settings.all(site.app.state.con)
-    await site.post("/settings/storage", data={"size": "5000"})
+    await site.post("/settings/storage", data={"size": "10000"})
     await site.post("/settings/reading", data={"pace": "fast"})
     changed = {k for k, v in settings.all(site.app.state.con).items() if before[k] != v}
     assert changed == {"saved_cap_mb", "reading_pace"}

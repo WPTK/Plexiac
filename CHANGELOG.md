@@ -23,6 +23,9 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
+- Everything you make is kept in Saved. When Saved reaches its limit, the oldest pieces are removed to make room;
+  earlier releases refused a new piece instead. The default limit is now 5 GB. Raise it under Settings, Storage
+  to keep more.
 - Old addresses redirect: `/scene/{item}` and the `/make/meme`, `/make/strip` and `/make/clip` pages answer with a
   redirect to `/edit/{item}`, keeping the title and the moment.
 - The install is one file. `compose.yaml` holds the media folder, the data folder, the port and the image tag as

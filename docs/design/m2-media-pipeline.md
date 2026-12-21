@@ -321,7 +321,7 @@ def delete(con, cfg, saved_id: int) -> bool
 Files live under `<data>/saved/`; the oldest entries are removed to make room when the gallery passes its cap. A small JPEG thumbnail is written for each entry.
 The copy and the thumbnail are made under temporary names before the write transaction opens; the transaction holds
 only the cap check, the row insert and two renames, and the files are removed if it fails. The gallery has a total cap,
-`saved_cap_mb` (default 2000, 50 to 200000): past it `save` removes the oldest entries (rows and files) until the new one fits, never the one being written;
+`saved_cap_mb` (default 5000, 50 to 200000): past it `save` removes the oldest entries (rows and files) until the new one fits, never the one being written;
 the gallery is never "full" except that one file larger than the whole cap is refused (422) before anything is removed. `history.find_same` finds an entry with the same kind, item and params, and saving from JSON
 answers with that entry instead of storing a copy (the check runs inside the write transaction: `save(..., reuse=True)`). `history.usage(con)` is `{bytes, entries, cap}`. Pillow cannot read an MP4, so a clip passes
 `thumb` (the poster frame from `render_clip`, as bytes or a file); other types may pass one too.
