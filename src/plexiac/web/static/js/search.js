@@ -59,6 +59,14 @@ if (field() && results()) {
   });
 
   document.body.addEventListener("htmx:beforeRequest", (event) => {
+    // An empty box with no filter or title chosen is the start page, at the start page's address: the current entry is
+    // replaced (no new one) and no half-state like /search?q=&prefix=1 is ever shown.
+    const elt = event.detail.elt;
+    if (elt?.matches?.("[data-search-input]") && !elt.value.trim() && !$("#search-form input[name^='f.'], #search-form input[name='item']")) {
+      event.preventDefault();
+      location.replace($(".bar .home")?.href ?? "/");
+      return;
+    }
     const target = event.detail.target;
     if (!target?.closest?.("#results-region") && target?.id !== "more") return;
     region()?.setAttribute("aria-busy", "true");
@@ -144,7 +152,11 @@ document.addEventListener("click", async (event) => {
     const html = await fetchText(filterAddress(link), { key: "filter" });
     sheet().innerHTML = html;
     enhanceSheet();
-    openSheet("filter-sheet", link);
+    // Focus goes back to Filter when the sheet closes, but without scrolling: WebKit scrolls a sticky bar's control
+    // into view from its place in the page, which moved the results up by the bar's height on every close. So ui.js
+    // is not given the opener, and the focus is put back here.
+    sheet().addEventListener("close", () => { if (link.isConnected) link.focus({ preventScroll: true }); }, { once: true });
+    openSheet("filter-sheet");
   } catch (error) {
     if (!error.aborted) location.assign(link.href);   // the plain page still works
   }

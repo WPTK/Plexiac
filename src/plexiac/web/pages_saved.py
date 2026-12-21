@@ -17,6 +17,7 @@ from plexiac.web.render import error_page, render, url
 router = APIRouter()
 
 PAGE_SIZE = 36              # pieces per load, as on the results wall
+MAX_THROUGH_PAGES = 30      # loads a numbered address (`?page=N`) draws in one answer, as on the results page
 
 
 # What a piece is called on screen. A moving piece is a GIF whatever its file type (the file type is an option).
@@ -54,11 +55,14 @@ def _with_source(con: sqlite3.Connection, entry: dict) -> dict:
     return entry
 
 
-def _saved_page(request: Request, before: int | None) -> tuple[list[dict], int | None]:
+def _saved_page(request: Request, before: int | None, loads: int = 1) -> tuple[list[dict], int | None]:
+    """The first `loads` loads in one go (a numbered address redraws what "Show more" had added), or one load after the
+    cursor `before`."""
+    size = PAGE_SIZE * loads
     con = request.app.state.con_factory()
     try:
-        rows = history.listing(con, limit=PAGE_SIZE + 1, before_id=before)     # one extra row says whether more follow
-        rows, extra = rows[:PAGE_SIZE], len(rows) > PAGE_SIZE
+        rows = history.listing(con, limit=size + 1, before_id=before)     # one extra row says whether more follow
+        rows, extra = rows[:size], len(rows) > size
         entries = [_with_source(con, _saved_view(r)) for r in rows]
     finally:
         con.close()
@@ -67,9 +71,12 @@ def _saved_page(request: Request, before: int | None) -> tuple[list[dict], int |
 
 
 @router.get("/saved", response_class=HTMLResponse)
-async def saved_page(request: Request, before: Whole | None = None) -> HTMLResponse:
-    entries, more = await run_in_threadpool(_saved_page, request, before)
-    return render(request, "saved.html", title="Saved", nav="saved", entries=entries, more=more)
+async def saved_page(request: Request, before: Whole | None = None, page: Whole = 1) -> HTMLResponse:
+    """`?before=` is the plain "Show more" link; `?page=N` is the address script puts on the page after N loads, so Back
+    to it draws all N again (a cursor address would draw the last load alone)."""
+    loads = 1 if before is not None else min(max(page, 1), MAX_THROUGH_PAGES)
+    entries, more = await run_in_threadpool(_saved_page, request, before, loads)
+    return render(request, "saved.html", title="Saved", nav="saved", entries=entries, more=more, loads=loads)
 
 
 def _saved_one(request: Request, saved_id: int) -> dict | None:

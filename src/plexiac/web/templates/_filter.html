@@ -9,6 +9,7 @@
 {% if not page %}
 <header><h2 id="filter-title">Filter</h2><button class="icon" type="button" data-close-sheet>{{ icon("close") }}<span class="vh">Close</span></button></header>
 {% endif %}
+<div class="pane">
 <div class="seg kinds" role="radiogroup" aria-label="Kind">
   <label><input type="radio" name="f.kind" value="" form="filter-form"{% if not kind %} checked{% endif %}><span>All</span></label>
   <label><input type="radio" name="f.kind" value="movie" form="filter-form"{% if kind == "movie" %} checked{% endif %}><span>Films</span></label>
@@ -22,4 +23,5 @@
 </ul>
 {% if failed %}<p class="aside">Could not list the titles. Close and open Filter again.</p>
 {% elif cut %}<p class="aside">Only the {{ "{:,}".format(limit) }} titles with the most lines are listed.</p>{% endif %}
+</div>
 <footer><a class="btn" href="{{ back }}" data-clear>Clear</a><button class="btn main" type="submit" form="filter-form" data-show>Show {{ "{:,}".format(shown) }} {{ unit if shown != 1 else unit[:-1] }}</button></footer>

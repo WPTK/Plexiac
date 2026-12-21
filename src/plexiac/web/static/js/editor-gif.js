@@ -26,6 +26,7 @@ import {
 const THUMB_COUNT = 12;
 const THUMB_HEIGHT = 120;
 const FALLBACK_CAP_MS = { gif: 8000, mp4: 20000 };     // shortcut: used until /api/media/limits answers; matches the server's defaults
+const GIF_MIN_MS = 500;                                  // a GIF is never shorter than this: the two ends stay at least this far apart
 const GAP_SPAN_MS = 1500;                                // a tap on a silence makes a span this long at most
 
 export function createGif({ root, data, href, state, script, ctx, onChange, onPreview, keep, send, afterFirstPicture = Promise.resolve() }) {
@@ -68,7 +69,13 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     const seconds = limits?.clip_max_s?.[fileFormat(ctx().file).format];
     return seconds > 0 ? seconds * 1000 : FALLBACK_CAP_MS[fileFormat(ctx().file).format];
   };
-  const rules = () => ({ cap: cap(), min: Math.max(1, Math.round(frameMs)), duration });
+  const rules = () => ({ cap: cap(), min: Math.max(GIF_MIN_MS, Math.round(frameMs)), duration });
+  /** `next` made at least GIF_MIN_MS long (the end gives way, or the start where the file ends). */
+  const atLeastMin = (next) => {
+    if (next.end - next.start >= GIF_MIN_MS) return next;
+    const end = duration > 0 ? Math.min(duration, next.start + GIF_MIN_MS) : next.start + GIF_MIN_MS;
+    return { start: Math.max(0, Math.min(next.start, end - GIF_MIN_MS)), end };
+  };
   const timeOf = (which) => span[which];
   /** The moment of the picture: the end that moved last (the last frame, when that end is the end of the file). */
   const focusTime = () => Math.min(timeOf(focus), duration > 0 ? duration - 1 : Infinity);
@@ -255,6 +262,16 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     optionsButton.hidden = false;
   }
 
+  /** Where nothing is pinned the picture can be out of the window while the GIF is made: bring it in, if any part is out. */
+  function showPicture() {
+    const figure = pic.closest("figure");
+    if (!figure || getComputedStyle(figure.closest(".pin") ?? figure).display !== "contents") return;
+    const box = figure.getBoundingClientRect();
+    if (box.top >= 0 && box.bottom <= innerHeight) return;
+    const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    figure.scrollIntoView({ block: "nearest", behavior: calm ? "instant" : "smooth" });
+  }
+
   const sentence = (text) => String(text).split(/(?<=[.!?])\s/)[0];
 
   async function make() {
@@ -263,6 +280,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     const request = { path: "/api/clip", body: clipBody(data.item.id, span.start, span.end, c.file, c.size, c.caption, c.position) };
     const number = ++run;
     show("making");
+    showPicture();
     announce("Making GIF");
     try {
       const blob = await fetchBlob(href(request.path), { method: "POST", body: request.body, key: "clip" });
@@ -276,6 +294,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
       mark.hidden = false;
       pic.setAttribute("aria-hidden", "true");           // the made piece is the figure now; do not read it twice
       show("made");
+      showPicture();
       const saving = keep("clip", request);            // recorded in Saved at once; never blocks the buttons; "Copy link" waits for its id
       send.setSaved(saving);
       saving.catch(() => { if (made?.request === request) send.setSaved(null); });   // no place in Saved: nothing to link to
@@ -305,9 +324,13 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     let finish = end > t ? end : (line ? line.end_ms : t + 1500);
     start = clamp(start, 0, duration > 0 ? duration - 1 : Infinity);
     if (end > t) start = t;
-    finish = duration > 0 ? Math.min(finish, duration) : finish;
+    const usual = Math.max(GIF_MIN_MS, finish - start);         // the length it would have if the file went on
+    if (duration > 0 && finish > duration) {              // near the end of the file: move back so the span keeps its usual length
+      finish = duration;
+      if (!(end > t)) start = Math.max(0, finish - usual);
+    }
     if (finish <= start) finish = start + Math.max(1, Math.round(frameMs));
-    span = capSpan({ start, end: finish }, cap(), duration);
+    span = atLeastMin(capSpan({ start, end: finish }, cap(), duration));
     focus = "start";
     const length = Math.max(GIF_WINDOW_MS, Math.round((span.end - span.start) * 1.25));
     win = windowAround(Math.round((span.start + span.end) / 2), duration, length);
@@ -395,6 +418,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
       if (startMoved && !endMoved) next = adjustSpan(before, "start", next.start, rules());
       else if (endMoved && !startMoved) next = adjustSpan(before, "end", next.end, rules());
       else next = capSpan(next, cap(), duration);
+      next = atLeastMin(next);
       setSpan(next, endMoved && !startMoved ? "end" : "start");
       const words = captionFromLines(linesInSpan(lines, span.start, span.end).map((i) => lines[i]));
       const leaveAlone = typed;

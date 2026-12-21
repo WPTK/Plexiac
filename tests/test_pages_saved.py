@@ -25,8 +25,8 @@ async def test_saved_is_empty_at_first(env):
     r = await client.get("/saved")
     assert r.status_code == 200
     _landmarks(r.text)
-    assert _words(r.text).endswith("Nothing saved yet.") and 'id="wall"' not in r.text
-    assert 'class="btn' not in r.text.split("</header>")[1]            # one sentence and no button
+    assert _words(r.text).endswith("Nothing saved yet. Search") and 'id="wall"' not in r.text
+    assert r.text.split("</header>")[1].count("class=\"btn") == 1             # one sentence and one way on: Search
 
 
 async def test_the_grid_is_cells_that_link_to_the_piece_with_no_text_under_them(env):
@@ -172,3 +172,15 @@ async def test_hostile_names_and_captions_show_only_escaped(env):
     for path in ("/saved", f"/saved/{saved}"):
         html = (await client.get(path)).text
         assert hostile not in html and "&lt;img src=x onerror=alert(1)&gt;" in html, path
+
+
+async def test_a_numbered_address_draws_every_load_up_to_it_and_before_wins(env):
+    client, app, _, cfg = env
+    _keep(app, cfg, 80)
+    two = await client.get("/saved?page=2")
+    assert two.text.count('class="hit"') == 72 and 'data-loads="2"' in two.text and 'id="more"' in two.text
+    assert (await client.get("/saved?page=3")).text.count('class="hit"') == 80
+    assert (await client.get("/saved?page=0")).text.count('class="hit"') == 36
+    assert (await client.get("/saved?page=999")).text.count('class="hit"') == 80      # clamped, not refused
+    cursor = (await client.get("/saved")).text.split("?before=")[1].split('"')[0]
+    assert (await client.get(f"/saved?before={cursor}&page=2")).text.count('class="hit"') == 36   # the cursor wins

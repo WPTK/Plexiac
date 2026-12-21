@@ -14,6 +14,40 @@ plus a "Maintenance" section for upkeep that users do not see.
   feature that sends a file to an outside service, and only a file you chose to share. Removing a piece, by hand or by
   the automatic clean-up when Saved is full, ends its link. With nothing set up there is no button and no outgoing request.
 
+### Fixed
+
+A sweep of every page at phone, sideways-phone, tablet and desktop sizes looked for controls a person cannot reach
+or see. These are its fixes.
+
+- **Editor, on a phone.** The caption box and every button in the pinned block are always whole: the picture gets
+  smaller to make room, and three lines of the script stay in view under it, in Strip with four frames too. The block
+  no longer scrolls inside itself.
+- A tap on a script line while the caption box has the keyboard now lands on that line. Before, the layout jumped as
+  the box lost focus and the tap was lost.
+- The editor opens with the current line in view, and the first move of the scrubber no longer jumps the page.
+- In a window under 640 px high nothing in the editor is pinned. Before, between 521 and 639 px the picture stayed
+  put and the caption box and buttons scrolled away behind it.
+- In a short or sideways window the picture is brought into view when Make GIF is pressed and when the GIF is ready.
+- A GIF is never shorter than half a second, and near the end of a file the first span keeps its usual length.
+- In a very narrow window (200 % zoom on a small phone) the editor's top bar wraps, so Random can be reached.
+- A very long word in the script, or in "Nothing for ...", wraps instead of running off the screen.
+- The small pictures in the scrubber, the GIF strip and the Strip frames can no longer be picked up and dragged as
+  pictures.
+- **Filter.** With a phone on its side (700 to 899 px wide) the sheet stays inside the window; before, Close and half
+  of the Show button were off the right edge. In a short window its top row and its Clear and Show buttons stay in
+  view and only the choices scroll. Closing it no longer moves the results up the page in Safari.
+- Emptying the search box returns to the start page instead of leaving a blank page.
+- **Saved.** Back after "Show more" shows every piece that was loaded, not only the first 36. The empty page has a
+  Search button. On a sideways phone a saved piece shows Save, Edit and Remove without scrolling.
+- **Status.** Pause and Resume no longer move under the finger when pressed: the button now sits above the sentence.
+
+### Maintenance
+
+- A new layer of browser tests checks by finger, not by an automated click, that controls stay on screen and on top:
+  every page at two phone sizes, and the editor's flows in each mode. An automated click scrolls a control into view
+  first, which is how the faults above passed the older tests.
+- The WebKit test job prints each test's name as it starts, and the two browser jobs have 30 and 35 minutes.
+
 ## 2026.12.21.8658a5ae8b43 (2026-12-21)
 
 ### Fixed

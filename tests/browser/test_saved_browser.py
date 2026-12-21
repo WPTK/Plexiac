@@ -105,14 +105,14 @@ def test_a_moving_piece_carries_the_gif_mark_and_nothing_else_does(page_phone, s
     assert page.locator(f"a[href$='/saved/{made['gif']}'] .kind").count() == 1
 
 
-def test_the_empty_page_is_one_sentence_and_no_button(page_phone, saved_app_url):
+def test_the_empty_page_is_one_sentence_and_one_way_on(page_phone, saved_app_url):
     page = page_phone
     page.goto(saved_app_url + "/", wait_until="domcontentloaded")
     clear(page)
     page.goto(saved_app_url + "/saved")
     expect(page.locator(".empty .none")).to_have_text("Nothing saved yet.")
-    assert words(page, "main") == "Nothing saved yet."
-    assert page.locator("main a, main button").count() == 0
+    assert words(page, "main").split() == ["Nothing", "saved", "yet.", "Search"]
+    assert page.locator("main a, main button").count() == 1
 
 
 # --- Show more --------------------------------------------------------------------------------------------------------
@@ -131,7 +131,7 @@ def test_show_more_appends_in_place_and_moves_focus_to_the_first_new_cell(page_w
     assert page.locator("#more").count() == 0
     focused = page.evaluate("document.activeElement.getAttribute('href')")
     assert focused == f"/saved/{ids[3]}", focused           # the 37th newest
-    assert page.url == saved_app_url + "/saved"
+    assert page.url == saved_app_url + "/saved?page=2"     # replaced, not pushed
 
 
 def test_a_second_show_more_adds_the_rest_once_each_and_a_failed_fetch_keeps_the_link(page_wide, saved_app_url):

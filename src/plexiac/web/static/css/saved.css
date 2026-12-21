@@ -10,6 +10,7 @@
   .p-saved .hit .go:focus-visible { outline-offset: 4px; }
   .p-saved .more { display: flex; justify-content: center; margin: 0; padding: var(--space-2) 0 var(--space-7); }
   .p-saved .empty { display: flex; flex-direction: column; align-items: center; padding: var(--space-7) var(--space-4); }
+  .p-saved .empty { gap: var(--space-4); }
   .p-saved .none { margin: 0; text-align: center; font-size: var(--fs-4); font-weight: var(--fw-2); }
   .p-saved .err { margin: 0 var(--space-4) var(--space-4); text-align: center; }
 
@@ -35,5 +36,11 @@
   @media (min-width: 700px) {
     .stage { margin: 0; max-height: 58dvh; border-radius: 8px; overflow: hidden; background: none; }
     .piece { padding-top: var(--space-3); }
+  }
+
+  /* a short, wide window (a phone on its side): the picture gives up height so Save, Edit and Remove stay on screen */
+  @media (max-height: 480px) and (orientation: landscape) {
+    .stage { max-height: 28dvh; }
+    .piece { gap: var(--space-2); padding-bottom: var(--space-4); }
   }
 }

@@ -25,12 +25,46 @@ let mode = getMode("meme");       // setMode below opens the mode the address na
 const editor = document.getElementById("editor");
 document.querySelector("[data-nojs]")?.remove();
 
-// Where the picture and the buttons are pinned (one column, see editor.css), the script needs their height to
-// stop a line it scrolls to from landing under them. With no box (two columns) the height is 0 and nothing uses it.
+// Where the picture and the buttons are pinned (one column, see editor.css), the block never scrolls or clips inside itself:
+// the picture gives way. `fit()` sets --pic-fit (on the block), the tallest the picture may be so that SCRIPT_ROOM px of the script show
+// under the block, and --pin, the block's height (the script needs it so a line it scrolls to does not land under the
+// block). With no box (two columns, or a short window) the height is 0 and nothing uses either.
+const SCRIPT_ROOM = 132;          // three rows of the script
+const MIN_PICTURE = 72;           // shortcut: the picture is never squeezed below this, a window this small has no room for more
 const pin = editor.querySelector(".pin");
-if (pin && "ResizeObserver" in window) {
-  new ResizeObserver(() => editor.style.setProperty("--pin", `${Math.round(pin.getBoundingClientRect().height)}px`)).observe(pin);
+const bar = document.querySelector(".bar");
+function fit() {
+  if (!pin) return;
+  const figure = pin.querySelector("figure.pic");
+  const pinned = getComputedStyle(pin).position === "sticky";
+  const height = pinned ? pin.getBoundingClientRect().height : 0;
+  if (pinned && figure) {
+    const other = height - figure.getBoundingClientRect().height;
+    const room = innerHeight - (bar ? bar.getBoundingClientRect().height : 60) - SCRIPT_ROOM - other;
+    pin.style.setProperty("--pic-fit", `${Math.max(MIN_PICTURE, Math.floor(room))}px`);
+  }
+  editor.style.setProperty("--pin", `${Math.round(pin.getBoundingClientRect().height)}px`);
 }
+if (pin && "ResizeObserver" in window) {
+  let queued = 0;
+  const later = () => { cancelAnimationFrame(queued); queued = requestAnimationFrame(fit); };   // never resize inside the observer's own turn
+  new ResizeObserver(later).observe(pin);
+  addEventListener("resize", later);
+}
+
+// While the caption has focus the layout makes room for the keyboard (editor.css, data-typing). It must not flip back
+// before a tap that took the focus away has landed: after a pointer gesture the attribute goes with its click (or, when
+// no click comes, a moment after the pointer is released); when focus leaves by keyboard it goes at once.
+const captionField = document.getElementById("caption");
+let pressed = false, settle = 0;
+const stopTyping = () => editor.removeAttribute("data-typing");
+const done = () => { pressed = false; clearTimeout(settle); if (!captionField.matches(":focus")) stopTyping(); };
+addEventListener("pointerdown", () => { pressed = true; clearTimeout(settle); }, true);
+addEventListener("pointerup", () => { clearTimeout(settle); settle = setTimeout(done, 500); }, true);   // a touch's click comes after its pointerup
+addEventListener("pointercancel", done, true);
+addEventListener("click", done);
+captionField.addEventListener("focus", () => editor.setAttribute("data-typing", ""));
+captionField.addEventListener("blur", () => { if (!pressed) stopTyping(); });
 
 const memory = remembered();
 const state = {
@@ -318,4 +352,8 @@ document.querySelector("[data-back]")?.addEventListener("click", (event) => {
   }
 });
 
-setMode(getMode(data.mode).id, { initial: true });
+// Once the first mode is drawn and the block has its size, the current line is brought into view, once.
+setMode(getMode(data.mode).id, { initial: true }).then(() => {
+  fit();
+  script.reveal();
+});

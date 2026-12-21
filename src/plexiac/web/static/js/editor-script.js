@@ -105,6 +105,21 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
     if (scroll && marked[0] && mayFollow()) marked[0].closest("li").scrollIntoView({ block: "nearest" });
   }
 
+  /** On load: bring the current line into view, once. Two columns scroll the script's own scroller; one column scrolls the
+   *  page, and only where the block is pinned (the scroll margin puts the line just under it). Nowhere else moves. */
+  function reveal() {
+    const button = marked[0];
+    if (!button) return;
+    const li = button.closest("li");
+    const own = list.closest(".lines");
+    if (own && getComputedStyle(own).overflowY !== "visible") {
+      const box = own.getBoundingClientRect(), row = li.getBoundingClientRect();
+      if (row.top < box.top || row.bottom > box.bottom) own.scrollTop += row.top - box.top - (box.height - row.height) / 2;
+    } else if (mayFollow()) {
+      li.scrollIntoView({ block: "nearest" });
+    }
+  }
+
   function remark() {
     const seqs = [...markedSeqs];
     markedSeqs = new Set();
@@ -134,6 +149,7 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
   return {
     highlight,
     mark,
+    reveal,
     /** The lines loaded now, in order. */
     get lines() { return all; },
     /** The first line that starts after `t`: at once when it is loaded, else asked for. Resolves null at the end. */

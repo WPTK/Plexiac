@@ -1,6 +1,4 @@
-{% if flash %}<p class="note" role="status" data-announce="{{ flash }}">{{ flash }}</p>{% endif %}
-<p class="lead">{{ lead }}</p>
-{% if total %}<progress max="{{ total }}" value="{{ done }}" aria-label="Searchable">{{ pct }}</progress>{% endif %}
+{# The button comes first: the sentence and the bar under it change when it is pressed, so nothing above it can move it. #}
 {% if not total %}
 <div class="acts"><a class="btn" href="{{ url('/setup') }}">Set up Plexiac</a></div>
 {% elif waiting %}
@@ -12,4 +10,7 @@
   {% endif %}
 </div>
 {% endif %}
+<p class="lead">{{ lead }}</p>
+{% if total %}<progress max="{{ total }}" value="{{ done }}" aria-label="Searchable">{{ pct }}</progress>{% endif %}
+{% if flash %}<p class="note" role="status" data-announce="{{ flash }}">{{ flash }}</p>{% endif %}
 {% if oob %}<div id="reasons" hx-swap-oob="innerHTML">{% include "_status_reasons.html" %}</div>{% endif %}
