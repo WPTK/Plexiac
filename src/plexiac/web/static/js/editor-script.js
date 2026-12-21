@@ -82,6 +82,15 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
     }
   }
 
+  // Scrolling to a line may move only the script: the list when it scrolls by itself (two columns), or the page when
+  // the picture and the buttons are pinned. Otherwise the page would carry the scrubber away from the finger.
+  function mayFollow() {
+    const own = list.closest(".lines");
+    if (own && getComputedStyle(own).overflowY !== "visible") return true;
+    const pin = document.querySelector(".pin");
+    return !!pin && getComputedStyle(pin).position === "sticky";
+  }
+
   /** Highlight the lines with these seqs (any number); the first in the list is scrolled into view. */
   function mark(seqs, { scroll = true } = {}) {
     const order = [...seqs];
@@ -93,7 +102,7 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
     markedSeqs = wanted;
     marked = order.map((q) => list.querySelector(`[data-seq="${q}"]`)).filter(Boolean);
     for (const b of marked) { b.classList.add("cur"); b.setAttribute("aria-current", "true"); }
-    if (scroll && marked[0]) marked[0].closest("li").scrollIntoView({ block: "nearest" });
+    if (scroll && marked[0] && mayFollow()) marked[0].closest("li").scrollIntoView({ block: "nearest" });
   }
 
   function remark() {
