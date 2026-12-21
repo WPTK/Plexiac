@@ -10,9 +10,9 @@ It runs as one Docker container on your own machine, with no login and no cloud 
 [![licence](https://img.shields.io/github/license/WPTK/Plexiac)](LICENSE)
 
 <p>
-  <img src="docs/img/results-amber-light-phone.png" width="230" align="top" alt="A phone showing the search box with a quote typed in and a wall of still frames, each with its matching line under it and the match in bold">
-  <img src="docs/img/editor-meme-amber-light-phone.png" width="230" align="top" alt="A phone showing the editor in Meme mode: a frame with a caption over it, a scrubber of small frames, the caption box, the Share, Copy and Save buttons and the lines of dialogue below">
-  <img src="docs/img/editor-gif-amber-light-phone.png" width="230" align="top" alt="A phone showing the editor in GIF mode: a frame, two handles on a strip of frames marking the start and the end, the caption box and a Make GIF button">
+  <img src="docs/img/results-amber-light-phone.png" width="32%" align="top" alt="A phone showing the search box with a quote typed in and a wall of still frames, each with its matching line under it and the match in bold">
+  <img src="docs/img/editor-meme-amber-light-phone.png" width="32%" align="top" alt="A phone showing the editor in Meme mode: a frame with a caption over it, a scrubber of small frames, the caption box, the Share, Copy and Save buttons and the lines of dialogue below">
+  <img src="docs/img/editor-gif-amber-light-phone.png" width="32%" align="top" alt="A phone showing the editor in GIF mode: a frame, two handles on a strip of frames marking the start and the end, the caption box and a Make GIF button">
 </p>
 
 [Install guide](docs/install.md) · [Upkeep](docs/maintenance.md) · [Changelog](CHANGELOG.md) ·
@@ -82,8 +82,8 @@ far it is.
 ## More pictures
 
 <p>
-  <img src="docs/img/saved-amber-light-phone.png" width="230" align="top" alt="A phone showing Saved: a wall of captioned frames, one of them marked GIF">
-  <img src="docs/img/results-amber-dark-wide.png" width="460" align="top" alt="A wide dark screen showing three search results as still frames with the matching line under each">
+  <img src="docs/img/saved-amber-light-phone.png" width="32%" align="top" alt="A phone showing Saved: a wall of captioned frames, one of them marked GIF">
+  <img src="docs/img/results-amber-dark-wide.png" width="64%" align="top" alt="A wide dark screen showing three search results as still frames with the matching line under each">
 </p>
 
 ![The same results page in six colour themes, three light and three dark, side by side](docs/img/themes.png)
