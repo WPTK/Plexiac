@@ -66,7 +66,7 @@ def test_template_attributes():
     assert {"Close panel", "Closes it", "Go", "Search lines", "Search", "A frame", "Send it"} <= texts
     assert "not read" not in texts
     kinds = {t: k for _, _, k, t in tpl(src)}
-    assert kinds["Close panel"] == "action" and kinds["Search lines"] == "label"
+    assert kinds["Close panel"] == "reader" and kinds["Search lines"] == "label" and kinds["Go"] == "action"
 
 
 def test_template_ignores_jinja_comments_scripts_and_styles():
@@ -254,9 +254,57 @@ def test_never_words_of_the_tables():
     }
     for text, word in pairs.items():
         assert word.lower() in details("sentence", text, "table-never", "start.html").lower(), text
-    for near in ("Save", "Remove", "Share", "Make GIF", "Cancel", "Frame", "Caption", "Meme", "Searchable",
+    assert "table-never" not in rules("action", "Clear", "start.html")
+    for near in ("Save", "Remove", "Share", "Clear", "Make GIF", "Cancel", "Frame", "Caption", "Meme", "Searchable",
                  "Reading subtitles", "Show more", "Settings", "Still reading subtitles", "Stops here"):
         assert "table-never" not in rules("action", near, "start.html"), near
+
+
+def test_reader_words_may_run_to_six_words():
+    assert rules("reader", "Start forward 1 frame") == []
+    assert rules("reader", "Open page in a new tab") == []
+    assert "reader" in rules("reader", "Open the page in a new tab, please")
+    assert "6 words" not in details("reader", "One two three four five six", "reader")
+    assert "7 words, at most 6" in details("reader", "One two three four five six seven", "reader")
+    assert "action" in rules("action", "Start forward 1 frame")            # visible text keeps the limit of 3
+    assert "not sentence case" in details("reader", "Back One frame", "reader")
+    assert "number-word" in rules("reader", "Back one frame")
+    assert "table-never" in rules("reader", "Delete the clip")
+
+
+def test_template_reader_kinds():
+    src = ('<a href="/x" aria-label="Open the page for this title">Go</a><img alt="A frame">'
+           '<a href="/y">Open<span class="vh"> (opens in a new tab)</span></a><p><span class="vh">Error: </span>Bad</p>')
+    kinds = {t: k for _, _, k, t in tpl(src)}
+    assert kinds["Open the page for this title"] == "reader" and kinds["A frame"] == "reader"
+    assert kinds["(opens in a new tab)"] == "reader" and kinds["Error:"] == "reader"
+    assert kinds["Go"] == "action" and kinds["Open"] == "action" and kinds["Bad"] == "sentence"
+
+
+def test_js_reader_kinds():
+    kinds = {t: k for _, _, k, t in js('btn.setAttribute("aria-label", "Close panel"); img.alt = "A frame"; n.title = "Tip";')}
+    assert kinds == {"Close panel": "reader", "A frame": "reader", "Tip": "label"}
+
+
+def test_clear_is_the_word_for_emptying_a_choice():
+    assert rules("action", "Clear") == []
+    assert rules("sentence", "Storage cleared.") == []
+    assert "Clear" in (ROOT / "docs" / "design" / "copy-rules.md").read_text(encoding="utf-8")
+
+
+def test_developer_api_messages_are_exact_and_commented():
+    assert cc.DEVELOPER_API_MESSAGES and all(r.strip() for r in cc.DEVELOPER_API_MESSAGES.values())
+    for text in cc.DEVELOPER_API_MESSAGES:
+        assert cc.check_entries([("api.py", 1, "sentence", text)]) == []
+    assert cc.check_entries([("api.py", 1, "sentence", "A preset needs a name!")]) != []
+    assert cc.check_entries([("api.py", 1, "sentence", "A preset needs a name. Now.")]) != []
+    # nothing the interface can show: the plain-word rules hold for the messages it can send
+    assert not {"There is no such item.", "The video could not be processed."} & set(cc.DEVELOPER_API_MESSAGES)
+
+
+def test_the_interface_has_no_findings():
+    findings = cc.check_entries(cc.extract_entries([ROOT / p for p in cc.DEFAULT_PATHS]))
+    assert not findings, "\n" + "\n".join(f.render() for f in findings)
 
 
 def test_never_words_skip_names_and_paths():
