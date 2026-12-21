@@ -37,6 +37,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
   const shadeL = $("gif-shade-l"), shadeR = $("gif-shade-r"), spanEl = $("gif-span");
   const clocks = { start: $("gif-start-clock"), end: $("gif-end-clock") };
   const lengthEl = $("gif-length");
+  const pic = $("pic");
   const acts = root.querySelector(".acts");
   const sendRoot = root.querySelector("[data-send]");
   const makeBox = root.querySelector("[data-make]");
@@ -137,8 +138,16 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     paint();
   }
 
+  // The length is shown on every paint but said once, when the changes settle (a drag ends, or 500 ms after the last step).
+  let lengthTimer = 0;
+  function sayLength(delay) {
+    clearTimeout(lengthTimer);
+    lengthTimer = setTimeout(() => announce(`${(Math.max(0, span.end - span.start) / 1000).toFixed(1)} seconds`), delay);
+  }
+
   function move(which, value) {
     setSpan(adjustSpan(span, which, value, rules()), which);
+    if (!dragging) sayLength(500);
   }
 
   function preview() {
@@ -179,7 +188,9 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     });
   }
   const endDrag = () => {
+    const wasDragging = dragging;
     dragging = null;
+    if (wasDragging) sayLength(500);
     // Dragging away and back fires no "change"; once that event has had its turn, ask for the exact frame.
     setTimeout(() => { if (previewed) commit(true); }, 0);
   };
@@ -212,6 +223,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     madeVideo.removeAttribute("src");
     madeVideo.load();
     mark.hidden = true;
+    pic.removeAttribute("aria-hidden");
   }
 
   function show(next, message = "") {
@@ -261,6 +273,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
       if (video) { madeVideo.src = url; madeVideo.setAttribute("aria-label", alt); madeVideo.hidden = false; }
       else { madeImage.src = url; madeImage.alt = alt; madeImage.hidden = false; }
       mark.hidden = false;
+      pic.setAttribute("aria-hidden", "true");           // the made piece is the figure now; do not read it twice
       show("made");
       keep("clip", request);                           // recorded in Saved at once; never blocks the buttons
       announce("GIF made");
@@ -334,6 +347,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     },
     leave() {
       active = false;
+      clearTimeout(lengthTimer);
       run++;
       cancel("clip");
       dropMade();
