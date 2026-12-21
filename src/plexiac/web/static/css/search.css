@@ -32,12 +32,14 @@
   .more { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); margin: 0; padding: var(--space-2) 0 var(--space-7); }
   .more .count { font-size: var(--fs-1); color: var(--muted); }
   .empty { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: var(--space-7) var(--space-4); }
-  .none { margin: 0; text-align: center; font-size: var(--fs-4); font-weight: var(--fw-2); }
+  .empty > * { max-width: 100%; }
+  .none { margin: 0; text-align: center; font-size: var(--fs-4); font-weight: var(--fw-2); overflow-wrap: anywhere; }
   @media (pointer: coarse), (max-width: 699.98px) { .lk { min-height: 44px; } }
 
   @media (min-width: 700px) {
     .bar .q { max-width: 560px; }
-    .p-results .sheet { inset-inline: 520px auto; }
+    /* Under the Filter button, but never past the right edge: 380px wide plus a 16px margin must fit. */
+    .p-results .sheet { inset-inline: min(520px, calc(100% - 396px)) auto; max-height: calc(100dvh - 68px - var(--space-4)); }
   }
 
   /* ---- additions the markup needs: the page shell around the mock-up's rules ---- */
@@ -63,7 +65,11 @@
   .seg label input:checked + span { background: var(--raise); color: var(--text); }
   .seg label input:focus-visible + span { outline: 2px solid var(--focus); outline-offset: 2px; }
   @media (pointer: coarse), (max-width: 699.98px) { .seg label span { min-height: 44px; } }
-  .sheet .picks { overflow: auto; min-height: 0; flex: 1 1 auto; }
+  /* The sheet never scrolls itself: its header and footer stay, and the middle (kind, finder, choices) scrolls. */
+  .p-results .sheet { overflow: hidden; }
+  .sheet > header, .sheet > footer { flex: none; }
+  .pane { display: flex; flex-direction: column; gap: var(--space-3); }
+  .sheet .pane { flex: 1 1 auto; min-height: 0; overflow: auto; overscroll-behavior: contain; }
   .picks li[hidden] { display: none; }
   .picks input:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   .filterpage { display: flex; flex-direction: column; gap: var(--space-3); }
