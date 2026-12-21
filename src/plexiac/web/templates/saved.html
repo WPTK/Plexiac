@@ -15,7 +15,7 @@
 </div>
 <p class="more" id="more-wrap">{% if more %}<a class="btn" id="more" href="{{ url('/saved') }}?before={{ more }}">Show more</a>{% endif %}</p>
 {% else %}
-<div class="empty"><p class="none">Nothing saved yet.</p></div>
+<div class="empty"><p class="none">Nothing saved yet.</p><a class="btn" href="{{ url('/') }}">Search</a></div>
 {% endif %}
 <p class="err" id="more-error" role="alert" hidden></p>
 {% endblock %}

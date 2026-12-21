@@ -65,6 +65,9 @@
   .plain .row + .acts, .plain .row + .problem + .acts { margin-top: var(--space-4); }
   .plain .finds + .keys { margin-top: var(--space-5); }
   .plain .sw-list { margin-bottom: var(--space-2); }
+  /* Pause and Resume change the sentence above the button ("Paused." is shorter than "Still reading subtitles."): on a
+     narrow window it keeps room for two lines so the button stays where the finger is. */
+  @media (max-width: 700px) { .status .lead:has(~ .acts #btn-pause) { min-height: 2lh; } }
   @media (pointer: coarse) { .plain .find input { min-height: 44px; } }
 }
 
