@@ -313,3 +313,44 @@ def test_a_piece_whose_title_is_gone_has_no_edit(page_phone, saved_app_url):
     assert page.get_by_role("link", name="Edit").count() == 0
     assert page.locator(".piece .where").inner_text() == "Orphan"
     assert base_of(page) == saved_app_url
+
+
+@pytest.mark.parametrize("size", [PHONE, WIDE], ids=["phone", "wide"])
+def test_a_wide_meme_is_whole_inside_its_tile(browser, saved_app_url, size):
+    """The drawn picture lies inside the tile and keeps the shape of the piece, so no caption is cut off at the sides."""
+    import io
+    import json
+
+    from PIL import Image
+
+    context = browser.new_context(viewport=size, has_touch=size is PHONE, is_mobile=size is PHONE)
+    page = context.new_page()
+    try:
+        start(page, saved_app_url)
+        out = io.BytesIO()
+        Image.new("RGB", (800, 200), "#cc3333").save(out, "PNG")          # 4:1, much wider than the 16:9 tile
+        r = page.request.post(f"{saved_app_url}/api/saved", multipart={
+            "kind": "meme", "title": "Wide", "params": json.dumps({"t": 1, "caption": "a long caption"}),
+            "file": {"name": "w.png", "mimeType": "image/png", "buffer": out.getvalue()}})
+        assert r.status == 201, r.text()
+        piece = r.json()["id"]
+        page.goto(f"{saved_app_url}/saved", wait_until="domcontentloaded")
+        img = page.locator(f"#wall a[href$='/saved/{piece}'] img")
+        img.wait_for()
+        page.wait_for_function("(el) => el.complete && el.naturalWidth > 1", arg=img.element_handle())
+        drawn = img.evaluate("""(el) => {
+          const tile = el.closest('.pic').getBoundingClientRect(), box = el.getBoundingClientRect();
+          const fit = getComputedStyle(el).objectFit, nw = el.naturalWidth, nh = el.naturalHeight;
+          const scale = fit === 'cover' ? Math.max(box.width / nw, box.height / nh) : Math.min(box.width / nw, box.height / nh);
+          const w = nw * scale, h = nh * scale;
+          return { left: box.left + (box.width - w) / 2, top: box.top + (box.height - h) / 2, w, h, nw, nh,
+                   tile: { left: tile.left, top: tile.top, right: tile.right, bottom: tile.bottom } };
+        }""")
+        t = drawn["tile"]
+        assert drawn["left"] >= t["left"] - 1 and drawn["left"] + drawn["w"] <= t["right"] + 1, drawn
+        assert drawn["top"] >= t["top"] - 1 and drawn["top"] + drawn["h"] <= t["bottom"] + 1, drawn
+        assert abs(drawn["w"] / drawn["h"] - 4) < 0.1, "the piece keeps its shape"
+        cells = [c.bounding_box() for c in page.locator("#wall .hit").all()]
+        assert len({(round(b["width"]), round(b["height"])) for b in cells}) == 1, "the tiles stay equal"
+    finally:
+        context.close()

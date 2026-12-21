@@ -4,6 +4,8 @@
   /* ---- the grid ---- */
   /* The box is reserved before the thumbnail arrives, and stays when a piece has none. */
   .p-saved .hit .pic { aspect-ratio: 16 / 9; background: var(--pic); border-radius: 6px; }
+  /* the whole piece in each tile, centred on the tile's own background (the results wall crops, Saved does not) */
+  .p-saved .hit img { object-fit: contain; }
   .p-saved .hit .go { display: block; }
   .p-saved .hit .go:focus-visible { outline-offset: 4px; }
   .p-saved .more { display: flex; justify-content: center; margin: 0; padding: var(--space-2) 0 var(--space-7); }
