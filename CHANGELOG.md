@@ -6,13 +6,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
-### Added
-
-- Optional share links, off by default. With the five **Links** boxes of Settings, Web address filled in, **Copy link**
-  uploads a saved GIF or video, only when you press it, to your own private bucket under a random name and copies the
-  address; a separate Worker (`deploy/links-worker.js`) serves the bucket and Plexiac serves nothing public. It is the one
-  feature that sends a file to an outside service, and only a file you chose to share. Removing a piece, by hand or by
-  the automatic clean-up when Saved is full, ends its link. With nothing set up there is no button and no outgoing request.
+## 2026.12.21.0135ec44d2ba (2026-12-21)
 
 ### Fixed
 
@@ -31,8 +25,6 @@ or see. These are its fixes.
 - A GIF is never shorter than half a second, and near the end of a file the first span keeps its usual length.
 - In a very narrow window (200 % zoom on a small phone) the editor's top bar wraps, so Random can be reached.
 - A very long word in the script, or in "Nothing for ...", wraps instead of running off the screen.
-- The small pictures in the scrubber, the GIF strip and the Strip frames can no longer be picked up and dragged as
-  pictures.
 - **Filter.** With a phone on its side (700 to 899 px wide) the sheet stays inside the window; before, Close and half
   of the Show button were off the right edge. In a short window its top row and its Clear and Show buttons stay in
   view and only the choices scroll. Closing it no longer moves the results up the page in Safari.
@@ -46,6 +38,24 @@ or see. These are its fixes.
 - A new layer of browser tests checks by finger, not by an automated click, that controls stay on screen and on top:
   every page at two phone sizes, and the editor's flows in each mode. An automated click scrolls a control into view
   first, which is how the faults above passed the older tests.
+
+## 2026.12.21.ede0de276c46 (2026-12-21)
+
+### Added
+
+- Optional share links, off by default. With the five **Links** boxes of Settings, Web address filled in, **Copy link**
+  uploads a saved GIF or video, only when you press it, to your own private bucket under a random name and copies the
+  address; a separate Worker (`deploy/links-worker.js`) serves the bucket and Plexiac serves nothing public. It is the one
+  feature that sends a file to an outside service, and only a file you chose to share. Removing a piece, by hand or by
+  the automatic clean-up when Saved is full, ends its link. With nothing set up there is no button and no outgoing request.
+
+### Fixed
+
+- The small pictures in the scrubber, the GIF strip and the Strip frames can no longer be picked up and dragged as
+  pictures.
+
+### Maintenance
+
 - The WebKit test job prints each test's name as it starts, and the two browser jobs have 30 and 35 minutes.
 
 ## 2026.12.21.8658a5ae8b43 (2026-12-21)
