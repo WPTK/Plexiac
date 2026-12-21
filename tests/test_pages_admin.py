@@ -361,7 +361,7 @@ async def test_settings_page_has_every_section_labelled(site):
 
 
 SECTION_FORMS = {
-    "appearance": ({"default_theme": "cobalt", "default_layout": "cards"}, {"default_theme": "cobalt", "default_layout": "cards"}),
+    "appearance": ({"default_theme": "cobalt"}, {"default_theme": "cobalt"}),
     "indexing": ({"slow_at_streams": "2", "pause_at_streams": "4", "slow_readrate": "8", "idle_workers": "3",
                   "crawler_enabled": "1", "pause_on_transcode": "1", "qh_from_0": "22:00", "qh_to_0": "06:00"},
                  {"slow_at_streams": 2, "pause_at_streams": 4, "slow_readrate": 8, "idle_workers": 3, "pause_on_transcode": True,
@@ -402,14 +402,12 @@ async def test_htmx_save_returns_just_the_section(site):
     ("media", "clip_gif", "0", "must be between 1 and 60 seconds"),
     ("media", "tonemap", "neon", "Choose one of the options"),
     ("indexing", "pause_at_streams", "0", "must be between 1 and 50"),
-    ("appearance", "default_theme", "nope", "Choose one of the options"),
 ])
 async def test_bad_values_are_refused_beside_the_field_and_other_values_are_kept(site, section, field, value, message):
     form = dict(SECTION_FORMS[section][0])
     form[field] = value
     other = next(k for k in form if k != field and k != "action")
-    typed = {"search": {"near_distance": "33"}, "media": {"still_height": "444"}, "indexing": {"idle_workers": "5"},
-             "appearance": {"default_layout": "panels"}}[section]
+    typed = {"search": {"near_distance": "33"}, "media": {"still_height": "444"}, "indexing": {"idle_workers": "5"}}[section]
     typed = {k: v for k, v in typed.items() if k != field} or {other: form[other]}
     form.update(typed)
     before = settings.all(site.app.state.con)
@@ -548,3 +546,18 @@ async def test_setup_pages_only_show_what_is_stored(site):
     assert con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall() == before
     for path in ("/setup/libraries/refresh", "/setup/files/test"):
         assert (await c.get(path)).status_code == 405
+
+
+async def test_a_bad_theme_is_refused_beside_the_select_and_nothing_is_stored(site):
+    before = settings.all(site.app.state.con)
+    r = await site.post("/settings/appearance", data={"default_theme": "nope"})
+    assert r.status_code == 200 and "Choose one of the options" in r.text
+    page_ok(r.text)
+    assert settings.all(site.app.state.con) == before
+
+
+async def test_the_appearance_select_offers_every_theme(site):
+    from plexiac.web.themes import THEMES
+    html = (await site.get("/settings")).text
+    for theme in THEMES:
+        assert f'<option value="{theme.id}"' in html, theme.id

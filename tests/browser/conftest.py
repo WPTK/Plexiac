@@ -2,6 +2,9 @@
 
 Browsers are never downloaded here. On a machine with Edge set PLEXIAC_BROWSER_CHANNEL=msedge (or chrome); in CI the
 job installs Chromium and the variable stays unset. Set PLEXIAC_SHOTS to a folder to have `shot()` write PNGs.
+
+PLEXIAC_BROWSER_ENGINE picks the engine: `chromium` (the default) or `webkit`. The channel variable applies to
+chromium only. A test marked `chromium_only("reason")` is skipped under any other engine and the reason is shown.
 """
 from __future__ import annotations
 
@@ -24,10 +27,37 @@ PHONE = {"width": 390, "height": 844}
 WIDE = {"width": 1280, "height": 800}
 
 
+ENGINES = ("chromium", "webkit")
+
+
+def engine_name() -> str:
+    return (os.environ.get("PLEXIAC_BROWSER_ENGINE") or "chromium").strip().lower()
+
+
+def pytest_configure(config):
+    config.addinivalue_line(
+        "markers", "chromium_only(reason): depends on something Chromium-specific; skipped under another engine")
+
+
 def pytest_collection_modifyitems(items):
     for item in items:
         if "tests/browser" in item.nodeid.replace("\\", "/"):
             item.add_marker(pytest.mark.browser)
+        marker = item.get_closest_marker("chromium_only")
+        if marker and engine_name() != "chromium":
+            reason = marker.args[0] if marker.args else marker.kwargs.get("reason", "Chromium only")
+            item.add_marker(pytest.mark.skip(reason=f"chromium only under {engine_name()}: {reason}"))
+
+
+def launch(playwright, **options):
+    """The one place that chooses the engine. The channel (an installed Edge or Chrome) applies to chromium only."""
+    name = engine_name()
+    if name not in ENGINES:   # checked here, so an ordinary unit-test run never trips over a stray variable
+        raise pytest.UsageError(
+            f"PLEXIAC_BROWSER_ENGINE={os.environ.get('PLEXIAC_BROWSER_ENGINE')!r} is not an engine; use one of {', '.join(ENGINES)}")
+    if name == "webkit":
+        return playwright.webkit.launch(**options)
+    return playwright.chromium.launch(channel=os.environ.get("PLEXIAC_BROWSER_CHANNEL") or None, **options)
 
 
 @pytest.fixture(scope="session")
@@ -44,7 +74,6 @@ def serve(data: Path, prepare=None) -> Iterator[str]:
     the setup check is forced to "done" by `demo.demo_app`, which only works on a directory `demo.build` made."""
     import uvicorn
 
-    os.environ["PLEXIAC_DEV"] = "1"   # the component kit page answers only with this set
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]
@@ -110,8 +139,7 @@ def playwright_driver() -> Iterator:
 
 @pytest.fixture(scope="session")
 def browser(playwright_driver) -> Iterator:
-    channel = os.environ.get("PLEXIAC_BROWSER_CHANNEL") or None
-    b = playwright_driver.chromium.launch(channel=channel)
+    b = launch(playwright_driver)
     yield b
     b.close()
 
@@ -119,8 +147,9 @@ def browser(playwright_driver) -> Iterator:
 @pytest.fixture(scope="session")
 def bfcache_browser(playwright_driver) -> Iterator:
     """A browser with the back/forward cache left on (Playwright switches it off by default)."""
-    channel = os.environ.get("PLEXIAC_BROWSER_CHANNEL") or None
-    b = playwright_driver.chromium.launch(channel=channel, ignore_default_args=["--disable-back-forward-cache"])
+    if engine_name() != "chromium":
+        pytest.skip("chromium only: the back/forward cache flag is a Chromium launch argument")
+    b = launch(playwright_driver, ignore_default_args=["--disable-back-forward-cache"])
     yield b
     b.close()
 
@@ -129,12 +158,45 @@ class Guard:
     """Collects console errors and page errors; `check()` fails the test on any (a CSP violation is a console error)."""
 
     def __init__(self, page) -> None:
-        self.problems: list[str] = []
-        page.on("console", lambda m: self.problems.append(f"console {m.type}: {m.text}") if m.type == "error" else None)
+        self.problems: list[str] = []   # tests may read and clear this list
+        self._sources: list[tuple[str, str]] = []   # (problem text, url of the resource the console message is about)
+        self._loads_404: dict[str, int] = {}   # main-frame document responses that answered 404, per URL
+        page.on("console", self._on_console)
+        page.on("response", self._on_response)
         page.on("pageerror", lambda e: self.problems.append(f"page error: {e}"))
 
+    def _on_response(self, response) -> None:
+        request = response.request
+        if request.resource_type == "document" and request.frame.parent_frame is None and response.status == 404:
+            self._loads_404[response.url] = self._loads_404.get(response.url, 0) + 1
+
+    def _on_console(self, message) -> None:
+        if message.type == "error":
+            text = f"console {message.type}: {message.text}"
+            self.problems.append(text)
+            self._sources.append((text, (message.location or {}).get("url", "")))
+
+    def expect_document_404(self, response) -> None:
+        """The page's own document answered 404 on purpose, and every engine logs one console error for each such load
+        (a test that reloads has two). Check the status of the response, then drop at most one console error per 404
+        load of that document, found by URL and not by wording. Any further console error about that URL (a
+        Content-Security-Policy violation on the error page, say) stays in `problems`. At least one must exist."""
+        assert response.status == 404, f"the page answered {response.status}, not 404"
+        allowed = self._loads_404.get(response.url, 0)
+        assert allowed, f"no 404 load of {response.url} was seen"
+        about = [text for text, url in self._sources if url == response.url and text in self.problems]
+        if engine_name() == "chromium":
+            assert about, f"no console error about {response.url} was logged for the 404 document: {self.problems}"
+        elif not about:
+            # WebKit logs the 404 of the page's own document too, but may leave the message's source URL empty.
+            about = [text for text, url in self._sources if not url and text in self.problems]
+        for text in about[:allowed]:
+            self.problems.remove(text)
+
     def check(self) -> None:
-        assert not self.problems, "browser reported problems:\n" + "\n".join(self.problems)
+        where = dict(self._sources)
+        assert not self.problems, "browser reported problems:\n" + "\n".join(
+            f"{text}  [source: {where.get(text) or 'none given'}]" for text in self.problems)
 
 
 def _page(browser, **options) -> Iterator:
@@ -166,3 +228,100 @@ def shot(page, name: str) -> None:
     if folder:
         Path(folder).mkdir(parents=True, exist_ok=True)
         page.screenshot(path=str(Path(folder) / f"{name}.png"))
+
+
+# --- The page list the accessibility, reflow and origin tests share ---------------------------------------
+
+ITEM = 2   # an item the demo build always has
+
+
+class PageCase:
+    """One page, and the steps that bring it to the state worth checking (a dialog open, results listed).
+
+    The page list is not written here. Every `tests/browser/pages_<lane>.py` module defines a list called `CASES`
+    of these objects, and `PAGES` below is the concatenation of all of them, in file-name order. A lane adds its
+    pages by adding or editing its own `pages_*.py` file and touches nothing shared.
+
+        PageCase(name, path, ready=None, act=None, phone_only=False, theme=False)
+
+    name        unique id shown in test names (kebab-case); "error-page" is expected to answer 404
+    path        the URL path and query, starting with "/"; `ITEM` is an item the demo data always has
+    ready       a CSS selector that must be attached before the page counts as loaded (default: no wait)
+    act         a function taking the Playwright page, run after load, that opens a dialog or sheet and waits for it
+    phone_only  true for a state that exists only at phone width (skipped at wide size)
+    theme       true to also run the colour-contrast check in every theme, in light and dark (keep to a few pages)
+    """
+
+    def __init__(self, name: str, path: str, ready: str | None = None, act=None, phone_only: bool = False,
+                 theme: bool = False) -> None:
+        self.name, self.path, self.ready, self.act, self.phone_only, self.theme = name, path, ready, act, phone_only, theme
+
+    def __repr__(self) -> str:
+        return self.name
+
+
+def _gather() -> list[PageCase]:
+    import importlib
+    import pkgutil
+
+    found: list[PageCase] = []
+    for module in sorted(pkgutil.iter_modules([str(Path(__file__).parent)]), key=lambda m: m.name):
+        if module.name.startswith("pages_"):
+            found.extend(importlib.import_module(f"{__package__}.{module.name}").CASES)
+    names = [c.name for c in found]
+    assert found, "no page cases found: every tests/browser/pages_*.py must define CASES, and the axe, reflow, origin and contrast tests need them"
+    assert {"start", "error-page"} <= set(names), f"the start and error-page cases are required, found {sorted(names)}"
+    assert any(c.theme for c in found), "at least one case must set theme=True, or the every-theme contrast test runs nothing"
+    assert len(names) == len(set(names)), f"page names repeat across pages_*.py: {sorted(n for n in names if names.count(n) > 1)}"
+    return found
+
+
+PAGES: list[PageCase] = _gather()
+
+
+def cases(*, phone: bool) -> list:
+    """pytest params for the pages that exist at this width."""
+    return [pytest.param(c, id=c.name) for c in PAGES if phone or not c.phone_only]
+
+
+@pytest.fixture(scope="session")
+def pages_app_url(tmp_path_factory) -> Iterator[str]:
+    """A server of its own for the page-list tests, so "Saved (empty)" really is empty whatever ran before."""
+    data = tmp_path_factory.mktemp("pages-demo") / "data"
+    demo.build(data, episodes=2, limit=6, seconds=5)
+    with serve(data) as url:
+        yield url
+
+
+@contextlib.contextmanager
+def visit(browser, base: str, case: PageCase, *, width: int, height: int, scheme: str = "light", mobile: bool = False,
+          theme: str | None = None) -> Iterator:
+    """Open `case` in a fresh context of the given size and scheme and yield the page once it has settled.
+    Console errors and page errors fail the test when the block ends."""
+    options: dict = {"viewport": {"width": width, "height": height}, "color_scheme": scheme, "device_scale_factor": 1}
+    if mobile:
+        options.update(has_touch=True, is_mobile=True)
+    if theme:
+        # The theme is swapped after the load, which would start colour transitions. Reduced motion switches
+        # transitions off in the shell, so what is measured is the theme's colours and never a frame in between.
+        options.update(reduced_motion="reduce")
+    context = browser.new_context(**options)
+    page = context.new_page()
+    page.set_default_timeout(15_000)
+    guard = Guard(page)
+    page.guard = guard
+    try:
+        page.response = page.goto(base + case.path)
+        page.wait_for_load_state("networkidle")
+        if case.ready:
+            page.locator(case.ready).first.wait_for(state="attached")
+        if theme:
+            page.evaluate("t => { document.documentElement.dataset.theme = t }", theme)
+        if case.act:
+            case.act(page)
+        yield page
+        if case.name == "error-page":
+            guard.expect_document_404(page.response)
+        guard.check()
+    finally:
+        context.close()

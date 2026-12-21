@@ -88,6 +88,26 @@ jobs:
       - run: python -m playwright install --with-deps chromium
       - run: pytest -m browser -q
 
+  webkit:
+    name: browser tests (WebKit)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - run: pip install -e ".[dev,browser]"
+      - run: python -m playwright install --with-deps webkit
+      - name: The same suite in WebKit (tests marked chromium_only are skipped with their reason)
+        env:
+          PLEXIAC_BROWSER_ENGINE: webkit
+        run: pytest -m browser -q -rs
+
   image:
     name: container build
     runs-on: ubuntu-latest

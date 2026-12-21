@@ -114,7 +114,7 @@ async def test_unknown_item_is_a_clean_not_found_page_and_no_item_asks_for_one(e
     r = await client.get(path + "?item=9999&t=0")
     assert r.status_code == 404
     assert r.headers["content-type"].startswith("text/html")
-    assert len(re.findall(r"<h1[ >]", r.text)) == 1 and "Go to Search" in r.text
+    assert len(re.findall(r"<h1[ >]", r.text)) == 1 and "Go to search" in r.text
     r = await client.get(path)
     assert r.status_code == 200 and "Choose a scene first" in r.text and len(re.findall(r"<h1[ >]", r.text)) == 1
 

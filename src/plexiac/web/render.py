@@ -1,7 +1,7 @@
 """Server-side HTML: the Jinja2 environment and the helpers every page uses.
 
 Pages call `render(request, "name.html", **context)`. Templates receive `url(path)` (respects a proxy root path),
-`static(path)` (versioned by query string), `csp_nonce`, the saved default theme and layout, and the nav state.
+`static(path)` (versioned by query string), `csp_nonce`, the household theme, and the nav state.
 """
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
 from plexiac import settings, version
-from plexiac.web.themes import LAYOUT_IDS, LAYOUTS, THEME_IDS, THEMES
+from plexiac.web.themes import THEME_IDS, THEMES
 
 WEB_DIR = Path(__file__).resolve().parent
 TEMPLATES = WEB_DIR / "templates"
@@ -64,7 +64,7 @@ def csp_nonce(request: Request) -> str:
 
 
 def _default(request: Request, name: str, allowed: frozenset[str]) -> str:
-    """The saved default for all devices; falls back to the shipped default when it is unset, unknown or the
+    """The household setting; falls back to the shipped default when it is unset, unknown or the
     database is not available."""
     fallback = settings.DEFAULTS[name]
     con = getattr(request.app.state, "con", None)
@@ -84,9 +84,7 @@ def render(request: Request, template: str, status_code: int = 200, **ctx: Any) 
         "static": lambda path: static_url(request, path),
         "csp_nonce": csp_nonce(request),
         "default_theme": _default(request, "default_theme", THEME_IDS),
-        "default_layout": _default(request, "default_layout", LAYOUT_IDS),
         "themes": THEMES,
-        "layouts": LAYOUTS,
         "app_version": version(),
         "nav": None,
     }

@@ -6,9 +6,6 @@
   {% if s.saved %}<div class="notice notice-ok" role="status">{{ icon("check") }}<div class="notice-body"><span>{{ s.saved }}</span></div></div>{% endif %}
   {% if s.errors %}<div class="notice notice-danger" role="alert">{{ icon("alert") }}<div class="notice-body"><span>Nothing was saved. Fix the fields marked below.</span></div></div>{% endif %}
   <form class="form" method="post" action="{{ url('/settings/' ~ s.id) }}#sec-{{ s.id }}" hx-post="{{ url('/settings/' ~ s.id) }}" hx-target="#sec-{{ s.id }}" hx-swap="outerHTML" novalidate>
-    {% if s.id == "appearance" %}
-    <div class="cluster"><button class="btn" type="button" data-open-appearance aria-haspopup="dialog" aria-controls="appearance">{{ icon("settings") }}Open appearance for this device</button></div>
-    {% endif %}
     {% for f in s.fields %}{{ control(f, s.id) }}{% endfor %}
 
     {% if s.id == "indexing" %}

@@ -1,61 +1,35 @@
-/* Setup, Status and Settings. Only design tokens; no literal colours. */
-@layer layouts {
-  .steps { display: flex; flex-wrap: wrap; gap: var(--space-2) var(--space-3); list-style: none; padding: 0; margin: 0; }
-  .steps li { display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); font-size: var(--step--1); }
-  .steps-n {
-    display: inline-grid; place-items: center; inline-size: 1.75rem; block-size: 1.75rem; border-radius: 50%;
-    border: 1px solid var(--line); font-weight: 650; font-variant-numeric: tabular-nums;
+/* Saved, Status, Settings and setup. Shared pieces (.plain, .row, .picks, .seg, .acts, .field ...) live in app.css.
+   A theme swatch: put data-theme="<id>" on the .chipc span (not the button, so the name keeps the page's colours);
+   the swatch then shows that theme's page colour and accent in the device's light or dark mode. The mock-up's own
+   --c and --a custom properties still override it. */
+@layer components {
+  .plain .progress, .plain progress { display: block; width: 100%; height: 8px; margin-bottom: var(--space-4); accent-color: var(--text); }
+  .plain .facts { list-style: none; margin: var(--space-4) 0; padding: 0; }
+  .plain .facts a { display: inline-flex; align-items: center; min-height: 44px; }
+  .plain details summary { min-height: 44px; display: flex; align-items: center; color: var(--muted); cursor: pointer; }
+  .sw-list label { justify-content: space-between; }
+  input[role="switch"], .picks input[role="switch"] { appearance: none; width: 46px; height: 28px; border-radius: 14px; background: var(--surface);
+    box-shadow: inset 0 0 0 2px var(--muted); position: relative; cursor: pointer; flex: none; margin: 0; }
+  input[role="switch"]::before { content: ""; position: absolute; top: 5px; left: 5px; width: 18px; height: 18px;
+    border-radius: 9px; background: var(--muted); transition: transform .12s; }
+  input[role="switch"]:checked { background: var(--text); box-shadow: none; }
+  input[role="switch"]:checked::before { transform: translateX(18px); background: var(--bg); }
+  .swatches { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3) var(--space-2); }
+  .sw { display: flex; flex-direction: column; gap: var(--space-1); padding: 0; border: 0; background: none; cursor: pointer; text-align: left; }
+  .sw .chipc { display: block; width: 100%; height: 44px; border-radius: var(--radius); background: var(--c, var(--bg));
+    box-shadow: inset 0 0 0 1px var(--line), inset -22px 0 0 0 var(--a, var(--accent)); }
+  .sw .nm { font-size: var(--fs-1); color: var(--muted); }
+  .sw[aria-pressed="true"] .chipc { outline: 3px solid var(--text); outline-offset: 2px; }
+  .sw[aria-pressed="true"] .nm { color: var(--text); font-weight: var(--fw-2); }
+}
+
+@layer utilities {
+  @media (forced-colors: active) {
+    input[role="switch"] { forced-color-adjust: none; background: Canvas; border: 2px solid ButtonText; box-shadow: none; }
+    input[role="switch"]::before { background: ButtonText; top: 3px; left: 3px; }
+    input[role="switch"]:checked { background: Highlight; border-color: Highlight; }
+    input[role="switch"]:checked::before { background: HighlightText; }
+    .sw .chipc { forced-color-adjust: none; outline: 1px solid CanvasText; }
+    .sw[aria-pressed="true"] .chipc { outline-color: Highlight; }
   }
-  .steps li.is-done .steps-n { background: var(--surface); color: var(--text); }
-  .steps li[aria-current="step"] { color: var(--text); font-weight: 650; }
-  .steps li[aria-current="step"] .steps-n { background: var(--accent); color: var(--on-accent); border-color: var(--accent); }
-  .steps-name { display: none; }
-  .steps li[aria-current="step"] .steps-name { display: inline; }
-  @media (min-width: 40rem) { .steps-name { display: inline; } }
-
-  .pin-code {
-    font-size: clamp(2.5rem, 12vw, 4rem); font-weight: 700; letter-spacing: .25em; font-variant-numeric: tabular-nums;
-    padding: var(--space-3) var(--space-4); background: var(--surface); border: 1px solid var(--line);
-    border-radius: var(--radius); text-align: center; max-inline-size: 18rem; margin: 0;
-  }
-  .secret-row { display: flex; gap: var(--space-2); align-items: stretch; }
-  .secret-row .input { flex: 1; min-inline-size: 0; }
-  .unit-row { display: flex; align-items: center; gap: var(--space-2); }
-  .unit-row .input { max-inline-size: 10rem; }
-  .unit { color: var(--muted); }
-
-  .choice {
-    display: flex; gap: var(--space-3); align-items: flex-start; padding: var(--space-3); min-block-size: 44px;
-    border: 1px solid var(--line); border-radius: var(--radius); background: var(--field); cursor: pointer;
-  }
-  .choice:has(input:checked) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-  .choice input { margin-block-start: .25rem; inline-size: 1.25rem; block-size: 1.25rem; accent-color: var(--accent); }
-  .choice-text { display: grid; gap: .1rem; min-inline-size: 0; overflow-wrap: anywhere; }
-  .server { display: grid; gap: var(--space-2); }
-  .h3 { font-size: var(--step-1); }
-
-  .file-results { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-3); }
-  .file-results li { display: grid; gap: .2rem; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-  .file-title { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; justify-content: space-between; }
-  .file-results .tc { overflow-wrap: anywhere; }
-  .mappings .map-row { display: grid; gap: var(--space-2); padding-block: var(--space-2); }
-  .map-row + .map-row { border-block-start: 1px solid var(--hairline); }
-
-  .quiet-row { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-3); align-items: end; padding-block: var(--space-2); }
-  .quiet-row > .check, .quiet-row > p { grid-column: 1 / -1; }
-
-  .settings-section { scroll-margin-block-start: 4.5rem; }
-  .settings-section .form { max-inline-size: 36rem; }
-  .cov { display: grid; gap: var(--space-3); }
-  .cov h3 { display: flex; flex-wrap: wrap; gap: var(--space-2); align-items: center; }
-  .row-help { display: block; font-weight: 400; font-size: var(--step--1); color: var(--muted); }
-  .table th[scope="row"] { text-align: start; }
-  progress { inline-size: 100%; }
-
-  .plain { list-style: none; padding: 0; margin: 0; display: grid; gap: var(--space-2); }
-  .cov-list li { display: grid; gap: .1rem; padding: var(--space-2) 0; border-block-end: 1px solid var(--hairline); }
-  .cov-name { font-weight: 600; }
-  .cov-reason { font-size: var(--step--1); color: var(--muted); }
-  .state { display: grid; gap: var(--space-3); justify-items: start; }
-  #status-live { display: grid; gap: var(--space-4); }
 }
