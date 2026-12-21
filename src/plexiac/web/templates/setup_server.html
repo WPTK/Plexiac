@@ -1,36 +1,31 @@
 {% extends "setup.html" %}
-{% from "_ui.html" import icon %}
-{% block heading %}Choose your Plex server{% endblock %}
+{% block heading %}{% if errors.servers %}Could not reach plex.tv{% elif not servers %}No servers found{% else %}Choose a server{% endif %}{% endblock %}
 {% block step_body %}
 {% if errors.servers %}
-<div class="state state-error">{{ icon("alert", "icon-lg") }}<h2>Could not reach plex.tv</h2><p>{{ errors.servers }}</p>
-  <div class="cluster"><a class="btn btn-primary" href="{{ url('/setup/server') }}">Try again</a><a class="btn" href="{{ url('/setup/connect') }}">Back</a></div></div>
+<p class="problem" role="alert">{{ errors.servers }}</p>
+<div class="acts"><a class="btn main" href="{{ url('/setup/server') }}">Try again</a></div>
 {% elif not servers %}
-<div class="empty">{{ icon("status", "icon-lg") }}<h2>No servers found</h2>
-  <p>Your Plex account has no server that Plexiac can reach. Check that your server is running and signed in to this account.</p>
-  <div class="cluster"><a class="btn btn-primary" href="{{ url('/setup/server') }}">Try again</a><a class="btn" href="{{ url('/setup/connect') }}">Back</a></div></div>
+<div class="acts"><a class="btn main" href="{{ url('/setup/server') }}">Try again</a></div>
 {% else %}
-<form class="form" method="post" action="{{ url('/setup/server') }}">
+<form method="post" action="{{ url('/setup/server') }}">
+  {% if errors.uri %}<p class="problem" id="uri-err" role="alert"><span class="vh">Error: </span>{{ errors.uri }}</p>{% endif %}
+  {% set only = servers|length == 1 and servers[0].choices|length == 1 %}
+  {% if only %}
+  <p class="row"><span>{{ servers[0].name }}</span></p>
+  <input type="hidden" name="uri" value="{{ servers[0].choices[0].uri }}">
+  {% else %}
   <fieldset{% if errors.uri %} aria-describedby="uri-err"{% endif %}>
-    <legend>Servers found</legend>
-    <p class="field-help">Addresses on your own network come first. They are the quickest.</p>
-    {% for s in servers %}
-    <div class="server">
-      <h2 class="h3">{{ s.name }}{% if not s.owned %} <span class="badge">Shared with you</span>{% endif %}</h2>
-      <div class="stack">
-      {% for c in s.choices %}
-        <label class="choice"><input type="radio" name="uri" value="{{ c.uri }}"{% if c.uri == chosen %} checked{% endif %}>
-          <span class="choice-text"><span>{{ c.label }}</span><span class="muted tc">{{ c.uri }}</span></span></label>
-      {% endfor %}
-      </div>
-    </div>
-    {% endfor %}
-    {% if errors.uri %}<p class="field-error" id="uri-err" data-show><span class="visually-hidden">Error: </span>{{ errors.uri }}</p>{% endif %}
+    <legend class="vh">Servers</legend>
+    <ul class="picks">
+      {% for s in servers %}{% for c in s.choices %}
+      <li><label><input type="radio" name="uri" value="{{ c.uri }}"{% if c.uri == chosen %} checked{% endif %}><span>{{ s.name }}{% if not s.owned %} (shared){% endif %}<span class="dim"> {{ c.label }}</span></span></label></li>
+      {% endfor %}{% endfor %}
+    </ul>
   </fieldset>
-  <div class="cluster">
-    <a class="btn" href="{{ url('/setup/connect') }}">Back</a>
+  {% endif %}
+  <div class="acts">
+    <button class="btn main" type="submit">Continue</button>
     {% if errors.uri %}<a class="btn" href="{{ url('/setup/server') }}">Try again</a>{% endif %}
-    <button class="btn btn-primary" type="submit">Use this server</button>
   </div>
 </form>
 {% endif %}

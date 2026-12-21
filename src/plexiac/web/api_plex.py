@@ -145,7 +145,7 @@ async def plex_state(request: Request) -> dict:
 
 @router.delete("/api/plex/server")
 async def disconnect(request: Request) -> dict:
-    """Forget the saved address and token. The index stays. An environment override cannot be cleared here."""
+    """Forget the saved address and token. The index stays."""
     connection.clear(_con(request))
     return connection.state(request.app.state.cfg, _con(request))
 

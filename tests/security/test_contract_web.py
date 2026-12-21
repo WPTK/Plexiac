@@ -47,7 +47,7 @@ def _refuse_plex(request: httpx.Request) -> httpx.Response:
 
 @pytest.fixture
 async def site(tmp_path):
-    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0, "http://192.0.2.10:32400", TOKEN)
+    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0)
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]),
                      plextv_transport=httpx.MockTransport(_refuse_plex), plex_transport=httpx.MockTransport(_refuse_plex))
     async with app.router.lifespan_context(app):

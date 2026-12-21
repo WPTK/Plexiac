@@ -84,7 +84,7 @@ class FakeServer:
 
 @pytest.fixture
 def cfg(tmp_path) -> Config:
-    return Config(tmp_path, tmp_path, "127.0.0.1", 0, None, None)
+    return Config(tmp_path, tmp_path, "127.0.0.1", 0)
 
 
 async def until_idle(crawler: Crawler) -> None:

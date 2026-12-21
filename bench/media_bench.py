@@ -135,8 +135,7 @@ def build_lavfi_context(scratch: Path, seconds: int, runner: Runner) -> list[Tar
 def make_context(scratch: Path, db_path: Path, runner: Runner, media_root: Path | None = None) -> MediaContext:
     """Renders and the cache go to `scratch`; only the index database is read from the real location.
     Item files are found the way the app finds them (`media/paths.py`)."""
-    cfg = Config(data_dir=scratch, media_root=media_root or scratch, host="127.0.0.1", port=1, plex_url=None,
-                 plex_token=None)
+    cfg = Config(data_dir=scratch, media_root=media_root or scratch, host="127.0.0.1", port=1)
 
     def connect() -> sqlite3.Connection:
         return db.connect(db_path)

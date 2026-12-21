@@ -55,7 +55,7 @@ class Stats:
 
 @pytest.fixture
 def cfg(tmp_path) -> Config:
-    return Config(tmp_path, tmp_path, "127.0.0.1", 0, None, None)
+    return Config(tmp_path, tmp_path, "127.0.0.1", 0)
 
 
 @pytest.fixture
@@ -178,24 +178,24 @@ async def test_coverage_counts_and_bucket(env):
 
 async def test_settings_get_and_put(env):
     client, *_ = env
-    assert (await client.get("/api/settings")).json()["idle_workers"] == 2
-    r = await client.put("/api/settings", json={"idle_workers": 4, "quiet_hours": ["22:00-06:00"]})
-    assert r.status_code == 200 and r.json()["idle_workers"] == 4
-    assert (await client.get("/api/settings")).json()["quiet_hours"] == ["22:00-06:00"]
+    assert (await client.get("/api/settings")).json()["reading_pace"] == "normal"
+    r = await client.put("/api/settings", json={"reading_pace": "gentle", "max_cue_span": 4})
+    assert r.status_code == 200 and r.json()["reading_pace"] == "gentle"
+    assert (await client.get("/api/settings")).json()["max_cue_span"] == 4
 
 
 @pytest.mark.parametrize(("body", "fragment"), [
     ({"nonsense": 1}, "not a setting"),
-    ({"idle_workers": "many"}, "expects int"),
-    ({"quiet_hours": ["late"]}, "not a time range"),
-    ({"quiet_hours": "late"}, "expects list"),
+    ({"max_cue_span": "many"}, "expects int"),
+    ({"reading_pace": "late"}, "Gentle, Normal or Fast"),
+    ({"reading_pace": 3}, "expects str"),
     ([1], "JSON object"),
 ])
 async def test_settings_put_rejects_bad_input_and_changes_nothing(env, body, fragment):
     client, *_ = env
     r = await client.put("/api/settings", json=body)
     assert r.status_code in (400, 422) and fragment in r.json()["error"]
-    assert (await client.get("/api/settings")).json()["idle_workers"] == 2
+    assert (await client.get("/api/settings")).json()["reading_pace"] == "normal"
 
 
 async def test_settings_put_not_json(env):

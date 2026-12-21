@@ -20,9 +20,9 @@ def _compose() -> str:
 
 
 def test_media_is_mounted_read_only_and_data_is_not() -> None:
-    mounts = re.findall(r"^\s+- (\$\{PLEXIAC_(?:MEDIA|DATA)[^\n]*)$", _compose(), flags=re.M)
-    media = [m for m in mounts if "PLEXIAC_MEDIA" in m]
-    data = [m for m in mounts if "PLEXIAC_DATA" in m]
+    mounts = re.findall(r"^\s+- (\S+:/(?:media|data)(?::ro)?)$", _compose(), flags=re.M)
+    media = [m for m in mounts if ":/media" in m]
+    data = [m for m in mounts if ":/data" in m]
     assert len(media) == 1 and media[0].endswith(":/media:ro")
     assert len(data) == 1 and data[0].endswith(":/data")
 
@@ -45,20 +45,26 @@ def test_the_default_port_is_bound_to_loopback_only() -> None:
 
 def test_the_image_comes_from_the_project_registry_and_restarts() -> None:
     text = _compose()
-    assert "image: ghcr.io/wptk/plexiac:${PLEXIAC_VERSION:-latest}" in text
+    assert "image: ghcr.io/wptk/plexiac:latest" in text
     assert "restart: unless-stopped" in text
 
 
-def test_every_variable_compose_reads_is_in_the_environment_example() -> None:
-    used = set(re.findall(r"\$\{(PLEXIAC_[A-Z_]+|TZ)[:}?-]", (ROOT / "compose.yaml").read_text(encoding="utf-8")))
-    example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    declared = set(re.findall(r"^([A-Z_]+)=", example, flags=re.M))
-    assert used and used <= declared
+def test_compose_has_no_substitution_no_env_file_and_no_plexiac_variable() -> None:
+    """Issue 87: the four values Docker needs are plain lines; there is no .env; everything else is set in the app."""
+    raw = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    assert "${" not in raw and "$$" not in raw
+    text = _compose()
+    assert "env_file" not in text and "environment:" not in text
+    assert "PLEXIAC_" not in text and not re.search(r"TZ", text)
+    assert not (ROOT / ".env.example").exists() and not (ROOT / ".env").exists()
 
 
-def test_the_environment_example_holds_no_real_secret() -> None:
-    example = (ROOT / ".env.example").read_text(encoding="utf-8")
-    assert not re.search(r"(?i)token|password|secret", "\n".join(ln for ln in example.splitlines() if "=" in ln))
+def test_no_tracked_file_mentions_a_dot_env_file() -> None:
+    tracked = subprocess.run(["git", "grep", "-n", "-I", "-e", r"\.env", "--", ".", ":!.gitignore", ":!tests"],
+                             cwd=ROOT, capture_output=True, text=True)
+    allowed = ("docs/PROJECT_STATE.md",)      # history written before the .env file was removed; the owner's file, not edited here
+    hits = [ln for ln in tracked.stdout.splitlines() if not ln.startswith(allowed)]
+    assert hits == [], hits
 
 
 def _changelog(*args: str) -> subprocess.CompletedProcess[str]:

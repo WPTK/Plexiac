@@ -27,7 +27,7 @@ if (pin) {
     try {
       const result = await fetchJSON(`${root}api/plex/pin/${encodeURIComponent(pin.dataset.pinId)}`, { key: "pin", retries: 0 });
       if (result.done) {
-        if (status) status.textContent = "Signed in. Moving on.";
+        if (status) status.textContent = "Signed in.";
         location.assign(pin.dataset.next);
         return;
       }
@@ -50,7 +50,7 @@ if (sync) {
       if (!result.sync.running) { location.reload(); return; }
       const libs = await fetchJSON(`${root}api/libraries`, { key: "libs", retries: 0 });
       const found = libs.libraries.reduce((n, l) => n + l.items, 0);
-      if (count) count.textContent = `${found} titles found so far`;
+      if (count) count.textContent = `${found} titles found`;
     } catch (error) {
       if (error.aborted) return;
     }

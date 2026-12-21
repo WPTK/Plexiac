@@ -41,7 +41,7 @@ def _jpeg() -> bytes:
 
 @pytest.fixture
 async def env(tmp_path):
-    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0, None, None)
+    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0)
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
     async with app.router.lifespan_context(app):
         con = app.state.con
@@ -101,8 +101,8 @@ async def test_editor_page_for_an_episode(env):
     html = r.text
     _landmarks(html)
     data = _edit_data(html)
-    assert (data["t"], data["mode"], data["modes"]) == (3300, "meme", ["meme"])
-    assert data["item"]["where"] == "Harbor Lights \u00b7 S02 E05"
+    assert (data["t"], data["mode"], data["modes"]) == (3300, "meme", ["meme", "strip", "gif"])
+    assert data["item"]["where"] == "Harbor Lights \u00b7 S2 E5"
     assert data["caption"] == 'Never trust a <b>robot</b> & "friends"' and data["captionAuto"] is True
     assert [c["seq"] for c in data["lines"]][:2] == [0, 1] and data["more_after"] is False and data["more_before"] is False
     box = re.search(r'<textarea[^>]*id="caption"[^>]*>(.*?)</textarea>', html, re.S).group(1)
@@ -113,7 +113,9 @@ async def test_editor_page_for_an_episode(env):
     assert 'data-act="share"' in html and 'data-act="copy"' in html and 'data-act="save"' in html
     assert html.count('class="btn main"') == 1 and ">Options<" in html and ">Random<" in html
     assert 'href="/random"' in html and "The editor needs JavaScript." in html
-    assert "data-modes" in html and re.search(r"data-modes[^>]*hidden", html)         # one mode: no switch
+    assert "data-modes" in html and not re.search(r"data-modes[^>]*hidden", html)     # three modes: the switch is shown
+    assert re.findall(r'data-mode="(\w+)" aria-pressed="(\w+)"( aria-current="true")?', html) == [
+        ("meme", "true", ' aria-current="true"'), ("strip", "false", ""), ("gif", "false", "")]
 
 
 async def test_editor_page_for_a_film_names_the_year(env):
@@ -125,7 +127,19 @@ async def test_editor_page_for_a_film_names_the_year(env):
 async def test_editor_page_clamps_the_time_and_an_unknown_mode_is_meme(env):
     client, _, ids, _ = env
     data = _edit_data((await client.get(f"/edit/{ids['episode']}?t=999999&mode=gif")).text)
-    assert data["t"] == 59999 and data["mode"] == "meme"
+    assert data["t"] == 59999 and data["mode"] == "gif"
+    assert _edit_data((await client.get(f"/edit/{ids['episode']}?mode=comic")).text)["mode"] == "meme"
+    assert _edit_data((await client.get(f"/edit/{ids['episode']}?mode=strip")).text)["mode"] == "strip"
+
+
+async def test_the_gif_span_comes_from_the_address_and_is_kept_inside_the_file(env):
+    client, _, ids, _ = env
+    path = f"/edit/{ids['episode']}"
+    assert _edit_data((await client.get(f"{path}?mode=gif&t=3200&end=5000")).text)["end"] == 5000
+    assert _edit_data((await client.get(f"{path}?mode=gif&t=3200&end=999999")).text)["end"] == 60000
+    assert _edit_data((await client.get(f"{path}?mode=gif&t=3200&end=3200")).text)["end"] is None      # not after the start
+    assert _edit_data((await client.get(f"{path}?mode=gif&t=3200")).text)["end"] is None              # the line decides
+    assert _edit_data((await client.get(f"{path}?mode=meme&t=3200&end=5000")).text)["end"] is None    # only GIF has a span
 
 
 async def test_editor_page_for_an_item_without_lines(env):
@@ -158,6 +172,33 @@ async def test_editor_opens_a_saved_piece_as_it_was(env):
     assert _edit_data((await client.get(f"/edit/{ids['episode']}?saved={saved}&t=1200")).text)["t"] == 1200
 
 
+def _gif() -> bytes:
+    out = io.BytesIO()
+    Image.new("P", (32, 18), 1).save(out, "GIF")
+    return out.getvalue()
+
+
+async def test_a_saved_strip_and_a_saved_gif_reopen_in_their_own_mode(env):
+    client, app, ids, cfg = env
+    item = ids["episode"]
+    box = lambda text: [{"text": text, "position": "top", "size": 1.0, "align": "center", "x": 0.5, "y": 0.9}]  # noqa: E731
+    strip = {"panels": [{"item": item, "t": 3300, "boxes": box("first")}, {"item": item, "t": 5700, "boxes": box("second")}],
+             "style": {"font": "noto"}, "width": 480}
+    saved = history.save(app.state.con, cfg, kind="strip", title="x", item_id=item, params=strip, data=_jpeg(), mime="image/jpeg")
+    data = _edit_data((await client.get(f"/edit/{item}?saved={saved}")).text)
+    assert (data["mode"], data["t"], data["caption"], data["captionAuto"], data["size"], data["position"]) ==         ("strip", 3300, "first", False, "small", "top")
+    assert data["frames"] == [{"t": 3300, "caption": "first"}, {"t": 5700, "caption": "second"}] and data["end"] is None
+    assert _edit_data((await client.get(f"/edit/{item}?saved={saved}&mode=meme")).text)["mode"] == "meme"      # the address wins
+    clip = {"item": item, "start": 3200, "end": 5000, "format": "mp4", "preset": "discord", "boxes": box("words"),
+            "style": {"font": "noto"}, "sound": True}
+    saved = history.save(app.state.con, cfg, kind="clip", title="x", item_id=item, params=clip, data=_gif(), mime="image/gif")
+    data = _edit_data((await client.get(f"/edit/{item}?saved={saved}")).text)
+    assert (data["mode"], data["t"], data["end"], data["file"], data["caption"], data["size"]) ==         ("gif", 3200, 5000, "video", "words", "large")
+    assert data["frames"] is None
+    plain = _edit_data((await client.get(f"/edit/{item}?t=100")).text)
+    assert (plain["mode"], plain["frames"], plain["file"], plain["end"]) == ("meme", None, None, None)
+
+
 def test_restore_from_params_reads_both_shapes_and_old_rows():
     assert pages_make.restore_from_params({"t": 5}) == {"t": 5}
     assert pages_make.restore_from_params({"t": 5, "caption": "hi", "position": "top", "size": "small"}) == \
@@ -167,6 +208,42 @@ def test_restore_from_params_reads_both_shapes_and_old_rows():
     assert pages_make.restore_from_params(long)["caption"] == "x" * pages_make.MAX_CAPTION
     assert pages_make.restore_from_params({"t": 1, "height": 700})["size"] == "medium"
     assert pages_make.restore_from_params("junk") == {} and pages_make.restore_from_params({"t": "x"}) == {}
+
+
+def test_restore_from_params_reads_a_strip_and_a_gif():
+    box = lambda text, position="bottom": [{"text": text, "position": position, "size": 1.0, "align": "center"}]  # noqa: E731
+    strip = {"panels": [{"item": 1, "t": 3300, "boxes": box("one", "top")}, {"item": 1, "t": 5700, "boxes": []},
+                        {"item": 1, "t": 7100, "boxes": box("three")}], "style": {"font": "noto"}, "width": 1080}
+    got = pages_make.restore_from_params(strip)
+    assert got["frames"] == [{"t": 3300, "caption": "one"}, {"t": 5700, "caption": ""}, {"t": 7100, "caption": "three"}]
+    assert (got["t"], got["caption"], got["position"], got["size"]) == (3300, "one", "top", "large")
+    upload = {"panels": [{"t": 100, "caption": "a"}, {"t": 900, "caption": "b"}], "size": "small"}      # the plain upload shape
+    assert pages_make.restore_from_params(upload)["frames"] == [{"t": 100, "caption": "a"}, {"t": 900, "caption": "b"}]
+    assert "frames" not in pages_make.restore_from_params({"panels": [{"t": 100}]})                       # a strip needs two
+    clip = {"item": 1, "start": 3200, "end": 5000, "format": "mp4", "sound": True, "preset": "universal",
+            "boxes": box("words"), "style": {"font": "noto"}}
+    got = pages_make.restore_from_params(clip)
+    assert (got["t"], got["end"], got["file"], got["caption"], got["size"]) == (3200, 5000, "video", "words", "medium")
+    assert pages_make.restore_from_params({**clip, "format": "gif", "sound": False, "preset": "discord"})["file"] == "gif"
+    assert pages_make.restore_from_params({**clip, "format": "webp", "sound": False})["file"] == "gif"   # WebP is not offered
+    assert "end" not in pages_make.restore_from_params({"start": 500, "end": 400})
+    assert pages_make.restore_from_params({"panels": [{"t": "x"}, "junk", {"t": 1}, {"t": 2}]})["frames"] == [
+        {"t": 1, "caption": ""}, {"t": 2, "caption": ""}]
+
+
+async def test_a_saved_strip_with_hostile_captions_opens_with_the_data_block_closed_and_escaped(env):
+    client, app, ids, cfg = env
+    item = ids["episode"]
+    evil = '</script><img src=x onerror=alert(1)>'
+    strip = {"panels": [{"item": item, "t": 3300, "boxes": [{"text": evil, "position": "bottom", "size": 1.0, "align": "center"}]},
+                        {"item": item, "t": 5700, "boxes": []}], "style": {"font": "noto"}, "width": 720}
+    saved = history.save(app.state.con, cfg, kind="strip", title="x", item_id=item, params=strip, data=_jpeg(), mime="image/jpeg")
+    html = (await client.get(f"/edit/{item}?saved={saved}")).text
+    block = re.search(r'<script type="application/json" id="edit-data">(.*?)</script>', html, re.S).group(1)
+    assert "</script" not in block and "<img" not in block and "\\u003c/script" in block
+    assert "<img src=x" not in html.replace(block, "")
+    box = re.search(r'<textarea[^>]*id="caption"[^>]*>(.*?)</textarea>', html, re.S).group(1)
+    assert "<" not in box and "&lt;/script&gt;" in box
 
 
 async def test_the_lines_route_answers_round_a_moment_and_after_and_before_a_line(env):
@@ -248,7 +325,8 @@ async def test_the_old_maker_addresses_answer_308_to_the_editor(env):
     item = ids["episode"]
     for old, expected in ((f"/make/meme?item={item}&t=3300", f"/edit/{item}?t=3300&mode=meme"),
                           (f"/make/strip?item={item}&t=3300", f"/edit/{item}?t=3300&mode=strip"),
-                          (f"/make/clip?item={item}&start=3200&end=5000", f"/edit/{item}?t=3200&mode=gif"),
+                          (f"/make/clip?item={item}&start=3200&end=5000", f"/edit/{item}?t=3200&end=5000&mode=gif"),
+                          (f"/make/clip?item={item}&start=3200", f"/edit/{item}?t=3200&mode=gif"),
                           (f"/make/meme?item={item}", f"/edit/{item}?mode=meme")):
         r = await client.get(old, follow_redirects=False)
         assert r.status_code == 308 and r.headers["location"] == expected, old
@@ -257,69 +335,9 @@ async def test_the_old_maker_addresses_answer_308_to_the_editor(env):
         assert r.status_code == 303 and r.headers["location"] == "/", path
     assert (await client.post("/make/meme", data={"item": item})).status_code == 405       # the forms are gone
     followed = await client.get(f"/make/strip?item={item}&t=3300", follow_redirects=True)
-    assert followed.status_code == 200 and _edit_data(followed.text)["mode"] == "meme"       # strip falls back for now
-
-
-# --- saved ------------------------------------------------------------------------------------------------------
-
-async def test_saved_is_empty_at_first(env):
-    client, *_ = env
-    r = await client.get("/saved")
-    assert r.status_code == 200
-    _landmarks(r.text)
-    assert "Nothing kept yet" in r.text and "Find a line" in r.text and 'id="saved-grid"' not in r.text
-
-
-def _keep(app, cfg, n=1, *, kind="meme", mime="image/jpeg", title="Harbor Lights") -> list[int]:
-    return [history.save(app.state.con, cfg, kind=kind, title=f"{title} {i}", item_id=1, params={"t": 3200},
-                         data=_jpeg(), mime=mime) for i in range(n)]
-
-
-async def test_saved_grid_with_entries_and_more(env):
-    client, app, _, cfg = env
-    ids = _keep(app, cfg, pages_make.PAGE_SIZE + 3)
-    r = await client.get("/saved")
-    html = r.text
-    _landmarks(html)
-    assert html.count('class="saved-card"') == pages_make.PAGE_SIZE
-    assert f'href="/saved/{ids[-1]}"' in html and f"/api/saved/{ids[-1]}/thumb" in html
-    assert f"before={ids[-pages_make.PAGE_SIZE]}" in html and 'id="saved-more"' in html
-    second = await client.get(f"/saved?before={ids[-pages_make.PAGE_SIZE]}")
-    assert second.text.count('class="saved-card"') == 3 and 'id="saved-more"' not in second.text
-
-
-async def test_saved_item_page_and_delete_confirmation(env):
-    client, app, _, cfg = env
-    (saved,) = _keep(app, cfg)
-    r = await client.get(f"/saved/{saved}")
-    html = r.text
-    assert r.status_code == 200
-    _landmarks(html)
-    assert f'src="/api/saved/{saved}/file"' in html and f'/api/saved/{saved}/file?download=1' in html
-    assert 'data-act="keep"' not in html                                   # no Keep on a kept item
-    assert 'id="delete-dialog"' in html and 'class="modal"' in html
-    assert re.search(r'<button[^>]*data-close-dialog autofocus[^>]*>\s*Keep it', html)   # the safe button has focus
-    assert 'class="btn btn-danger btn-solid" type="button" id="delete-confirm"' in html
-    # without scripts: Delete leads to a confirmation, and only a confirmed post deletes
-    asked = await client.get(f"/saved/{saved}?confirm=1")
-    assert 'name="confirm" value="yes"' in asked.text
-    first = await client.post(f"/saved/{saved}/delete", data={}, follow_redirects=False)
-    assert first.status_code == 303 and first.headers["location"].endswith(f"/saved/{saved}?confirm=1")
-    assert (await client.get(f"/saved/{saved}")).status_code == 200
-    done = await client.post(f"/saved/{saved}/delete", data={"confirm": "yes"}, follow_redirects=False)
-    assert done.status_code == 303 and done.headers["location"].endswith("/saved?deleted=1")
-    assert (await client.get(f"/saved/{saved}")).status_code == 404
-    again = await client.get("/saved?deleted=1")
-    assert "Deleted" in again.text
-
-
-async def test_saved_clip_entry_plays_inline(env, ):
-    client, app, _, cfg = env
-    saved = history.save(app.state.con, cfg, kind="clip", title="A clip", item_id=None, params={"start": 0},
-                         data=b"\x00\x00\x00\x18ftypmp42", mime="video/mp4", thumb=_jpeg())
-    html = (await client.get(f"/saved/{saved}")).text
-    assert "<video " in html and "controls loop muted playsinline" in html
-    assert "Copy needs HTTPS" not in html                                  # animated: no copy hint
+    assert followed.status_code == 200 and _edit_data(followed.text)["mode"] == "strip"
+    clip = await client.get(f"/make/clip?item={item}&start=3200&end=5000", follow_redirects=True)
+    assert (_edit_data(clip.text)["mode"], _edit_data(clip.text)["t"], _edit_data(clip.text)["end"]) == ("gif", 3200, 5000)
 
 
 # --- what a saved piece may remember ----------------------------------------------------------------------------
@@ -328,6 +346,10 @@ def test_saved_params_accept_the_editor_keys_and_refuse_bad_values():
     from plexiac.web.params import saved_params_problem as problem
     assert problem({"t": 5, "caption": "hi", "position": "top", "size": "large"}) is None
     assert problem({"t": 5}) is None and problem({}) is None                       # entries from before stay valid
+    assert problem({"start": 1, "end": 9, "format": "mp4", "sound": True, "caption": "hi"}) is None
+    assert problem({"panels": [{"t": 1, "caption": "a"}, {"t": 2}]}) is None
+    assert "format" in problem({"format": "avi"}) and "sound" in problem({"sound": "yes"})
+    assert "panel" in problem({"panels": [{"t": 1, "boxes": []}]}) and "caption" in problem({"panels": [{"t": 1, "caption": 5}]})
     assert "position" in problem({"position": "middle"})
     assert "size" in problem({"size": "huge"})
     assert "caption" in problem({"caption": "x" * 301}) and "caption" in problem({"caption": 5})

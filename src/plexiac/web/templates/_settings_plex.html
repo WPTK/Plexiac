@@ -1,19 +1,10 @@
-{% from "_ui.html" import icon %}
-<section class="section settings-section" id="sec-plex" aria-labelledby="h-plex">
-  <h2 id="h-plex">{{ s.title }}</h2>
-  <p class="muted">{{ s.intro }}</p>
+<section id="sec-plex" aria-labelledby="h-plex">
+  <h2 id="h-plex">Plex</h2>
   {% if s.plex.configured %}
-  <dl class="keys">
-    <dt>Server</dt><dd>{{ s.plex.server_name or "Connected" }}</dd>
-    {% if s.plex.version %}<dt>Plex version</dt><dd class="tc">{{ s.plex.version }}</dd>{% endif %}
-    <dt>Set up through</dt><dd>{{ "Settings given when Plexiac was started" if s.plex.source == "environment" else "Sign in or the address and token you entered" }}</dd>
-  </dl>
-  <div class="cluster">
-    <a class="btn" href="{{ url('/setup/connect') }}">Reconnect</a>
-    {% if s.plex.source != "environment" %}<button class="btn btn-danger" type="button" data-open-dialog="#disconnect">Disconnect</button>{% endif %}
+  <div class="row"><span>{{ s.plex.server_name or "Connected" }}</span>
+    <form method="post" action="{{ url('/settings/plex/disconnect') }}"><button class="btn" id="change-plex" type="submit">Change</button></form>
   </div>
-  {% if s.plex.source == "environment" %}<p class="field-help">This connection is set where Plexiac is started, so it cannot be disconnected here.</p>{% endif %}
   {% else %}
-  <div class="empty">{{ icon("status", "icon-lg") }}<h3>Not connected</h3><p>Plexiac needs a Plex server to read.</p><a class="btn btn-primary" href="{{ url('/setup/connect') }}">Connect to Plex</a></div>
+  <div class="row"><span>Not connected</span><a class="btn" href="{{ url('/setup/connect') }}">Connect</a></div>
   {% endif %}
 </section>

@@ -228,3 +228,17 @@ class PlexClient:
             out.append({"rating_key": str(m.get("ratingKey")), "state": (m.get("Player") or {}).get("state"),
                         "transcode": decision == "transcode", "video_decision": decision})
         return out
+
+    async def host_cpu(self) -> float | None:
+        """Processor use of the machine Plex runs on, in percent: the mean of the last three samples of the server's
+        own resource statistics. None when the server returns no samples."""
+        return parse_host_cpu(await self._get("/statistics/resources", timespan=6))
+
+
+def parse_host_cpu(box: dict) -> float | None:
+    """`MediaContainer` of GET /statistics/resources: StatisticsResources is a list of samples, each with `at` (a
+    time) and `hostCpuUtilization` (percent). Samples without a number are skipped."""
+    samples = [m for m in box.get("StatisticsResources") or [] if isinstance(m.get("hostCpuUtilization"), int | float)]
+    samples.sort(key=lambda m: m.get("at") or 0)
+    last = [float(m["hostCpuUtilization"]) for m in samples[-3:]]
+    return sum(last) / len(last) if last else None

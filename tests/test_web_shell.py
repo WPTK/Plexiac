@@ -26,7 +26,7 @@ class IdleCrawler:
 
 @pytest.fixture
 async def env(tmp_path):
-    cfg = Config(tmp_path, tmp_path, "127.0.0.1", 0, None, None)
+    cfg = Config(tmp_path, tmp_path, "127.0.0.1", 0)
     app = create_app(cfg, crawler=IdleCrawler(), searcher_factory=lambda con: None, client_factory=lambda: None)
     async with app.router.lifespan_context(app):
         transport = httpx.ASGITransport(app=app)

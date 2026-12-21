@@ -59,8 +59,7 @@ def resolve(row: sqlite3.Row) -> Path | None:
 def ctx_of(con: sqlite3.Connection, runner: Runner) -> MediaContext:
     """A context on the same database file as `con`."""
     db_path = Path(con.execute("PRAGMA database_list").fetchone()["file"])
-    cfg = Config(data_dir=db_path.parent, media_root=db_path.parent, host="127.0.0.1", port=1, plex_url=None,
-                 plex_token=None)
+    cfg = Config(data_dir=db_path.parent, media_root=db_path.parent, host="127.0.0.1", port=1)
 
     def connect() -> sqlite3.Connection:
         return db.connect(db_path)

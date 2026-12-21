@@ -217,7 +217,7 @@ def make_ctx(tmp_path: Path, source: Path, *, runner: Runner | None = None, dv5_
                 (json.dumps({"file": str(source)}),))
     settings.set(con, "auto_crop", False)
     con.close()
-    cfg = Config(data_dir=tmp_path, media_root=source.parent, host="127.0.0.1", port=1, plex_url=None, plex_token=None)
+    cfg = Config(data_dir=tmp_path, media_root=source.parent, host="127.0.0.1", port=1)
 
     def connect() -> sqlite3.Connection:
         return db.connect(db_path)

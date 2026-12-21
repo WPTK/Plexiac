@@ -40,7 +40,7 @@ def make_ctx(tmp_path: Path, source: Path | None, runner: Runner | None = None, 
     con.execute("INSERT INTO item(id, rating_key, library_id, kind, title, duration_ms, media) "
                 "VALUES (1, '1', 1, 'movie', 't', 8000, ?)", (json.dumps({"file": str(source)} if source else {}),))
     con.close()
-    cfg = Config(data_dir=tmp_path, media_root=tmp_path, host="127.0.0.1", port=1, plex_url=None, plex_token=None)
+    cfg = Config(data_dir=tmp_path, media_root=tmp_path, host="127.0.0.1", port=1)
 
     def connect() -> sqlite3.Connection:
         con = db.connect(db_path)

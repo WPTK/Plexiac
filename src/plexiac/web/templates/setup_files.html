@@ -1,30 +1,47 @@
 {% extends "setup.html" %}
-{% from "_ui.html" import icon %}
-{% from "_settings_fields.html" import mappings, file_results %}
+{% macro problem(id, msg) -%}
+{% if msg %}<p class="problem" id="{{ id }}"><span class="vh">Error: </span>{{ msg }}</p>{% endif %}
+{%- endmacro %}
 {% block heading %}Check the files{% endblock %}
 {% block step_body %}
-<p class="muted">Plexiac opens one video from each library to see whether it can reach your files. Media is only ever read; nothing is changed, moved or deleted.</p>
 {% if not has_libraries and not row_errors %}
-<div class="empty">{{ icon("image", "icon-lg") }}<h2>No libraries to check</h2><p>Turn on at least one library first.</p><a class="btn" href="{{ url('/setup/libraries') }}">Back to libraries</a></div>
+<p class="note">No libraries are turned on.</p>
+<div class="acts"><a class="btn main" href="{{ url('/setup/libraries') }}">Choose libraries</a></div>
 {% elif not results and not row_errors %}
-<div class="empty">{{ icon("image", "icon-lg") }}<h2>Not checked yet</h2><p>Press Test the files to open one video from each library.</p>
-  <form class="cluster" method="post" action="{{ url('/setup/files/test') }}"><a class="btn" href="{{ url('/setup/libraries') }}">Back</a><button class="btn btn-primary" type="submit">Test the files</button></form></div>
+<form class="acts" method="post" action="{{ url('/setup/files/test') }}"><button class="btn main" type="submit">Test files</button></form>
 {% else %}
-{% if results %}{{ file_results(results) }}{% endif %}
+{% if results %}
+<ul class="facts finds">
+  {% for r in results %}
+  <li><span class="who">{{ r.title }}{% if r.file %} <span class="dim num">{{ r.file }}</span>{% endif %}</span><span class="why{% if r.readable %} ok{% endif %}">{{ "Can open" if r.readable else "Cannot open" }}</span></li>
+  {% endfor %}
+</ul>
+{% endif %}
 {% if all_ok %}
-<div class="notice notice-ok" role="status">{{ icon("check") }}<div class="notice-body"><span class="notice-title">All files can be opened</span></div></div>
-<form class="cluster" method="post" action="{{ url('/setup/files/test') }}"><a class="btn" href="{{ url('/setup/libraries') }}">Back</a><button class="btn" type="submit">Test again</button><a class="btn btn-primary" href="{{ url('/setup/start') }}">Continue</a></form>
+<div class="acts"><a class="btn main" href="{{ url('/setup/start') }}">Continue</a>
+  <form method="post" action="{{ url('/setup/files/test') }}"><button class="btn" type="submit">Test again</button></form></div>
 {% else %}
-{% if results %}<div class="notice notice-warn" role="status">{{ icon("alert") }}<div class="notice-body"><span class="notice-title">Some files cannot be opened</span><span>Plex and this machine may call the same folder by different names. Tell Plexiac how they match, then test again.</span></div></div>{% endif %}
-<form class="form" method="post" action="{{ url('/setup/files') }}">
-  {{ mappings(rows, row_errors, suggest, "setup") }}
-  <div class="cluster">
-    <a class="btn" href="{{ url('/setup/libraries') }}">Back</a>
-    <button class="btn btn-primary" type="submit">Save and test again</button>
+<form method="post" action="{{ url('/setup/files') }}">
+  {% set all_rows = rows + [{"plex": suggest, "local": "", "remove": false}] %}
+  {% for r in all_rows %}
+  {% set i = loop.index0 %}
+  {% set e = row_errors.get(i, {}) %}
+  <div class="map-row">
+    <label class="field"><span>Folder in Plex</span>
+      <input id="setup-plex-{{ i }}" name="map_plex_{{ i }}" type="text" value="{{ r.plex }}" placeholder="/data/tv" autocomplete="off" spellcheck="false"{% if e.plex %} aria-invalid="true" aria-describedby="setup-plex-{{ i }}-err"{% endif %}></label>
+    {{ problem("setup-plex-" ~ i ~ "-err", e.plex) }}
+    <label class="field"><span>Folder here</span>
+      <input id="setup-local-{{ i }}" name="map_local_{{ i }}" type="text" value="{{ r.local }}" placeholder="/media/tv" autocomplete="off" spellcheck="false"{% if e.local %} aria-invalid="true" aria-describedby="setup-local-{{ i }}-err"{% endif %}></label>
+    {{ problem("setup-local-" ~ i ~ "-err", e.local) }}
+    {% if not loop.last %}<label class="pick"><input type="checkbox" name="map_remove_{{ i }}" value="1"{% if r.remove %} checked{% endif %}><span>Remove this pair</span></label>{% endif %}
+  </div>
+  {% endfor %}
+  <div class="acts">
+    <button class="btn main" type="submit">Save and test</button>
     <button class="btn" type="submit" formaction="{{ url('/setup/files/test') }}">Test again</button>
   </div>
 </form>
-<p><a class="btn btn-link" href="{{ url('/setup/start') }}">Continue without fixing this</a></p>
+<p class="acts"><a class="btn quiet" href="{{ url('/setup/start') }}">Continue anyway</a></p>
 {% endif %}
 {% endif %}
 {% endblock %}

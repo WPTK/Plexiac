@@ -1,0 +1,33 @@
+<dl class="keys">
+  <dt>Reading</dt><dd>{{ indexer.title }}{% if indexer.reason %}. {{ indexer.reason }}{% endif %}</dd>
+  <dt>Current</dt><dd>{% if current %}{{ current }}{% else %}Nothing{% endif %}</dd>
+  {% if rate is not none %}<dt>Speed</dt><dd class="num">{{ rate }} titles a minute</dd>{% endif %}
+  {% if sync.running %}<dt>Sync</dt><dd>Running</dd>
+  {% elif sync.error %}<dt>Sync</dt><dd>{{ sync.error }}</dd>
+  {% elif synced_libraries %}<dt>Sync</dt><dd>{{ synced_libraries }} {{ "library" if synced_libraries == 1 else "libraries" }} read</dd>{% endif %}
+  <dt>Search</dt><dd>{% if search_ready %}Ready{% else %}Starting{% endif %}</dd>
+  <dt>Frames</dt><dd>{% if media_ready %}Ready{% else %}Starting{% endif %}</dd>
+  {% if encoder %}<dt>Making</dt><dd class="num">{{ encoder.running }} running, {{ encoder.waiting }} waiting</dd>{% endif %}
+  {% if cache %}<dt>Cache</dt><dd class="num">{{ cache.used }} of {{ cache.cap }}, {{ cache.entries }} {{ "frame" if cache.entries == "1" else "frames" }}</dd>{% endif %}
+  {% if saved %}<dt>Saved</dt><dd class="num">{{ saved.used }} of {{ saved.cap }}, {{ saved.entries }} saved</dd>{% endif %}
+</dl>
+<div class="acts">
+  {% if not sync.running %}<form method="post" action="{{ url('/status/sync') }}" hx-post="{{ url('/status/sync') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-sync" type="submit">Sync libraries</button></form>{% endif %}
+  {% if cache %}<form method="post" action="{{ url('/status/cache/clear') }}" hx-post="{{ url('/status/cache/clear') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-clear" type="submit">Empty cache</button></form>{% endif %}
+</div>
+{% if sync.error or error_count or failed %}
+<h2>Failed</h2>
+{% if sync.error %}<p class="problem">{{ sync.error }}</p>{% endif %}
+{% if error_count %}<p>{{ error_count }} unexpected {{ "problem" if error_count == 1 else "problems" }} since start.</p>{% endif %}
+{% if failed %}
+<ul class="facts finds">
+  {% for f in failed %}<li><span class="who">{{ f.name }}{% if f.episode %} <span class="num">{{ f.episode }}</span>{% endif %}{% if f.sub %} <span class="dim">{{ f.sub }}</span>{% endif %}</span>{% if f.reason %}<span class="why">{{ f.reason }}</span>{% endif %}</li>{% endfor %}
+</ul>
+{% endif %}
+{% endif %}
+<dl class="keys">
+  <dt>Plexiac</dt><dd class="num">{{ version.app }}</dd>
+  <dt>Python</dt><dd class="num">{{ version.python }}</dd>
+  <dt>SQLite</dt><dd class="num">{{ version.sqlite }}</dd>
+  <dt>FFmpeg</dt><dd class="num">{% if version.ffmpeg and version.ffmpeg.available %}{{ version.ffmpeg.version or "found" }}{% else %}Not found{% endif %}</dd>
+</dl>

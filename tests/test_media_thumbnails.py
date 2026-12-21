@@ -57,7 +57,7 @@ async def library(tmp_path, letterboxed):
     """16 never-opened items, each its own copy of one letterboxed file."""
     root = tmp_path / "media"
     root.mkdir()
-    cfg = Config(tmp_path / "data", root, "127.0.0.1", 0, None, None)
+    cfg = Config(tmp_path / "data", root, "127.0.0.1", 0)
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
     async with app.router.lifespan_context(app):
         con = app.state.con

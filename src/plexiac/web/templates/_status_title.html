@@ -1,0 +1,9 @@
+{% if found is not none %}
+{% if found %}
+<ul class="facts finds" aria-label="Matching titles" data-announce="{{ found|length }} {{ 'title' if found|length == 1 else 'titles' }}">
+  {% for t in found %}
+  <li><span class="who">{{ t.name }}{% if t.episode %} <span class="num">{{ t.episode }}</span>{% endif %}{% if t.sub %} <span class="dim">{{ t.sub }}</span>{% endif %}</span><span class="why{% if t.ok %} ok{% endif %}">{{ t.label }}</span></li>
+  {% endfor %}
+</ul>
+{% else %}<p class="note" data-announce="No match.">No match.</p>{% endif %}
+{% endif %}

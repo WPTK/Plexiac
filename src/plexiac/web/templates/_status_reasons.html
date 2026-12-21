@@ -1,0 +1,5 @@
+{% if reasons %}
+<ul class="facts">
+  {% for r in reasons %}<li><a id="reason-{{ r.state }}" href="{{ r.href }}">{{ r.text }}</a></li>{% endfor %}
+</ul>
+{% endif %}

@@ -12,7 +12,8 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
   let all = lines.slice();
   let before = moreBefore, after = moreAfter;
   let loading = false;
-  let current = null;             // the button now highlighted
+  let marked = [];                // the buttons now highlighted
+  let markedSeqs = new Set();     // and the seqs they stand for, so a redraw puts the marks back
 
   function row(entry) {
     const li = document.createElement("li");
@@ -45,7 +46,7 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
     const scroller = list.closest(".lines");
     const top = scroller ? scroller.scrollTop : 0;
     list.replaceChildren(...scriptRows(all).map(row));
-    current = null;
+    marked = [];
     if (scroller) scroller.scrollTop = top;
     if (key) list.querySelector(key)?.focus({ preventScroll: true });
   }
@@ -69,30 +70,42 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
     let data = null;
     if (t < first.start_ms - FAR_MS || t > end.end_ms + FAR_MS) {
       data = await fetchLines(`t=${Math.round(t)}`);
-      if (data?.lines.length) { all = data.lines; before = data.more_before; after = data.more_after; draw(); highlight(t); }
+      if (data?.lines.length) { all = data.lines; before = data.more_before; after = data.more_after; draw(); remark(); }
       return;
     }
     if (after && t >= end.start_ms - NEAR_MS) {
       data = await fetchLines(`after=${end.seq}`);
-      if (data) { all = mergeLines(all, data.lines); after = data.more_after; draw(); highlight(t); }
+      if (data) { all = mergeLines(all, data.lines); after = data.more_after; draw(); remark(); }
     } else if (before && t <= first.end_ms + NEAR_MS) {
       data = await fetchLines(`before=${first.seq}`);
-      if (data) { all = mergeLines(all, data.lines); before = data.more_before; draw(); highlight(t); }
+      if (data) { all = mergeLines(all, data.lines); before = data.more_before; draw(); remark(); }
     }
   }
 
+  /** Highlight the lines with these seqs (any number); the first in the list is scrolled into view. */
+  function mark(seqs, { scroll = true } = {}) {
+    const order = [...seqs];
+    const wanted = new Set(order);
+    const same = wanted.size === markedSeqs.size && [...wanted].every((q) => markedSeqs.has(q))
+      && marked.length === wanted.size && marked.every((b) => b.isConnected);
+    if (same) return;
+    for (const b of marked) { b.classList.remove("cur"); b.removeAttribute("aria-current"); }
+    markedSeqs = wanted;
+    marked = order.map((q) => list.querySelector(`[data-seq="${q}"]`)).filter(Boolean);
+    for (const b of marked) { b.classList.add("cur"); b.setAttribute("aria-current", "true"); }
+    if (scroll && marked[0]) marked[0].closest("li").scrollIntoView({ block: "nearest" });
+  }
+
+  function remark() {
+    const seqs = [...markedSeqs];
+    markedSeqs = new Set();
+    mark(seqs, { scroll: false });
+  }
+
+  /** Highlight the line spoken at `t`. */
   function highlight(t, { scroll = true } = {}) {
     const index = lineIndexAt(all, t);
-    const seq = index >= 0 ? String(all[index].seq) : null;
-    const next = seq ? list.querySelector(`[data-seq="${seq}"]`) : null;
-    if (next === current) return;
-    if (current) { current.classList.remove("cur"); current.removeAttribute("aria-current"); }
-    current = next;
-    if (current) {
-      current.classList.add("cur");
-      current.setAttribute("aria-current", "true");
-      if (scroll) current.closest("li").scrollIntoView({ block: "nearest" });
-    }
+    mark(index >= 0 ? [all[index].seq] : [], { scroll });
   }
 
   list.addEventListener("click", (event) => {
@@ -111,6 +124,27 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
 
   return {
     highlight,
+    mark,
+    /** The lines loaded now, in order. */
+    get lines() { return all; },
+    /** The first line that starts after `t`: at once when it is loaded, else asked for. Resolves null at the end. */
+    async lineStartingAfter(t) {
+      const next = all.find((l) => l.start_ms > t);
+      if (next || !after || !all.length) return next ?? null;
+      return this.lineAfter(all[all.length - 1].seq);
+    },
+    /** The line after the one with this seq: at once when it is loaded, else asked for. Resolves null at the end. */
+    async lineAfter(seq) {
+      const next = all.find((l) => l.seq > seq);
+      if (next || !after) return next ?? null;
+      const data = await fetchLines(`after=${seq}`);
+      if (!data) return null;
+      all = mergeLines(all, data.lines);
+      after = data.more_after;
+      draw();
+      remark();
+      return all.find((l) => l.seq > seq) ?? null;
+    },
     ensure,
     /** The line at `t`, or null. */
     lineAt: (t) => all[lineIndexAt(all, t)] ?? null,
@@ -118,6 +152,7 @@ export function createScript({ list, itemId, href, lines, moreBefore, moreAfter,
     shift(delta) {
       all = all.map((l) => ({ ...l, start_ms: l.start_ms + delta, end_ms: l.end_ms + delta }));
       draw();
+      remark();
     },
   };
 }

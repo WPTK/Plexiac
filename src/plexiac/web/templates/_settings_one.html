@@ -1,3 +1,5 @@
 {% if s.id == "plex" %}{% include "_settings_plex.html" %}
 {% elif s.id == "libraries" %}{% include "_settings_libraries.html" %}
-{% else %}{% include "_settings_form.html" %}{% endif %}
+{% elif s.id == "reading" %}{% include "_settings_reading.html" %}
+{% elif s.id == "storage" %}{% include "_settings_storage.html" %}
+{% else %}{% include "_settings_look.html" %}{% endif %}

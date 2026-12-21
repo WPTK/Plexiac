@@ -1,8 +1,8 @@
 # Maintenance cheat sheet
 
-Everyday jobs, each with the exact commands. Run them in the folder that holds your `compose.yaml` and `.env` (the
+Everyday jobs, each with the exact commands. Run them in the folder that holds your `compose.yaml` (the
 "setup folder"). On Windows, use PowerShell. The examples use the data folder `/srv/plexiac-data` on Linux and
-`C:\plexiac-data` on Windows; use yours (it is the `PLEXIAC_DATA` line in `.env`).
+`C:\plexiac-data` on Windows; use yours (it is the `/data` volume line in `compose.yaml`).
 
 First time here? Start with the [install guide](install.md).
 
@@ -19,7 +19,7 @@ So a backup needs `plexiac.db*` and `saved/`. The simplest safe backup is the wh
 
 ## Update to a new version
 
-With `PLEXIAC_VERSION=latest` in `.env`:
+With `latest` on the `image:` line of `compose.yaml`:
 
 ```
 docker compose pull
@@ -32,14 +32,14 @@ Check it came back: `docker compose ps` shows `(healthy)`, and the footer of any
 Back up first (below) before an update you cannot afford to lose; a new version may change the database in a way an
 older version cannot read.
 
-To stay on a version until you choose to move, put the full version in `.env`, for example
-`PLEXIAC_VERSION=2026.12.20.0123456789ab`. The list of versions, with what changed in each, is on the project's
-[releases page](https://github.com/WPTK/Plexiac/releases). To move, change the line and run the same two commands.
+To stay on a version until you choose to move, put the full version on the `image:` line in place of `latest`, for
+example `image: ghcr.io/wptk/plexiac:2026.12.20.0123456789ab`. The list of versions, with what changed in each, is on the project's
+[releases page](https://github.com/WPTK/Plexiac/releases). To move, change the tag on that line and run the same two commands.
 
 ## Roll back
 
 1. Stop it: `docker compose stop`
-2. Edit `.env`: set `PLEXIAC_VERSION` to the version that worked before (the releases page lists them).
+2. Edit `compose.yaml`: put the version that worked before on the `image:` line (the releases page lists them).
 3. Start it: `docker compose up -d`
 
 If the update changed the database, the old version refuses to start: `docker compose logs --tail 5` shows
@@ -61,7 +61,7 @@ docker run --rm --user 0 -v /srv/plexiac-data:/data:ro -v /srv/backups:/backup -
 docker compose start
 ```
 
-(`/srv/backups` must exist. If you pinned a version in `.env`, use that version instead of `latest`.)
+(`/srv/backups` must exist. If you pinned a version on the `image:` line, use that version instead of `latest`.)
 
 **Windows (PowerShell): back up**
 
@@ -87,7 +87,7 @@ The backup contains your Plex token. Treat the file like a password.
 ## Move to another machine
 
 1. On the old machine, back up as above and copy `plexiac-data.tar.gz` to the new machine.
-2. On the new machine, follow the [install guide](install.md) up to and including writing `.env` (step 3), but do
+2. On the new machine, follow the [install guide](install.md) up to and including editing `compose.yaml` (step 3), but do
    not start Plexiac yet.
 3. Restore the backup into the new data folder (above).
 4. Start it with `docker compose up -d`.
@@ -142,7 +142,8 @@ Before sharing it, remove anything you consider private: lines show the addresse
 
 ## Change the port
 
-1. Edit `.env`: set `PLEXIAC_PORT` to the new number, for example `PLEXIAC_PORT=7600`.
+1. Edit `compose.yaml`: on the `ports` line, change the first `7539` to the new number, for example
+   `"127.0.0.1:7600:7539"`. The second number stays.
 2. Run `docker compose up -d`.
 3. Use the new number in the address (`http://127.0.0.1:7600`), and update the front's target if you have one.
 
@@ -150,9 +151,6 @@ Before sharing it, remove anything you consider private: lines show the addresse
 
 In Plexiac: **Settings, Plex, Disconnect**. This forgets the token and the chosen server, and sends you back to the
 sign-in page. Your index, settings and saved pictures stay. Then sign in again (or paste a new token).
-
-(If you put the connection in the container's environment instead of using the setup pages, Plexiac says it cannot be
-disconnected from the page; remove it where you set it.)
 
 If you only changed your Plex password, nothing is needed. If you revoked Plexiac's access on your Plex account page,
 disconnect and sign in again.

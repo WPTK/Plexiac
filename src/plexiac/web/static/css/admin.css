@@ -21,6 +21,51 @@
   .sw .nm { font-size: var(--fs-1); color: var(--muted); }
   .sw[aria-pressed="true"] .chipc { outline: 3px solid var(--text); outline-offset: 2px; }
   .sw[aria-pressed="true"] .nm { color: var(--text); font-weight: var(--fw-2); }
+
+  /* ---- the rest of Status, Settings and setup ---- */
+  .plain .note { display: flex; margin: var(--space-2) 0 0; }
+  .plain .note:empty { display: none; }
+  .plain .picks label > span:has(.dim) { display: flex; flex-direction: column; }
+  .plain .find { margin: 0 0 var(--space-2); }
+  .plain .facts.finds { margin: var(--space-2) 0 var(--space-4); }
+  .plain .finds li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+    gap: var(--space-1) var(--space-3); min-height: 44px; padding: var(--space-2) 0; }
+  .plain .finds .who { overflow-wrap: anywhere; }
+  .plain .finds .why { color: var(--muted); }
+  .plain .finds .why.ok { color: var(--ok); }
+  .plain .dim, .plain .num.dim { color: var(--muted); }
+  .plain .num { font-variant-numeric: tabular-nums; }
+  .plain details[open] > summary { margin-bottom: var(--space-2); }
+  .plain details .acts { flex-wrap: wrap; margin: var(--space-3) 0 0; }
+  .plain details h2 { margin-top: var(--space-5); }
+  .plain .keys { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: var(--space-2) var(--space-4);
+    margin: var(--space-2) 0 var(--space-3); }
+  .plain .keys dt { color: var(--muted); }
+  .plain .keys dd { margin: 0; overflow-wrap: anywhere; }
+  .plain .problem { margin: var(--space-3) 0; color: var(--danger); font-weight: var(--fw-2); }
+  .plain .problem a { color: inherit; }
+  .plain .form { display: flex; flex-direction: column; gap: var(--space-3); }
+  .plain .field { margin-bottom: var(--space-3); }
+  .plain .form .field, .plain details .field { margin-bottom: 0; }
+  .plain details { margin-top: var(--space-5); }
+  .plain .pin-code { margin: var(--space-4) 0; font-size: var(--fs-5); font-weight: var(--fw-2); letter-spacing: .12em;
+    font-variant-numeric: tabular-nums; }
+  .plain .picks input[type="radio"] { width: 22px; height: 22px; margin: 0; accent-color: var(--text); }
+  .plain .pick { display: flex; align-items: center; gap: var(--space-3); min-height: 44px; }
+  .plain .pick input { width: 22px; height: 22px; margin: 0; accent-color: var(--text); }
+  .plain .map-row { margin-bottom: var(--space-4); }
+  .plain fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+  .plain .setup-progress, .plain .setup progress { display: block; width: 100%; height: 8px; margin: var(--space-4) 0; accent-color: var(--text); }
+  .plain .acts form { display: contents; }
+  .plain .acts { flex-wrap: wrap; }   /* two buttons side by side do not fit a 320 px window */
+  .plain .row > form { display: contents; }
+  .plain .row a:not(.btn) { min-height: 44px; display: inline-flex; align-items: center; }
+  .plain.setup > .lead { margin: var(--space-5) 0 var(--space-4); font-weight: var(--fw-2); }
+  .plain .picks { margin-bottom: var(--space-4); }
+  .plain .row + .acts, .plain .row + .problem + .acts { margin-top: var(--space-4); }
+  .plain .finds + .keys { margin-top: var(--space-5); }
+  .plain .sw-list { margin-bottom: var(--space-2); }
+  @media (pointer: coarse) { .plain .find input { min-height: 44px; } }
 }
 
 @layer utilities {

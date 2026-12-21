@@ -89,7 +89,7 @@ async def test_a_job_that_raises_anything_is_counted_and_the_siblings_finish(pat
         return real_parse(data, codec, strip_sdh=strip_sdh)
 
     deps.parse = parse
-    settings.set(con, "idle_workers", 2)
+    settings.set(con, "reading_pace", "normal")
     crawler = Crawler(None, lambda: db.connect(path), lambda: FakeClient(), deps=deps, tick_s=0.01, backoff=(0.0,))
     async with running(crawler):
         await until(lambda: all(v == "done" for v in states(path).values()))
@@ -215,5 +215,5 @@ async def test_a_failed_sessions_poll_means_slow_and_says_why(path, con):
     crawler._deps = fake.deps()
     async with running(crawler):
         await until(lambda: reasons)
-    assert reasons[0].startswith("Cannot see Plex playback")
+    assert reasons[0] == "Reading slowly while Plex is out of sight."
     assert fake.extract_calls[0][2] == 16.0

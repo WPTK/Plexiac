@@ -179,12 +179,11 @@ async def put_settings(request: Request) -> dict:
             clean[name] = settings.validate(name, value)
         except (TypeError, ValueError) as e:
             raise ApiError(422, str(e), name) from None
-    problem = settings.cross_check({**settings.all(con), **clean}, frozenset(clean))
-    if problem:
-        raise ApiError(422, problem[1], problem[0])
     with transaction(con):
         for name, value in clean.items():
             settings.set(con, name, value)
+    if clean.keys() & set(settings.NETWORK_KEYS):
+        request.app.state.network.load(con)     # the host check and proxy rules follow the change at once
     return settings.all(con)
 
 

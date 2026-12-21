@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% from "_ui.html" import page_bar %}
+{% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/admin.css') }}">{% endblock %}
+{% block bar %}{{ page_bar("Web address", url('/settings')) }}{% endblock %}
+{% block main %}
+<div class="plain">
+  {% if saved %}<p class="note" id="web-saved" role="status" data-announce="Saved.">Saved.</p>{% endif %}
+  <form class="form" method="post" action="{{ url('/settings/web') }}">
+    <label class="field"><span>Extra names</span>
+      <input id="w-hosts" name="hosts" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="plexiac.example, .example.org" value="{{ values.hosts }}"{% if errors.hosts %} aria-invalid="true" aria-describedby="w-hosts-err"{% endif %}></label>
+    {% if errors.hosts %}<p class="problem" id="w-hosts-err"><span class="vh">Error: </span>{{ errors.hosts }}</p>{% endif %}
+    <label class="field"><span>Proxy address</span>
+      <input id="w-proxies" name="proxies" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="172.18.0.0/16" value="{{ values.proxies }}"{% if errors.proxies %} aria-invalid="true" aria-describedby="w-proxies-err"{% endif %}></label>
+    {% if errors.proxies %}<p class="problem" id="w-proxies-err"><span class="vh">Error: </span>{{ errors.proxies }}</p>{% endif %}
+    <label class="field"><span>Path</span>
+      <input id="w-path" name="path" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="/plexiac" value="{{ values.path }}"{% if errors.path %} aria-invalid="true" aria-describedby="w-path-err"{% endif %}></label>
+    {% if errors.path %}<p class="problem" id="w-path-err"><span class="vh">Error: </span>{{ errors.path }}</p>{% endif %}
+    <div class="acts"><button class="btn main" type="submit">Save</button></div>
+  </form>
+</div>
+{% endblock %}
+{% block js %}<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/admin.js') }}"></script>{% endblock %}
