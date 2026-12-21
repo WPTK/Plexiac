@@ -70,6 +70,10 @@ are yours to empty from the old bucket. A file over 100 MB is not shared.
 
 To stop sharing everything at once, empty the bucket, or take the key away. To stop one link, remove its piece.
 
+Two things to know when you set this up. Plexiac keeps the secret key in its database in plain text (it has to sign
+requests with it), so a backup of the data folder holds the key: keep those backups private. And a link to a removed
+piece stops working within about 5 minutes, not at once, because the Worker's answers are kept for that long.
+
 ## Word list
 
 The two words come from the EFF long wordlist for passphrases (7,776 words; 7,775 once the dash of "yo-yo" is dropped and it meets "yoyo"), copyright Electronic Frontier Foundation,

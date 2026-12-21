@@ -438,6 +438,11 @@ the file and says **Link copied**; pressing it again copies the same address and
 the Remove step on the piece's page, or the automatic clean-up that removes the oldest pieces when Saved is full. Each
 removal puts the file's name on a list in the same step, and Plexiac then deletes the file from the bucket in the
 background. A bucket that does not answer never holds up the page; the name stays on the list until the delete works.
+A removed piece's link stops working within about 5 minutes, not at once, because the Worker's answers are kept for
+that long.
+
+**Keep backups private.** Plexiac keeps the secret key in its database in plain text, because it has to sign each
+upload with it. A backup of the data folder therefore holds the key; keep those backups where only you can read them.
 
 **Turn it on.** Open **Settings, Web address** and fill in the five boxes under **Links**: the bucket address and
 name, the access key, the secret key and the public address. When all five are filled in, **Copy link** appears on a saved GIF or video. The secret key is write-only: Plexiac keeps it but never shows it
