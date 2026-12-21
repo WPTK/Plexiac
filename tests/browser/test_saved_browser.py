@@ -94,7 +94,7 @@ def test_the_cell_box_is_reserved_before_the_picture_arrives(page_phone, saved_a
     page.unroute("**/api/saved/*/thumb")
     page.wait_for_function("() => [...document.querySelectorAll('#wall .hit .pic img')].every((i) => i.complete && i.naturalWidth > 0)")
     loaded = [c.bounding_box()["height"] for c in cells.all()]
-    assert len(loaded) == len(blocked) and all(abs(a - b) <= 1 for a, b in zip(blocked, loaded)), (blocked, loaded)
+    assert len(loaded) == len(blocked) and all(abs(a - b) <= 1 for a, b in zip(blocked, loaded, strict=True)), (blocked, loaded)
 
 
 def test_a_moving_piece_carries_the_gif_mark_and_nothing_else_does(page_phone, saved_app_url):
