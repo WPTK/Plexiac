@@ -108,6 +108,7 @@ class Crawler:
         self._con: sqlite3.Connection | None = None
         self._client: Any = None
         self._manual_pause = False
+        self._pause_event = asyncio.Event()      # set by pause(), so a running batch notices at once
         self._sessions: list[dict] = []
         self._load: float | None = None
         self._smoother = Smoother()
@@ -130,10 +131,12 @@ class Crawler:
 
     def pause(self) -> None:
         self._manual_pause = True
+        self._pause_event.set()
         self._set("paused", PAUSED_BY_USER)             # status() is read straight after; the next tick would be late
 
     def resume(self) -> None:
         self._manual_pause = False
+        self._pause_event.clear()
         if self._reason == PAUSED_BY_USER:
             self._set("starting", "")
 
@@ -230,15 +233,24 @@ class Crawler:
                         s: dict[str, Any]) -> None:
         """Run the batch, polling sessions on their own timer. The status sentence follows every change of level or
         cause. When reading drops below the level the batch started at, the embedded extractions are cancelled and put
-        back to pending, to restart at the new read rate and file count. Api downloads in flight finish."""
+        back to pending, to restart at the new read rate and file count. Api downloads in flight finish. A manual pause
+        cancels every read in flight, puts the jobs back to pending (no attempt counted) and ends the batch."""
         shown = (decision.action, decision.why)
         tasks = {asyncio.create_task(self._process(con, c, readrate, s)): c for c in jobs}
+        paused = asyncio.create_task(self._pause_event.wait())
         try:
             while True:
                 pending = {t for t in tasks if not t.done()}
                 if not pending:
                     break
-                await asyncio.wait(pending, timeout=max(0.01, float(s["sessions_poll_s"])))
+                if not self._manual_pause:
+                    await asyncio.wait(pending | {paused}, timeout=max(0.01, float(s["sessions_poll_s"])),
+                                       return_when=asyncio.FIRST_COMPLETED)
+                if self._manual_pause:
+                    for t in pending:
+                        t.cancel()
+                    await asyncio.wait(tasks)
+                    break
                 if all(t.done() for t in tasks):
                     break
                 s = settings.all(con)        # a pace changed while the batch runs counts from the next poll
@@ -254,6 +266,7 @@ class Crawler:
                     await asyncio.wait(tasks)
                     break
         finally:
+            paused.cancel()
             for t in tasks:
                 t.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
@@ -263,6 +276,8 @@ class Crawler:
                     self._claimed.discard(c.item_id)
 
     def _announce(self, decision: Decision) -> None:
+        if self._manual_pause:           # the status keeps saying paused until resume()
+            return
         self._why = decision.why
         self._set("running" if decision.action == "full" else "slowed", REASONS[decision.why])
 
