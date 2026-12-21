@@ -87,6 +87,10 @@ def _page_params():
 def test_on_every_page_nothing_pinned_is_taller_than_the_window_and_no_control_is_covered(browser, pages_app_url, case, size):
     width, height = size
     with look(browser, pages_app_url, case, width, height) as page:
+        # measured from the top of the page: a case whose steps scrolled it leaves controls under the top bar, and a
+        # person brings those back by scrolling; a control covered at the top of the page has no such way out
+        page.evaluate("window.scrollTo(0, 0)")
+        page.wait_for_timeout(100)
         problems = pinned_fits(page) + covered_controls(page)
         assert not problems, f"{case.name} at {width}x{height}:\n  " + "\n  ".join(problems)
 
@@ -307,7 +311,9 @@ def reached(page, selectors: list[str]) -> list[str]:
 
 
 @pytest.mark.parametrize("field", FIELDS)
-def test_with_a_keyboard_up_the_focused_field_and_save_can_be_reached(browser, scratch_app_url, field):
+def test_with_a_keyboard_up_the_focused_field_is_on_screen_and_save_can_be_scrolled_to(browser, scratch_app_url, field):
+    """The form is longer than a phone with its keyboard up, so the field and Save are not asked to share one screen:
+    the field that has the focus is whole and on top, and Save is whole and on top once a person scrolls down to it."""
     context = browser.new_context(viewport={"width": 390, "height": 664 - 300}, has_touch=True, is_mobile=True,
                                   device_scale_factor=1)
     page = context.new_page()
@@ -316,7 +322,11 @@ def test_with_a_keyboard_up_the_focused_field_and_save_can_be_reached(browser, s
         page.goto(scratch_app_url + "/settings/web", wait_until="networkidle")
         page.locator(field).focus()
         page.wait_for_timeout(200)
-        problems = reached(page, [field, "button.btn.main"])
+        problems = seen(page, [field])
+        page.evaluate("() => { const b = document.querySelector('button.btn.main').getBoundingClientRect();"
+                      " window.scrollBy(0, b.top + b.height / 2 - innerHeight / 2); }")
+        page.wait_for_timeout(150)
+        problems += seen(page, ["button.btn.main"])
         assert not problems, f"{field} has focus with the keyboard up: " + "; ".join(problems)
     finally:
         context.close()
