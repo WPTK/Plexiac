@@ -122,3 +122,9 @@ async def test_put_refuses_a_star_and_a_range_that_covers_everything(env, name, 
 def test_the_widest_ranges_still_allowed_are_stored(con, name, value):
     settings.set(con, name, value)
     assert settings.get(con, name) == value
+
+
+def test_a_refused_proxy_range_suggests_one_address_not_a_range(con):
+    with pytest.raises(ValueError) as e:
+        settings.set(con, "trusted_proxies", ["0.0.0.0/0"])
+    assert "like 192.168.1.10." in str(e.value) and "172.18" not in str(e.value)

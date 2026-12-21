@@ -43,7 +43,7 @@ def parse_trusted_proxies(text: str | None, *, strict: bool = False) -> tuple[st
         except ValueError:
             raise ValueError(f"'{item}' is not an address or a range like 10.0.0.0/8.") from None
         if strict and net.prefixlen < MAX_PROXY_PREFIX[net.version]:
-            raise ValueError(f"'{item}' covers too many addresses. Use the proxy's range, like 172.18.0.0/16.")
+            raise ValueError(f"'{item}' covers too many addresses. Use the proxy's address, like 192.168.1.10.")
     return items
 
 
