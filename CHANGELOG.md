@@ -6,8 +6,6 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
-## 2026.12.21.ad42335329ec (2026-12-21)
-
 ### Added
 
 - Optional share links, off by default. With the five **Links** boxes of Settings, Web address filled in, **Copy link**
@@ -15,6 +13,11 @@ plus a "Maintenance" section for upkeep that users do not see.
   address; a separate Worker (`deploy/links-worker.js`) serves the bucket and Plexiac serves nothing public. It is the one
   feature that sends a file to an outside service, and only a file you chose to share. Removing a piece, by hand or by
   the automatic clean-up when Saved is full, ends its link. With nothing set up there is no button and no outgoing request.
+
+## 2026.12.21.ad42335329ec (2026-12-21)
+
+### Added
+
 - **A new interface.** Search is one box, and results are pictures with the line under the frame. A new editor at
   `/edit/{item}` replaces the scene page and the three makers: one picture, one caption box and one scrubber, with
   Meme, Strip and GIF modes, and Options for the rest. Saved is a grid of what you made, Settings is plain, and
