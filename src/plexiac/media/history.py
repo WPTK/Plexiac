@@ -235,8 +235,8 @@ def link(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None)
     # memory, not in the table: a restart ends every upload, so nothing in flight can outlive the process.
     with links.in_flight(key):
         with db.transaction(con):
-            con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
-                        (key, links.target(links_cfg)))
+            con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target, queued_at) VALUES (?, ?, ?)",
+                        (key, links.target(links_cfg), time.time()))
         links.upload(links_cfg, key, data, entry["mime"], transport=transport)
         with db.transaction(con):
             current = con.execute("SELECT link_name, link_target FROM saved WHERE id = ?", (saved_id,)).fetchone()

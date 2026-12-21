@@ -1103,3 +1103,32 @@ async def test_the_page_form_delete_ends_the_link_and_does_not_wait_for_the_buck
     gate.set()
     await asyncio.gather(*app.state.link_tasks)
     assert bucket.objects == {}
+
+
+def test_a_404_does_not_clear_an_upload_that_may_still_land_until_the_grace_period_is_over(home):
+    con, cfg = home
+    turn_on(con)
+    saved = keep_gif(con, cfg)
+    with pytest.raises(links.LinkFailed):                                       # cut off: the object may land later
+        history.link(con, cfg, saved, transport=httpx.MockTransport(lambda r: httpx.Response(500)))
+    assert len(_queued(con)) == 1
+    not_there = httpx.MockTransport(lambda r: httpx.Response(404))
+    assert links.flush_deletes(con, transport=not_there) == 1                   # a fresh entry stays for the next flush
+    assert len(_queued(con)) == 1
+    later = time.time() + links.UPLOAD_GRACE + 1
+    assert links.flush_deletes(con, transport=not_there, now=later) == 0        # the same entry, after the grace period
+    assert _queued(con) == []
+
+
+def test_a_removed_piece_is_cleared_by_a_404_at_once(home):
+    con, cfg = home
+    turn_on(con)
+    bucket = FakeBucket()
+    saved = keep_gif(con, cfg)
+    history.link(con, cfg, saved, transport=bucket.transport())
+    history.delete(con, cfg, saved, transport=bucket.transport())
+    assert links.flush_deletes(con, transport=httpx.MockTransport(lambda r: httpx.Response(404))) == 0
+
+
+def _queued(con):
+    return [r[0] for r in con.execute("SELECT object_key FROM link_deletes")]

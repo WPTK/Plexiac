@@ -45,6 +45,7 @@ NAME_SHAPE = re.compile(r"^[a-z0-9]{14,64}$")        # what the Worker accepts b
 TIMEOUT = httpx.Timeout(10.0, read=30.0, write=60.0)
 UPLOAD_DEADLINE = 120.0         # seconds for one upload, the largest allowed file included
 DELETE_DEADLINE = 30.0
+UPLOAD_GRACE = 600.0           # seconds a cut-off upload may still land; a 404 clears its deletion entry only after this
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
 
@@ -242,17 +243,24 @@ def upload(cfg: LinkConfig, key: str, data: bytes, content_type: str, *, transpo
         raise LinkFailed("The bucket did not take the file.")
 
 
-def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport | None = None,
-                  deadline: float = DELETE_DEADLINE) -> bool:
-    """DeleteObject. True when the object is gone (an object that was already gone counts); False otherwise."""
+def _delete_status(cfg: LinkConfig, key: str, transport: httpx.BaseTransport | None, deadline: float) -> str | None:
+    """"deleted" (2xx), "missing" (404) or None (any other answer, or none)."""
     try:
         status = _send(cfg, "DELETE", key, b"", None, transport, deadline)
     except LinkFailed:
-        return False
-    if status // 100 == 2 or status == 404:
-        return True
+        return None
+    if status // 100 == 2:
+        return "deleted"
+    if status == 404:
+        return "missing"
     log.warning("links delete answered %s", status)
-    return False
+    return None
+
+
+def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport | None = None,
+                  deadline: float = DELETE_DEADLINE) -> bool:
+    """DeleteObject. True when the object is gone (an object that was already gone counts); False otherwise."""
+    return _delete_status(cfg, key, transport, deadline) is not None
 
 
 _IN_FLIGHT: set[str] = set()
@@ -277,13 +285,16 @@ def _in_flight(key: str) -> bool:
         return key in _IN_FLIGHT
 
 
-def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTransport | None = None) -> int:
+def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTransport | None = None,
+                  now: float | None = None) -> int:
     """Try the objects waiting to be deleted, `first` before the rest. Returns how many remain. An entry leaves the
     list only after the bucket deleted the object or answered that it is not there (404). The first failure ends the
     pass, so a bucket that does not answer costs one failed request and not one per waiting object. With links turned
     off the list is kept: it cannot be emptied without the key. An entry for another endpoint or bucket than the
     settings name is kept as well: the object is still public, and it is tried again whenever the settings match it
-    (the owner may switch back)."""
+    (the owner may switch back). A 404 does not clear an entry queued before an upload that failed until `UPLOAD_GRACE`
+    seconds have passed since it was queued: the object may still land. `now` is the clock, for tests."""
+    clock = datetime.now(UTC).timestamp() if now is None else now
     rows = [(r[0], r[1]) for r in con.execute("SELECT object_key, target FROM link_deletes ORDER BY object_key")]
     cfg = load(con) if rows else None
     if cfg is None:
@@ -301,8 +312,13 @@ def flush_deletes(con, *, first: str | None = None, transport: httpx.BaseTranspo
         if con.execute("SELECT 1 FROM link_deletes WHERE object_key = ?", (key,)).fetchone() is None:
             left -= 1                                                   # a link stored it since the list was read
             continue
-        if not delete_object(cfg, key, transport=transport):
+        outcome = _delete_status(cfg, key, transport, DELETE_DEADLINE)
+        if outcome is None:
             break
+        if outcome == "missing":
+            queued = con.execute("SELECT queued_at FROM link_deletes WHERE object_key = ?", (key,)).fetchone()[0]
+            if queued is not None and clock - queued < UPLOAD_GRACE:
+                continue                                                # may still land: the next flush tries again
         con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
         left -= 1
     return left

@@ -150,7 +150,11 @@ CREATE UNIQUE INDEX saved_link_name ON saved(lower(link_name)) WHERE link_name I
 -- target (endpoint and bucket; the public address does not matter) again.
 CREATE TABLE link_deletes(
     object_key TEXT PRIMARY KEY,              -- lowercase "<name>.<ext>"
-    target TEXT NOT NULL
+    target TEXT NOT NULL,
+    -- Set (seconds since 1970) only for an object queued before its upload, which may land after the upload was cut
+    -- off. A 404 clears such an entry only once it is older than the grace period; NULL means the object is known
+    -- to exist, or its piece was removed, and a 404 clears it at once.
+    queued_at REAL
 );
 """
 
