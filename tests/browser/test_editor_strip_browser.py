@@ -70,7 +70,9 @@ def test_a_switch_does_not_reload_and_keeps_the_time_the_caption_and_the_address
     page.locator("#caption").fill("my words")
     wait_for_picture(page)
     box = page.locator("figure.pic").bounding_box()
-    for mode in ("strip", "gif", "meme"):
+    assert address_t(page) == 3300
+    # strip keeps the moment; GIF opens its span on the line that holds it (starting 2908) and the moment follows it; meme keeps that
+    for mode, moment in (("strip", 3300), ("gif", 2908), ("meme", 2908)):
         page.locator(f"[data-modes] [data-mode={mode}]").click()
         page.wait_for_function("m => document.getElementById('editor').dataset.mode === m", arg=mode)
         assert page.evaluate("window.__marker") == "same page", "the page reloaded"
@@ -79,8 +81,9 @@ def test_a_switch_does_not_reload_and_keeps_the_time_the_caption_and_the_address
         expect(page.locator(f"[data-modes] [data-mode={mode}]")).to_have_attribute("aria-current", "true")
         assert page.locator("[data-modes] [aria-current=true]").count() == 1
         assert page.locator("figure.pic").bounding_box()["height"] == box["height"], "the stage changed height"
-        assert abs(address_t(page) - 3300) <= 1500, "the moment is the one the page had (GIF: the line's start)"
-    assert clock_text(page) in ("0:03.3", "0:02.9"), clock_text(page)
+        assert address_t(page) == moment, ("the moment in the address changed", moment, address_t(page))
+        assert page.locator("#caption").input_value() == "my words"
+    assert clock_text(page) == "0:02.9", clock_text(page)
 
 
 def test_a_reload_or_a_shared_link_opens_in_the_mode_the_address_names(page_wide, app_url):
@@ -477,22 +480,24 @@ def test_a_saved_strip_reopens_in_strip_mode_with_its_frames_and_captions(page_w
 
 def test_back_restores_the_caption_that_a_timing_change_set(scratch_app_url, page_wide):
     page = page_wide
-    open_editor(page, scratch_app_url, t=3000, item=1)
-    before = page.locator("#caption").input_value()
-    page.locator("[data-open-sheet=options]").click()
-    for _ in range(4):
-        page.locator("[data-shift='250']").click()
-    page.wait_for_function("() => document.getElementById('shift').textContent === '1 s later'")
-    after = page.locator("#caption").input_value()
-    assert after != before, "the timing change moved the line under the moment, so the caption follows"
-    page.keyboard.press("Escape")
-    wait_for_picture(page)
-    page.goto(f"{scratch_app_url}/search?q=you", wait_until="domcontentloaded")
-    page.go_back(wait_until="domcontentloaded")
-    page.locator("#script button").first.wait_for()
-    expect(page.locator("#caption")).to_have_value(after)
-    page.request.put(f"{scratch_app_url}/api/items/1/offset", data=json.dumps({"sub_offset_ms": 0}),
-                     headers={"Content-Type": "application/json"})
+    try:
+        open_editor(page, scratch_app_url, t=3000, item=1)
+        before = page.locator("#caption").input_value()
+        page.locator("[data-open-sheet=options]").click()
+        for _ in range(4):
+            page.locator("[data-shift='250']").click()
+        page.wait_for_function("() => document.getElementById('shift').textContent === '1 s later'")
+        after = page.locator("#caption").input_value()
+        assert after != before, "the timing change moved the line under the moment, so the caption follows"
+        page.keyboard.press("Escape")
+        wait_for_picture(page)
+        page.goto(f"{scratch_app_url}/search?q=you", wait_until="domcontentloaded")
+        page.go_back(wait_until="domcontentloaded")
+        page.locator("#script button").first.wait_for()
+        expect(page.locator("#caption")).to_have_value(after)
+    finally:
+        page.request.put(f"{scratch_app_url}/api/items/1/offset", data=json.dumps({"sub_offset_ms": 0}),
+                         headers={"Content-Type": "application/json"})
 
 
 def test_back_brings_every_frame_of_a_strip_back(page_wide, app_url):

@@ -33,10 +33,11 @@ def start(page, base: str, **kwargs) -> dict:
 
 
 def forgive(page, marker: str) -> None:
-    """Drop the console errors whose resource address contains `marker` (the loads this test aborted on purpose).
-    Every other problem the page raised stays and fails the test."""
-    aborted = {text for text, url in page.guard._sources if marker in url}
-    page.guard.problems[:] = [t for t in page.guard.problems if t not in aborted]
+    """Drop the console errors about a resource whose address contains `marker` (the loads this test failed on purpose),
+    one problem for each such resource. Every other problem the page raised stays and fails the test."""
+    for text, url in list(page.guard._sources):
+        if marker in url and text in page.guard.problems:
+            page.guard.problems.remove(text)
 
 
 def words(page, selector: str) -> str:
@@ -78,15 +79,22 @@ def test_the_grid_holds_the_counts(browser, saved_app_url, size):
 
 def test_the_cell_box_is_reserved_before_the_picture_arrives(page_phone, saved_app_url):
     page = page_phone
-    page.route("**/api/saved/*/thumb", lambda route: route.abort())
+    held: list = []
     page.goto(saved_app_url + "/", wait_until="domcontentloaded")
     seed(page)
+    page.route("**/api/saved/*/thumb", lambda route: held.append(route))
+    page.reload(wait_until="domcontentloaded")
     page.locator("#wall .hit").first.wait_for()
-    heights = [c.bounding_box()["height"] for c in page.locator("#wall .hit .pic").all()]
-    assert all(h > 100 for h in heights), heights
+    assert held, "the thumbnails are being held"
+    cells = page.locator("#wall .hit .pic")
+    blocked = [c.bounding_box()["height"] for c in cells.all()]
+    assert all(h > 100 for h in blocked), blocked
+    for route in held:
+        route.continue_()
     page.unroute("**/api/saved/*/thumb")
-    # the aborted loads are the point; any other problem the page raised stays and fails the test
-    forgive(page, "/thumb")
+    page.wait_for_function("() => [...document.querySelectorAll('#wall .hit .pic img')].every((i) => i.complete && i.naturalWidth > 0)")
+    loaded = [c.bounding_box()["height"] for c in cells.all()]
+    assert len(loaded) == len(blocked) and all(abs(a - b) <= 1 for a, b in zip(blocked, loaded)), (blocked, loaded)
 
 
 def test_a_moving_piece_carries_the_gif_mark_and_nothing_else_does(page_phone, saved_app_url):
