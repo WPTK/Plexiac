@@ -21,7 +21,7 @@
   </form>
   {% else %}
   <div class="acts">
-    {% with send = {"url": url(entry.file_url) ~ "?download=1", "mime": entry.mime, "name": entry.name ~ "." ~ (entry.mime.split("/")[1]|replace("jpeg", "jpg"))} %}{% include "_send.html" %}{% endwith %}
+    {% with send = {"url": url(entry.file_url) ~ "?download=1", "mime": entry.mime, "name": entry.name ~ "." ~ (entry.mime.split("/")[1]|replace("jpeg", "jpg")), "saved": entry.id} %}{% include "_send.html" %}{% endwith %}
   </div>
   <p class="send-err err" data-send-error role="status" hidden></p>
   <div class="acts also">

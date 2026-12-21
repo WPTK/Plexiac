@@ -22,6 +22,7 @@ Words you may meet:
 7. [What the first crawl does](#7-what-the-first-crawl-does)
 8. [The Status page](#8-the-status-page)
 9. [Troubleshooting](#9-troubleshooting)
+10. [Share links (optional)](#10-share-links-optional)
 
 ## 1. Before you start
 
@@ -410,3 +411,44 @@ counts your saved gallery.
 **Cause (Copy and Share).** The page is on plain `http://`.
 **Fix.** The buttons turn into **Save** on plain HTTP. For Copy and Share, use an HTTPS front
 ([step 6](#6-reaching-it-from-a-phone)).
+
+## 10. Share links (optional)
+
+A share link gives someone a GIF or video from **Saved** without letting them near Plexiac. With nothing
+set up there is no **Copy link** button, no outgoing request and no new way in. When it is set up, Plexiac still
+serves nothing to the internet: pressing **Copy link** uploads that one file, over HTTPS, to a storage bucket you own,
+and the link points at a separate Worker that can read the bucket and nothing else.
+
+**What a link exposes.** One file, to anyone who has the address, until you remove the piece from Saved. Removing the
+piece deletes the file from the bucket. The address is two random words and eight random characters, made without any
+part of the piece, so one address says nothing about another. Anyone you give an address to can pass it on.
+
+**What you need.** An S3-compatible bucket kept private, a Worker (or any host) that serves that bucket read-only on
+its own name, and a key that can read and write that one bucket only. The repository ships the Worker as
+`deploy/links-worker.js`; `deploy/README.md` walks through Cloudflare R2 and Workers: a private bucket, the Worker
+bound to it with no public `workers.dev` address, its own domain, HTTPS only, a rate limit rule, and a key limited to
+that bucket.
+
+**Where Copy link appears.** On the page of a saved GIF or video, and in the editor once a GIF has been made (it is
+kept in Saved when it is made). It sits where **Copy** has nothing it can do for that kind of file. A still picture keeps
+**Copy**. The button is left out, not greyed, in a browser that cannot put text on the clipboard. The first press uploads
+the file and says **Link copied**; pressing it again copies the same address and uploads nothing.
+
+**When a link ends.** A link ends when its piece is removed from Saved, whichever way that happens: the Remove button,
+the Remove step on the piece's page, or the automatic clean-up that removes the oldest pieces when Saved is full. Each
+removal puts the file's name on a list in the same step, and Plexiac then deletes the file from the bucket in the
+background. A bucket that does not answer never holds up the page; the name stays on the list until the delete works.
+A removed piece's link stops working once its object has been deleted. That happens in the background, within moments,
+when the bucket answers. A copy already fetched can still be served from a cache for up to about 5 minutes, and for
+longer in a browser that already holds it. If the bucket cannot be reached, the link keeps working until it can.
+
+**Keep backups private.** Plexiac keeps the secret key in its database in plain text, because it has to sign each
+upload with it. A backup of the data folder therefore holds the key; keep those backups where only you can read them.
+
+**Turn it on.** Open **Settings, Web address** and fill in the five boxes under **Links**: the bucket address and
+name, the access key, the secret key and the public address. When all five are filled in, **Copy link** appears on a saved GIF or video. The secret key is write-only: Plexiac keeps it but never shows it
+again (its label then reads "Secret key (stored)"), and leaving the box empty keeps the one it has. **Forget secret** removes it.
+
+**Turn it off.** Empty the bucket address, or press **Forget secret**. Files already in the bucket stay there until their pieces are removed
+from Saved (or you empty the bucket yourself); a removal made while links are off is remembered and finished once links
+are set up again.

@@ -14,7 +14,7 @@ from PIL import Image
 
 from plexiac import db
 from plexiac.config import Config
-from plexiac.media import knobs
+from plexiac.media import knobs, links
 from plexiac.media.imagesafe import load_rgb
 
 EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "video/mp4": "mp4"}
@@ -40,6 +40,9 @@ def _thumbnail(source: bytes | Path, target: Path) -> bool:
     return True
 
 
+MAX_SHARE_BYTES = 100 * 1024 * 1024        # a file larger than this is not uploaded; it is read into memory whole
+
+
 def usage(con: sqlite3.Connection) -> dict:
     """What the gallery holds and the cap in bytes: {bytes, entries, cap}."""
     count, size = con.execute("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM saved").fetchone()
@@ -52,22 +55,34 @@ def _row(row: sqlite3.Row) -> dict:
     return entry
 
 
+def _remove_row(con: sqlite3.Connection, row: sqlite3.Row) -> str | None:
+    """Delete one saved row and, when it was linked, put its object on the deletion list. The one place a saved row
+    is removed (inside the caller's transaction); returns the object key or None."""
+    key = links.object_key(row["link_name"], EXTENSIONS[row["mime"]]) if row["link_name"] else None
+    con.execute("DELETE FROM saved WHERE id = ?", (row["id"],))
+    if key:
+        con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
+                    (key, row["link_target"] or ""))
+    return key
+
+
 def _make_room(con: sqlite3.Connection, size: int) -> list[sqlite3.Row]:
     """Delete the rows of the oldest entries until `size` more bytes fit under the cap; the rows are returned so the
-    caller can remove their files once the transaction has committed. `save` has already refused a file larger than the
+    caller can remove their files once the transaction has committed. A linked entry's object name goes onto the
+    deletion list in the same transaction (see `_remove_row`). `save` has already refused a file larger than the
     whole cap, so removing every entry always makes room."""
     used = usage(con)
     over = used["bytes"] + size - used["cap"]
     victims: list[sqlite3.Row] = []
     if over <= 0:
         return victims
-    for row in con.execute("SELECT id, path, thumb_path, bytes FROM saved ORDER BY id ASC").fetchall():
+    for row in con.execute("SELECT id, path, thumb_path, bytes, link_name, link_target, mime FROM saved ORDER BY id ASC").fetchall():
         victims.append(row)
         over -= row["bytes"]
         if over <= 0:
             break
     for row in victims:
-        con.execute("DELETE FROM saved WHERE id = ?", (row["id"],))
+        _remove_row(con, row)
     return victims
 
 
@@ -164,13 +179,77 @@ def thumb(con: sqlite3.Connection, cfg: Config, saved_id: int) -> Path | None:
     return _inside(cfg, row["thumb_path"]) if row["thumb_path"] else None
 
 
-def delete(con: sqlite3.Connection, cfg: Config, saved_id: int) -> bool:
-    """Remove the row and both files. False when there was no such entry."""
-    row = con.execute("SELECT path, thumb_path FROM saved WHERE id = ?", (saved_id,)).fetchone()
+def delete(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None, flush: bool = False) -> bool:
+    """Remove the row and both files, and end its share link. False when there was no such entry.
+
+    `_remove_row` is the only place a saved row is removed, for the user and for pruning alike. A link ends with its piece:
+    the object's name goes onto a list in the same transaction as the row. By default that is all: no network call is
+    made, so no caller can be slowed by a bucket that does not answer, and the list is worked through at start and by
+    the next flush. A caller that wants the object gone at once schedules `links.flush_deletes` in the background
+    (the API does), or passes `flush=True` where waiting is acceptable (tests, scripts). A delete the bucket does not
+    accept stays on the list. The list keeps an object while links are off, and while the settings name another
+    endpoint or bucket, and works through it once they match it again."""
+    row = con.execute("SELECT id, path, thumb_path, link_name, link_target, mime FROM saved WHERE id = ?",
+                      (saved_id,)).fetchone()
     if row is None:
         return False
     for rel in (row["path"], row["thumb_path"]):
         if rel:
             _inside(cfg, rel).unlink(missing_ok=True)
-    con.execute("DELETE FROM saved WHERE id = ?", (saved_id,))
+    with db.transaction(con):
+        key = _remove_row(con, row)
+    if key and flush:
+        links.flush_deletes(con, first=key, transport=transport)
     return True
+
+
+def link(con: sqlite3.Connection, cfg: Config, saved_id: int, *, transport=None) -> str:
+    """The share link of a saved piece, made the first time it is asked for.
+
+    The first call draws a name, uploads the file, and only then stores the name; a failed upload stores nothing.
+    Later calls return the same address and upload nothing. Raises KeyError (no such piece), links.LinksOff (the
+    settings are not filled in) or links.LinkFailed (the bucket did not take the file)."""
+    links_cfg = links.load(con)
+    entry, path = get(con, cfg, saved_id)                  # KeyError first: an unknown id is a 404 even with links off
+    if links_cfg is None:
+        raise links.LinksOff("Links are not set up.")
+    ext = EXTENSIONS[entry["mime"]]
+    if entry["link_name"] and entry["link_target"] == links.target(links_cfg):
+        return links.public_link(links_cfg, entry["link_name"], ext)
+    # the stored link does not match the settings (another bucket or address): a new object is uploaded under a new
+    # name, and the old one goes on the deletion list below, in the same transaction as the new name.
+    try:
+        if path.stat().st_size > MAX_SHARE_BYTES:
+            raise links.LinkFailed("The file is too large to share.")
+        data = path.read_bytes()
+    except OSError:
+        raise links.LinkFailed("The saved file is missing.") from None
+    name = links.new_name()
+    while con.execute("SELECT 1 FROM saved WHERE lower(link_name) = ?", (name.lower(),)).fetchone():
+        name = links.new_name()                            # a name already in use is never overwritten
+    key = links.object_key(name, ext)
+    # The key goes on the deletion list, committed, before the file leaves the machine; the transaction that stores the
+    # name takes it off again. Whatever fails in between (the upload, the database, a killed process) leaves the
+    # object on the list, and the next flush deletes it (a 404 for an object that never arrived clears the entry).
+    # The key is "in flight" until the name is stored, so a flush running meanwhile leaves it alone. That is kept in
+    # memory, not in the table: a restart ends every upload, so nothing in flight can outlive the process.
+    with links.in_flight(key):
+        with db.transaction(con):
+            con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target, queued_at) VALUES (?, ?, ?)",
+                        (key, links.target(links_cfg), time.time()))
+        links.upload(links_cfg, key, data, entry["mime"], transport=transport)
+        with db.transaction(con):
+            current = con.execute("SELECT link_name, link_target FROM saved WHERE id = ?", (saved_id,)).fetchone()
+            if current is not None and (not current["link_name"] or current["link_target"] != links.target(links_cfg)):
+                if current["link_name"]:                       # the object the old name pointed to is still public
+                    con.execute("INSERT OR IGNORE INTO link_deletes(object_key, target) VALUES (?, ?)",
+                                (links.object_key(current["link_name"], ext), current["link_target"] or ""))
+                con.execute("UPDATE saved SET link_name = ?, link_target = ? WHERE id = ?",
+                            (name, links.target(links_cfg), saved_id))
+                con.execute("DELETE FROM link_deletes WHERE object_key = ?", (key,))
+                return links.public_link(links_cfg, name, ext)
+            # someone else won, or the piece was removed: the entry made above stays and the object is deleted below
+    links.flush_deletes(con, first=key, transport=transport)
+    if current is None:
+        raise KeyError(saved_id)
+    return links.public_link(links_cfg, current["link_name"], ext)

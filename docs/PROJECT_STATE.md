@@ -44,6 +44,7 @@ the untracked `.local/` folder.
 | Screenshots | Real-library screenshots stay private; public pull requests and docs use public-domain demo media | Owner decision |
 | Versioning | HashVer, `YYYY.MM.DD.<12 hex>`, commit date in UTC | Approved at Gate 1 |
 | Release 2026-12-20 | The interface was rebuilt (issue 81). Reading has three speeds and never pauses by itself (issue 86). There is no `.env` file; settings live in the app (issue 87). A made GIF can be saved as MP4, "Video with sound" | 2026-12-20 |
+| Share links | Optional and off by default (issue 88). The one feature that sends a file to an outside service: the owner's own bucket, only the piece Copy link is pressed on, under a random name. A separate Worker serves the bucket; the app serves nothing public and gains no public route. Threat model row T19 | Owner decision, 2026-12-20 |
 
 ## Search bake-off (2026-12-19)
 

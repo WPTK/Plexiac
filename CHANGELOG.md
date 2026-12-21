@@ -6,6 +6,14 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Added
+
+- Optional share links, off by default. With the five **Links** boxes of Settings, Web address filled in, **Copy link**
+  uploads a saved GIF or video, only when you press it, to your own private bucket under a random name and copies the
+  address; a separate Worker (`deploy/links-worker.js`) serves the bucket and Plexiac serves nothing public. It is the one
+  feature that sends a file to an outside service, and only a file you chose to share. Removing a piece, by hand or by
+  the automatic clean-up when Saved is full, ends its link. With nothing set up there is no button and no outgoing request.
+
 ### Fixed
 
 A sweep of every page at phone, sideways-phone, tablet and desktop sizes looked for controls a person cannot reach

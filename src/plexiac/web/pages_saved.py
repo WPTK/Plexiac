@@ -125,5 +125,6 @@ async def saved_delete_page(request: Request, saved_id: Whole) -> Response:
         finally:
             con.close()
     await run_in_threadpool(work)
+    api_media._flush_links_later(request)         # the bucket is asked after the answer is ready
     return RedirectResponse(url(request, "/saved?deleted=1"), status_code=303)
 

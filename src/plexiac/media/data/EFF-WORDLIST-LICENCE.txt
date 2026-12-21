@@ -1,0 +1,9 @@
+eff_large_wordlist.txt
+
+The EFF long wordlist for passphrases (7,776 words), published by the Electronic Frontier Foundation in 2016 in the
+post "Deep Dive: EFF's New Wordlists for Random Passphrases". The file is kept exactly as published: five dice digits,
+a tab, a word. Plexiac uses the words only and joins two of them, picked at random, into the name of a shared link.
+
+Licence: Creative Commons Attribution (CC BY). The release is cited as CC BY 3.0 US; the EFF website states CC BY 4.0
+for its original material today. Either way the condition is attribution, which is given in the NOTICE file at the top
+of the repository and in deploy/README.md.
