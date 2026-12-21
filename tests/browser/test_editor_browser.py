@@ -278,11 +278,65 @@ def test_tapping_a_line_with_speaker_dashes_puts_each_speaker_on_a_row(page_wide
 def test_on_a_phone_the_stage_lets_go_while_the_caption_has_the_keyboard(page_phone, app_url):
     page = page_phone
     open_editor(page, app_url)
-    assert page.locator(".stage").evaluate("el => getComputedStyle(el).position") == "sticky"
+    assert page.locator(".pin").evaluate("el => getComputedStyle(el).position") == "sticky"   # the stage is inside it
     big = page.locator("figure.pic").bounding_box()["height"]
     page.locator("#caption").focus()
+    expect(page.locator(".pin")).to_have_css("position", "static")
     expect(page.locator(".stage")).to_have_css("position", "static")
     assert page.locator("figure.pic").bounding_box()["height"] < big
+
+
+ON_TOP = """(el) => { const b = el.getBoundingClientRect();
+  const at = document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2);
+  return !!at && (at === el || el.contains(at) || at.contains(el)) && b.y >= 0 && b.bottom <= innerHeight; }"""
+TALL = "document.getElementById('script').style.setProperty('min-height', '1600px')"   # room to scroll, whatever the film
+
+
+@pytest.mark.parametrize("query, controls", [("", ["#caption", "[data-act=save]", "[data-options]"]),
+                                              ("&mode=gif", ["#caption", "#make-gif", "[data-options]"])],
+                         ids=["meme", "gif"])
+def test_on_a_phone_the_caption_and_the_buttons_stay_put_while_the_script_scrolls(page_phone, app_url, query, controls):
+    page = page_phone
+    open_editor(page, app_url, query=query)
+    page.evaluate(TALL)
+    before = {c: page.locator(c).bounding_box() for c in controls}
+    first_line = page.locator("#script button").first.bounding_box()["y"]
+    page.evaluate("window.scrollBy(0, 500)")
+    page.wait_for_function("() => scrollY >= 400")
+    assert page.locator("#script button").first.bounding_box()["y"] < first_line - 300, "the script moved"
+    for control in controls:
+        assert page.locator(control).bounding_box() == before[control], f"{control} moved with the script"
+        assert page.locator(control).evaluate(ON_TOP), f"{control} is covered or off the screen"
+
+
+def test_on_a_phone_a_line_the_script_scrolls_to_lands_below_the_pinned_buttons(page_phone, app_url):
+    page = page_phone
+    open_editor(page, app_url)
+    page.evaluate(TALL)
+    last = page.locator("#script li").last
+    last.evaluate("el => el.scrollIntoView({ block: 'nearest' })")
+    page.evaluate("window.scrollBy(0, 300)")
+    first = page.locator("#script li").first
+    first.evaluate("el => el.scrollIntoView({ block: 'nearest' })")
+    pinned_bottom = page.locator(".make").bounding_box()
+    assert first.bounding_box()["y"] >= pinned_bottom["y"] + pinned_bottom["height"] - 1, "the line is under the buttons"
+
+
+def test_in_a_short_window_moving_the_head_does_not_scroll_the_page(browser, app_url):
+    context = browser.new_context(viewport={"width": 390, "height": 560}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    try:
+        open_editor(page, app_url, t=2000)
+        page.evaluate(TALL)
+        assert page.locator(".make").evaluate("el => getComputedStyle(el.parentElement).position") != "sticky"
+        head = page.locator("#scrubber")
+        head.focus()
+        for _ in range(40):
+            head.press("ArrowRight")
+        page.wait_for_timeout(300)
+        assert page.evaluate("scrollY") == 0, "the page moved under the finger"
+    finally:
+        context.close()
 
 
 # --- the scrubber ---------------------------------------------------------------------------------------------------------
@@ -296,7 +350,8 @@ def test_the_strip_has_twelve_frames_a_head_and_a_range_that_reads_out_the_time(
     assert scrubber.get_attribute("aria-valuetext") == clock_text(page) == "0:09.0"
     head = page.locator("#head")
     assert float(head.evaluate("el => el.style.getPropertyValue('--x')")) > 0
-    assert page.locator("[style]").count() <= 1      # script sets custom properties only (the head)
+    styled = page.locator("[style]").evaluate_all("els => els.map((el) => el.getAttribute('style'))")
+    assert len(styled) <= 2 and all(re.fullmatch(r"\s*--[a-z]+:[^;]*;?\s*", s) for s in styled), styled   # custom properties only: the head, the pinned height
 
 
 def test_keys_on_the_scrubber_arrows_page_home_end(page_wide, app_url):

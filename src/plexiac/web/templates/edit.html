@@ -16,6 +16,7 @@
 {% block main %}
 <div class="editor" id="editor" data-item="{{ data.item.id }}">
   <p class="needs-js note" data-nojs>The editor needs JavaScript.</p>
+  <div class="pin">
   <section class="stage">
     <figure class="pic">
       <img id="pic" alt="Frame at {{ data.t|mmss }}" width="1280" height="720" decoding="async">
@@ -77,6 +78,7 @@
     </div>
     <p class="err" id="send-error" data-send-error role="status" hidden></p>
   </section>
+  </div>
   <section class="lines">
     <h1 class="where" dir="auto">{{ data.item.where }}</h1>
     <ol class="script" id="script"></ol>

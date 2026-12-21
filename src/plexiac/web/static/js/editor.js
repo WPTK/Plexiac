@@ -25,6 +25,13 @@ let mode = getMode("meme");       // setMode below opens the mode the address na
 const editor = document.getElementById("editor");
 document.querySelector("[data-nojs]")?.remove();
 
+// Where the picture and the buttons are pinned (one column, see editor.css), the script needs their height to
+// stop a line it scrolls to from landing under them. With no box (two columns) the height is 0 and nothing uses it.
+const pin = editor.querySelector(".pin");
+if (pin && "ResizeObserver" in window) {
+  new ResizeObserver(() => editor.style.setProperty("--pin", `${Math.round(pin.getBoundingClientRect().height)}px`)).observe(pin);
+}
+
 const memory = remembered();
 const state = {
   mode: "meme",
