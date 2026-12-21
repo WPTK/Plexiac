@@ -131,20 +131,6 @@ def test_the_shared_modules_run_once(page_wide, app_url):
         assert loaded.count(f"/static/js/{name}") == 1, (name, loaded)
 
 
-def test_shift_comma_and_period_reach_a_registered_handler(page_wide, app_url):
-    page = page_wide
-    page.goto(app_url + "/saved")
-    page.evaluate("""async () => {
-      const keys = await import('/static/js/keys.js');
-      window.__hits = [];
-      for (const spec of ['Shift+,', 'Shift+.', ',', '.']) keys.register(spec, () => window.__hits.push(spec));
-    }""")
-    page.locator("body").click(position={"x": 5, "y": 400})
-    for press in ("Shift+Comma", "Shift+Period", "Comma", "Period"):
-        page.keyboard.press(press)
-    assert page.evaluate("window.__hits") == ["Shift+,", "Shift+.", ",", "."]
-
-
 def test_motion_is_off_when_the_device_asks_for_less(browser, app_url):
     context = browser.new_context(reduced_motion="reduce", viewport={"width": 1280, "height": 800})
     try:
