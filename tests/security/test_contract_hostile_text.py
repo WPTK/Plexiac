@@ -157,8 +157,13 @@ async def test_search_results_page_and_fragment_show_hostile_text_only_escaped(s
         assert r.status_code == 200
         check_page(r, [SHOW_TITLE, FILM_TITLE], f"{path} {headers}")
         assert "<mark>harbor</mark>" in r.text
-        for line in STORED:
-            assert f"<mark>harbor</mark> {escape(line)}" in r.text, f"{path}: the marked snippet of {line!r} is not shown"
+    for item in ids.values():                       # the lines of one title are listed at the title's own address
+        for headers in ({}, {"HX-Request": "true"}):
+            r = await _get(client, f"/search?q=harbor&item={item}", headers=headers)
+            assert r.status_code == 200
+            check_page(r, [], f"lines of item {item} {headers}")
+            for line in STORED:
+                assert f"<mark>harbor</mark> {escape(line)}" in r.text, f"item {item}: the marked snippet of {line!r} is not shown"
     for q in (SCRIPT, IMG, BREAKOUT, HANDLER, TEMPLATE):
         for headers in ({}, {"HX-Request": "true"}):
             r = await client.get("/search", params={"q": q}, headers=headers)
@@ -166,41 +171,50 @@ async def test_search_results_page_and_fragment_show_hostile_text_only_escaped(s
     assert ids["episode"] and ids["movie"]
 
 
-async def test_scene_pages_show_every_hostile_line_and_title_only_escaped(site):
-    client, _, ids = site
-    for kind, item in ids.items():
-        for i in range(len(HOSTILE)):
-            t = (10 + 10 * i) * 1000 + 500
-            r = await _get(client, f"/scene/{item}?t={t}")
+async def test_the_filter_sheet_lists_hostile_titles_only_escaped(site):
+    client, _, _ = site
+    for path in ("/search/filter?q=harbor", "/search/filter?q=harbor&fragment=1"):
+        for headers in ({}, {"HX-Request": "true"}):
+            r = await _get(client, path, headers=headers)
             assert r.status_code == 200
-            check_page(r, [STORED[i], SHOW_TITLE if kind == "episode" else FILM_TITLE], f"scene {kind} t={t}")
-            frag = await _get(client, f"/scene/{item}/cues?t={t}")
-            check_page(frag, [STORED[i]], f"cues {kind} t={t}")
-        full = await _get(client, f"/scene/{item}?t=10500")
-        assert all(str(escape(line)) in full.text for line in STORED), f"scene {kind}: not every line is in the transcript"
+            check_page(r, [SHOW_TITLE], f"{path} {headers}")
+            assert 'class="picks"' in r.text and "<li " in r.text
 
 
-async def test_builder_pages_prefill_the_line_escaped_and_keep_the_json_block_closed(site):
+async def test_random_and_the_old_scene_address_redirect_without_echoing_text(site):
     client, _, ids = site
-    for kind, item in ids.items():
-        for i, line in enumerate(STORED):
-            start = (10 + 10 * i) * 1000
-            for path in (f"/make/meme?item={item}&t={start + 500}", f"/make/strip?item={item}&t={start + 500}",
-                         f"/make/clip?item={item}&start={start}&end={start + 2000}"):
-                r = await _get(client, path)
-                assert r.status_code == 200, path
-                check_page(r, [line], f"{path} ({kind})")
-                blocks = [body for attrs, body in _scripts(r.text) if attrs.get("id") == "make-data"]
-                assert len(blocks) == 1, path
-                assert "</" not in blocks[0] and "<script" not in blocks[0].lower(), path
-                if line in (SCRIPT, BREAKOUT):
-                    assert "\\u003c" in blocks[0], f"{path}: the JSON block does not escape '<'"
+    r = await client.get("/random", follow_redirects=False)
+    assert r.status_code == 302 and re.fullmatch(r"/edit/\d+\?t=\d+", r.headers["location"]), r.headers["location"]
+    for item in ids.values():
+        r = await client.get(f"/scene/{item}?t=10500", follow_redirects=False)
+        assert r.status_code == 308 and r.headers["location"] == f"/edit/{item}?t=10500"
+    r = await client.get(f"/scene/{SCRIPT}", follow_redirects=False)
+    assert r.status_code in (400, 404, 422) and SCRIPT not in r.text
 
 
 def _scripts(text: str):
     page = _Page()
     page.feed(text)
     return page.scripts
+
+
+async def test_editor_pages_prefill_the_line_escaped_and_keep_the_json_block_closed(site):
+    client, _, ids = site
+    for kind, item in ids.items():
+        for i, line in enumerate(STORED):
+            start = (10 + 10 * i) * 1000
+            path = f"/edit/{item}?t={start + 500}"
+            r = await _get(client, path)
+            assert r.status_code == 200, path
+            check_page(r, [line], f"{path} ({kind})")
+            blocks = [body for attrs, body in _scripts(r.text) if attrs.get("id") == "edit-data"]
+            assert len(blocks) == 1, path
+            assert "</" not in blocks[0] and "<script" not in blocks[0].lower(), path
+            if line in (SCRIPT, BREAKOUT):
+                assert "\\u003c" in blocks[0], f"{path}: the JSON block does not escape '<'"
+        lines = await client.get(f"/edit/{item}/lines?t=10000")
+        assert lines.status_code == 200 and lines.headers["content-type"].startswith("application/json")
+        assert lines.headers.get("x-content-type-options") == "nosniff"      # JSON the browser never reads as a page
 
 
 async def test_saved_pages_show_a_hostile_name_and_line_only_escaped(site):
@@ -228,8 +242,8 @@ async def test_saved_pages_show_a_hostile_name_and_line_only_escaped(site):
 
 async def test_the_error_page_for_a_bad_id_never_echoes_markup(site):
     client, _, _ = site
-    for path in ("/scene/999999", f"/scene/{SCRIPT}", f"/scene/{IMG}", "/saved/999999", f"/saved/{BREAKOUT}",
-                 f"/make/meme?item={SCRIPT}&t=1", f"/make/strip?item=999999&t={IMG}", "/make/clip?item=999999&start=1&end=2"):
+    for path in ("/saved/999999", f"/saved/{BREAKOUT}",
+                 f"/edit/{SCRIPT}", f"/edit/999999?t={IMG}", f"/edit/{IMG}"):
         r = await client.get(path)
         assert r.status_code in (404, 422, 400), (path, r.status_code)
         # every listed route answers with a page; none reaches a JSON error answer (that is covered by the JSON test below)

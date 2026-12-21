@@ -123,7 +123,7 @@ async def test_frame_validation_and_unknown_item(env):
     r = await client.get("/api/frame", params={"item": ids["ok"]})
     assert r.status_code == 422 and "'t'" in r.json()["error"]
     r = await client.get("/api/frame", params={"item": 9999, "t": 0})
-    assert r.status_code == 404 and r.json() == {"error": "There is no such item."}
+    assert r.status_code == 404 and r.json() == {"error": "That title is gone. Search again."}
 
 
 async def test_strip_preview_lists_frame_urls(env):
@@ -166,7 +166,7 @@ async def test_a_strip_panel_that_fails_answers_like_a_single_picture_would(env)
     client, _, ids = env
     panels = [{"item": ids["ok"], "t": 1000, "boxes": []}, {"item": 987654, "t": 1000, "boxes": []}]
     r = await client.post("/api/strip", json={"panels": panels})
-    assert (r.status_code, r.json()) == (404, {"error": "There is no such item."})
+    assert (r.status_code, r.json()) == (404, {"error": "That title is gone. Search again."})
     r = await client.get("/api/strip", params={"item": 987654, "t": 0})
     assert r.status_code == 404
 
@@ -188,9 +188,9 @@ async def test_clip_errors(env):
     client, _, ids = env
     base = {"item": ids["ok"], "start": 0, "end": 9000, "format": "gif", "preset": "small"}
     r = await client.post("/api/clip", json=base)
-    assert r.status_code == 422 and "8 seconds" in r.json()["error"] and "gif" in r.json()["error"]
+    assert r.status_code == 422 and "8 seconds" in r.json()["error"]
     r = await client.post("/api/clip", json={**base, "end": 0})
-    assert r.status_code == 422 and "after its start" in r.json()["error"]
+    assert r.status_code == 422 and "after the start" in r.json()["error"]
     r = await client.post("/api/clip", json={**base, "format": "avi"})
     assert r.status_code == 422 and "format" in r.json()["error"]
     r = await client.post("/api/clip", json={**base, "preset": "huge", "end": 2000})

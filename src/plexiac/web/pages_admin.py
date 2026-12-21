@@ -439,7 +439,7 @@ STATE_COUNT = {
     "failed": ("{n} title could not be read", "{n} titles could not be read"),
 }
 DONE_TEXT = {"started": "Reading started.", "paused": "Paused.", "resumed": "Reading again.",
-             "synced": "Syncing with Plex.", "cleared": "Cache emptied.", "busy": "Already syncing."}
+             "synced": "Syncing with Plex.", "cleared": "Cache cleared.", "busy": "Already syncing."}
 FIND_LIMIT = 8
 
 
@@ -694,7 +694,7 @@ STORAGE_MB = (5000, 10000, 20000)      # 5, 10 and 20 GB for the saved store
 SECTIONS = ("plex", "libraries", "reading", "storage", "look")
 SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading pace saved.", "storage": "Storage saved.",
               "look": "Look saved."}
-BAD_CHOICE = "That choice is not available. Choose one of the buttons."
+BAD_CHOICE = "Choose one of the buttons."
 
 
 def _gb(mb: int) -> str:

@@ -1,0 +1,39 @@
+/* Saved: the grid of pieces (the shared .wall and .hit do the layout) and the page of one piece.
+   Colours, type sizes and spacing come from tokens.css; shared pieces (.bar, .btn, .sheet, .kind) live in app.css. */
+@layer components {
+  /* ---- the grid ---- */
+  /* The box is reserved before the thumbnail arrives, and stays when a piece has none. */
+  .p-saved .hit .pic { aspect-ratio: 16 / 9; background: var(--pic); border-radius: 6px; }
+  /* the whole piece in each tile, centred on the tile's own background (the results wall crops, Saved does not) */
+  .p-saved .hit img { object-fit: contain; }
+  .p-saved .hit .go { display: block; }
+  .p-saved .hit .go:focus-visible { outline-offset: 4px; }
+  .p-saved .more { display: flex; justify-content: center; margin: 0; padding: var(--space-2) 0 var(--space-7); }
+  .p-saved .empty { display: flex; flex-direction: column; align-items: center; padding: var(--space-7) var(--space-4); }
+  .p-saved .none { margin: 0; text-align: center; font-size: var(--fs-4); font-weight: var(--fw-2); }
+  .p-saved .err { margin: 0 var(--space-4) var(--space-4); text-align: center; }
+
+  /* ---- one piece ---- */
+  .piece { display: flex; flex-direction: column; gap: var(--space-3); max-width: 640px; margin: 0 auto;
+    padding: var(--space-1) var(--space-4) var(--space-7); }
+  /* the editor's stage: one 16:9 box, the piece fitted inside it */
+  .stage { margin: 0 calc(-1 * var(--space-4)); background: var(--pic); aspect-ratio: 16 / 9; max-height: 34dvh; width: auto; }
+  .stage img, .stage video { display: block; width: 100%; height: 100%; object-fit: contain; }
+  .acts { display: flex; gap: var(--space-2); }
+  .acts > .btn, .acts > form { flex: 1; }
+  .acts > form > .btn { width: 100%; }
+  .send { display: flex; gap: var(--space-2); flex: 1; }
+  .send .btn { flex: 1; padding: 0 var(--space-2); }
+  .hint { margin: 0; font-size: var(--fs-1); color: var(--muted); }
+  .err { margin: 0; line-height: 1.3; }
+  .where { margin: var(--space-1) 0 0; font-size: var(--fs-1); color: var(--muted); }
+  .ask { display: flex; flex-direction: column; gap: var(--space-3); }
+  .ask h2 { font-size: var(--fs-3); font-weight: var(--fw-2); }
+  .sheet > footer form { flex: 1; display: flex; }
+  .sheet > footer .btn { flex: 1; }
+
+  @media (min-width: 700px) {
+    .stage { margin: 0; max-height: 58dvh; border-radius: 8px; overflow: hidden; background: none; }
+    .piece { padding-top: var(--space-3); }
+  }
+}

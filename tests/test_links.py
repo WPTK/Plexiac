@@ -623,12 +623,13 @@ def test_the_list_waits_while_links_are_turned_off(home):
 
 
 def test_a_row_is_removed_in_one_place_only():
-    """Pruning (the editor's save-on-make) must go through history.delete, so a link can never outlive its piece."""
+    """Pruning (the editor's save-on-make) and delete share one removal function, which queues the object."""
     source = Path(history.__file__).read_text(encoding="utf-8")
     assert len(re.findall(r"DELETE FROM saved\b", source)) == 1
     tree = ast.parse(source)
     owner = next(f for f in tree.body if isinstance(f, ast.FunctionDef) and "DELETE FROM saved " in ast.unparse(f))
-    assert owner.name == "delete"
+    assert owner.name == "_remove_row"
+    assert "link_deletes" in ast.unparse(owner)
 
 
 def test_a_link_made_while_the_piece_was_removed_is_not_left_in_the_bucket(home, monkeypatch):
@@ -847,3 +848,68 @@ async def test_nothing_is_sent_when_links_are_off_even_for_a_delete(site):
     saved = _saved(app, cfg)
     assert (await client.delete(f"/api/saved/{saved}")).status_code == 204
     assert bucket.requests == []
+
+
+# --- clean-up of old pieces ends their links ---------------------------------------------------------------------
+
+BIG = b"\0" * (20 * 1024 * 1024)
+
+
+def keep_big(con, cfg) -> int:
+    return history.save(con, cfg, kind="clip", title="A clip", item_id=None, params={}, data=BIG, mime="video/mp4")
+
+
+def test_making_room_queues_the_pruned_pieces_object_in_the_same_transaction(home):
+    con, cfg = home
+    turn_on(con)
+    settings.set(con, "saved_cap_mb", 50)
+    bucket = FakeBucket()
+    oldest = keep_big(con, cfg)
+    history.link(con, cfg, oldest, transport=bucket.transport())
+    (key,) = bucket.objects
+    assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+    newer = keep_big(con, cfg)
+    history.link(con, cfg, newer, transport=bucket.transport())
+    keep_big(con, cfg)                                              # full: the oldest is pruned to make room
+    assert con.execute("SELECT id FROM saved WHERE id = ?", (oldest,)).fetchone() is None
+    assert [r["object_key"] for r in con.execute("SELECT object_key FROM link_deletes")] == [key]
+    links.flush_deletes(con, transport=bucket.transport())
+    assert key not in bucket.objects and len(bucket.objects) == 1
+    assert con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+
+
+async def test_a_save_that_prunes_a_linked_piece_ends_its_link_in_the_background(site):
+    client, app, bucket, _ = site
+    turn_on(app.state.con)
+    settings.set(app.state.con, "saved_cap_mb", 50)
+    first = await client.post("/api/saved", data={"kind": "clip"}, files={"file": ("a.mp4", BIG, "video/mp4")})
+    second = await client.post("/api/saved", data={"kind": "clip"}, files={"file": ("b.mp4", BIG, "video/mp4")})
+    assert (await client.post(f"/api/saved/{first.json()['id']}/link")).status_code == 200
+    assert (await client.post(f"/api/saved/{second.json()['id']}/link")).status_code == 200
+    assert len(bucket.objects) == 2
+    third = await client.post("/api/saved", data={"kind": "clip"}, files={"file": ("c.mp4", BIG, "video/mp4")})
+    assert third.status_code == 201
+    await asyncio.gather(*app.state.link_tasks)
+    assert len(bucket.objects) == 1
+    assert app.state.con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 0
+
+
+async def test_the_page_form_delete_ends_the_link_and_does_not_wait_for_the_bucket(site):
+    client, app, bucket, cfg = site
+    turn_on(app.state.con)
+    saved = _saved(app, cfg)
+    await client.post(f"/api/saved/{saved}/link")
+    assert len(bucket.objects) == 1
+    gate = threading.Event()
+    real = bucket.transport()
+
+    def slow(request):
+        gate.wait(timeout=20)
+        return real.handle_request(request)
+    app.state.links_transport = httpx.MockTransport(slow)
+    r = await client.post(f"/saved/{saved}/delete", data={"confirm": "yes"})
+    assert r.status_code == 303                                         # answered while the bucket is stuck
+    assert len(bucket.objects) == 1 and app.state.con.execute("SELECT COUNT(*) FROM link_deletes").fetchone()[0] == 1
+    gate.set()
+    await asyncio.gather(*app.state.link_tasks)
+    assert bucket.objects == {}

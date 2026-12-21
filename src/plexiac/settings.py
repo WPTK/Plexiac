@@ -33,7 +33,7 @@ DEFAULTS: dict[str, Any] = {
     "tonemap": "hable",                # hable | mobius | reinhard
     "still_height": 720,
     "clip_max_s": {"gif": 8, "webp": 10, "mp4": 20},
-    "saved_cap_mb": 2000,              # the saved gallery in total; saving is refused beyond it
+    "saved_cap_mb": 2000,              # the saved gallery in total; past it the oldest entries are removed to make room
     # web ui: the household theme, written by the server as data-theme on every page
     "default_theme": "amber",
     # network: how this app is reached. The web layer holds these in memory and a change applies at once.

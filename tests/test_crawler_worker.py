@@ -297,7 +297,9 @@ async def test_slow_reading_waits_three_polls_to_speed_up(path, con):
     async def extract(*a, **kw):
         if kw["readrate"] is None:
             seen_at.append(len(polls_after_clear))
-        return await real(*a, **kw)
+        result = await real(*a, **kw)
+        await asyncio.sleep(0.1)    # a read takes time, so the queue outlasts the three polls on a fast machine
+        return result
 
     fake.extract_embedded = extract
     crawler = make(path, fake, client)
@@ -376,7 +378,9 @@ async def test_a_new_pace_applies_at_once_without_waiting_three_polls(path, con)
     async def extract(*a, **kw):
         if kw["readrate"] is None:
             seen_at.append(len(polls))
-        return await real(*a, **kw)
+        result = await real(*a, **kw)
+        await asyncio.sleep(0.1)    # a read takes time, so the queue outlasts the change of pace on a fast machine
+        return result
 
     fake.extract_embedded = extract
     crawler = make(path, fake, Client(streams(1)))

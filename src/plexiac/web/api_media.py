@@ -166,15 +166,13 @@ def _translate(e: Exception) -> JSONResponse:
     if isinstance(e, FFmpegError):
         if e.returncode == -1:
             return _fail(504, "Rendering took too long and was stopped.")
-        return _fail(502, "The video could not be processed.")
+        return _fail(502, "The file for this title could not be read. Try again.")
     if isinstance(e, KeyError):
-        return _fail(404, "There is no such item.")
+        return _fail(404, "That title is gone. Search again.")
     if isinstance(e, MediaMissing):
-        return _fail(404, "The media file for this item is not available.")
-    if isinstance(e, history.GalleryFull):
-        return _fail(507, str(e))
+        return _fail(404, "The file for this title is missing. Check that it is in its folder.")
     if isinstance(e, MediaOutsideRoots):
-        return _fail(409, "The media file for this item is outside the folders Plexiac may read.")
+        return _fail(409, "The file for this title is outside the folders Plexiac may read.")
     if isinstance(e, ValueError):
         return _fail(422, str(e))
     raise e
@@ -313,12 +311,12 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
 
 async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins) -> clips.ClipResult:
     if body.end <= body.start:
-        raise ValueError("The end of the clip must come after its start.")
+        raise ValueError("The end must come after the start.")
     if body.sound and body.format != "mp4":
-        raise ValueError("Sound is only available for mp4 clips.")
+        raise ValueError("Sound works only with MP4.")
     cap = (await _db(request, lambda con: knobs.get(con, "clip_max_s")))[body.format]
     if body.end - body.start > cap * 1000:
-        raise ValueError(f"A {body.format} clip can be at most {cap} seconds long.")
+        raise ValueError(f"Use {cap} seconds or less.")
     return await clips.render_clip(_ctx(request), body.item, body.start, body.end, fmt=body.format,
                                    preset=body.preset, boxes=_boxes(body.boxes), style=_style(body.style),
                                    cancel=cancel, hold=hold, sound=body.sound)
@@ -588,10 +586,11 @@ async def _store_upload(request: Request, cfg: Any, data: Path, mime: str, kind:
         return _save(con, cfg, kind=kind, title=label, item_id=item, params=params, data=data, mime=mime)
     try:
         entry = await _db(request, work)
-    except history.GalleryFull as e:
-        return _translate(e)
+    except ValueError as e:                 # a file larger than the whole saved limit
+        return _fail(422, str(e))
+    _flush_links_later(request)                   # a save that made room left objects on the deletion list
     if entry is None:
-        return _fail(404, "There is no such item.")
+        return _fail(404, "That title is gone. Search again.")
     return JSONResponse(entry, status_code=201)
 
 
@@ -609,6 +608,10 @@ async def _save_render(request: Request, raw: dict) -> Response:
         return _fail(422, "The value for 'title' is not valid: at most 200 characters.")
     cfg = _ctx(request).cfg
     params = body.model_dump()
+    first_item = body.panels[0].item if isinstance(body, StripIn) else body.item
+    same = await _db(request, lambda con: history.find_same(con, kind=source, item_id=first_item, params=params))
+    if same is not None:                    # the same piece is already saved: answer with that entry, render nothing
+        return JSONResponse(_entry(same), status_code=200)
 
     async def work(cancel: asyncio.Event) -> Response:
         thumb = None
@@ -632,9 +635,11 @@ async def _save_render(request: Request, raw: dict) -> Response:
         def store(con: sqlite3.Connection) -> dict:
             label = (title or "").strip() or _item_label(con, item) or "Saved item"
             return _save(con, cfg, kind=source, title=label, item_id=item, params=params, data=data, mime=mime,
-                         thumb=thumb)
+                         thumb=thumb, reuse=True)
         async with _ctx(request).gates.decode.enter():          # the thumbnail is decoded here
-            return JSONResponse(await _db(request, store), status_code=201)
+            stored = await _db(request, store)
+        _flush_links_later(request)               # a save that made room left objects on the deletion list
+        return JSONResponse(stored, status_code=201)
     return await _serve(request, work)
 
 
@@ -660,7 +665,7 @@ async def saved_get(request: Request, saved_id: Whole) -> Response:
     try:
         entry, _ = await _db(request, lambda con: history.get(con, cfg, saved_id))
     except KeyError:
-        return _fail(404, "There is no such saved item.")
+        return _fail(404, "That is no longer in Saved.")
     return JSONResponse(_entry(entry))
 
 
@@ -670,7 +675,7 @@ async def saved_file(request: Request, saved_id: Whole, download: bool = False) 
     try:
         entry, path = await _db(request, lambda con: history.get(con, cfg, saved_id))
     except KeyError:
-        return _fail(404, "There is no such saved item.")
+        return _fail(404, "That is no longer in Saved.")
     if not path.is_file():
         return _fail(404, "The saved file is missing.")
     headers = {"Content-Disposition": _disposition(f"{_clean_name(entry['title'])}{path.suffix}", download),
@@ -684,9 +689,9 @@ async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     try:
         path: Path | None = await _db(request, lambda con: history.thumb(con, cfg, saved_id))
     except KeyError:
-        return _fail(404, "There is no such saved item.")
+        return _fail(404, "That is no longer in Saved.")
     if path is None or not path.is_file():
-        return _fail(404, "This saved item has no thumbnail.")
+        return _fail(404, "That Saved entry has no frame.")
     return FileResponse(path, media_type=JPEG, headers={"Cache-Control": "private, max-age=86400"})
 
 
@@ -720,7 +725,7 @@ async def saved_link(request: Request, saved_id: Whole) -> Response:
     try:
         address = await _db(request, lambda con: history.link(con, cfg, saved_id, transport=transport))
     except KeyError:
-        return _fail(404, "There is no such saved item.")
+        return _fail(404, "That is no longer in Saved.")
     except links.LinksOff:
         return _fail(409, "Links are not turned on. Fill in the Links part of Settings, Web address.")
     except links.LinkFailed as e:
@@ -734,7 +739,7 @@ async def saved_delete(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
     transport = getattr(request.app.state, "links_transport", None)
     if not await _db(request, lambda con: history.delete(con, cfg, saved_id, transport=transport, flush=False)):
-        return _fail(404, "There is no such saved item.")
+        return _fail(404, "That is no longer in Saved.")
     _flush_links_later(request)               # the bucket is asked after the answer is ready
     return Response(status_code=204)
 

@@ -83,7 +83,7 @@ def search(request: Request, q: str = "", prefix: bool = False, page: Whole = 1,
 def _item_row(con: sqlite3.Connection, item_id: int) -> sqlite3.Row:
     row = con.execute("SELECT * FROM item WHERE id = ? AND gone = 0", (item_id,)).fetchone()
     if row is None:
-        raise ApiError(404, "There is no such item.")
+        raise ApiError(404, "That title is gone. Search again.")
     return row
 
 
@@ -106,7 +106,7 @@ async def set_offset(request: Request, item_id: Whole) -> dict:
     body = await _json_object(request)
     value = body.get("sub_offset_ms")
     if isinstance(value, bool) or not isinstance(value, int) or abs(value) > 600_000:
-        raise ApiError(422, "The timing change must be a whole number of milliseconds, within ten minutes either way.",
+        raise ApiError(422, "Use a timing change within 10 minutes either way.",
                        "sub_offset_ms")
     _item_row(con, item_id)
     with transaction(con):

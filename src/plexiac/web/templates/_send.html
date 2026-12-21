@@ -1,0 +1,13 @@
+{#- The send row: Share, Copy and Save for one file. Include it with a context value
+      send = {url, mime, name}   (url may be empty where script supplies the file, as in the editor)
+    {% with send = {"url": "/api/saved/3/file", "mime": "image/jpeg", "name": "Title 3m05s.jpg"} %}{% include "_send.html" %}{% endwith %}
+    share.js wires every [data-send] on the page: it shows Share and Copy where this browser can do them for this
+    file, makes Save the filled button where it cannot, and adds the press-and-hold line. `extra` is an optional slot
+    for one more button. Save is a plain download link, so it works without script when `send.url` is set. -#}
+{% from "_ui.html" import icon %}
+<div class="send" data-send data-url="{{ send.url }}" data-mime="{{ send.mime }}" data-name="{{ send.name }}">
+  <button class="btn main" type="button" data-act="share" hidden><span class="w"><span>Share</span><span aria-hidden="true">Shared</span></span></button>
+  <button class="btn" type="button" data-act="copy" hidden><span class="w"><span>Copy</span><span aria-hidden="true">Copied</span></span></button>
+  <a class="btn" href="{{ send.url or '#' }}" download="{{ send.name }}" data-act="save"><span class="w"><span>Save</span><span aria-hidden="true">Saved</span></span></a>
+  {% if extra is defined %}{{ extra }}{% endif %}
+</div>

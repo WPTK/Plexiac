@@ -1,0 +1,111 @@
+{% extends "base.html" %}
+{% from "_ui.html" import icon %}
+{% block css %}
+<link rel="stylesheet" href="{{ static('css/editor.css') }}">
+<noscript><link rel="stylesheet" href="{{ static('css/editor-nojs.css') }}"></noscript>
+{% endblock %}
+{% block bar %}
+<header class="bar edit">
+  <a class="icon" href="{{ url('/') }}" aria-label="Back" data-back>{{ icon("back") }}</a>
+  <div class="tabs" role="group" aria-label="Make" data-modes{% if data.modes|length < 2 %} hidden{% endif %}>
+    {% for m in data.modes %}<button type="button" data-mode="{{ m }}" aria-pressed="{{ 'true' if m == data.mode else 'false' }}"{% if m == data.mode %} aria-current="true"{% endif %}>{{ {"meme": "Meme", "strip": "Strip", "gif": "GIF"}[m] }}</button>{% endfor %}
+  </div>
+  <a class="btn quiet" href="{{ url('/random') }}">Random</a>
+</header>
+{% endblock %}
+{% block main %}
+<div class="editor" id="editor" data-item="{{ data.item.id }}">
+  <p class="needs-js note" data-nojs>The editor needs JavaScript.</p>
+  <section class="stage">
+    <figure class="pic">
+      <img id="pic" alt="Frame at {{ data.t|mmss }}" width="1280" height="720" decoding="async">
+      <noscript><img src="{{ frame_src }}" alt="Frame at {{ data.t|mmss }}" width="1280" height="720"></noscript>
+      <img id="made" alt="" width="1280" height="720" hidden>
+      <video id="made-video" controls loop playsinline hidden></video>
+      <span class="kind" id="kind" hidden>GIF</span>
+      <div class="fail" id="pic-fail" role="alert" hidden>
+        <p>Couldn't make this frame.</p>
+        <button class="btn" type="button" id="pic-retry">Try again</button>
+      </div>
+    </figure>
+    <div class="scrub" data-scrub>
+      <div class="clock"><span class="grp">
+        <button class="step" type="button" data-step="-1" aria-label="Back 1 frame">{{ icon("chevron-left") }}</button>
+        <output id="clock" aria-hidden="true">{{ data.t|mmss(tenths=True) }}</output>
+        <button class="step" type="button" data-step="1" aria-label="Forward 1 frame">{{ icon("chevron-right") }}</button>
+      </span></div>
+      <div class="track" id="track">
+        <div class="thumbs" id="thumbs"></div>
+        <span class="head" id="head"></span>
+        <input class="under" id="scrubber" type="range" min="{{ [data.t - 12000, 0]|max }}" max="{{ [data.t + 12000, data.item.duration_ms]|min if data.item.duration_ms else data.t + 12000 }}" step="1" value="{{ data.t }}" aria-label="Frame" aria-valuetext="{{ data.t|mmss(tenths=True) }}">
+      </div>
+    </div>
+    <div class="scrub" data-scrub-gif hidden>
+      <div class="clock two">
+        <span class="grp">
+          <button class="step" type="button" data-end="start" data-gif-step="-1" aria-label="Start back 1 frame">{{ icon("chevron-left") }}</button>
+          <output id="gif-start-clock" aria-hidden="true"></output>
+          <button class="step" type="button" data-end="start" data-gif-step="1" aria-label="Start forward 1 frame">{{ icon("chevron-right") }}</button>
+        </span>
+        <output class="len" id="gif-length" aria-live="off"></output>
+        <span class="grp">
+          <button class="step" type="button" data-end="end" data-gif-step="-1" aria-label="End back 1 frame">{{ icon("chevron-left") }}</button>
+          <output id="gif-end-clock" aria-hidden="true"></output>
+          <button class="step" type="button" data-end="end" data-gif-step="1" aria-label="End forward 1 frame">{{ icon("chevron-right") }}</button>
+        </span>
+      </div>
+      <div class="track" id="gif-track">
+        <div class="thumbs" id="gif-thumbs"></div>
+        <span class="shade" id="gif-shade-l"></span><span class="shade r" id="gif-shade-r"></span>
+        <span class="span" id="gif-span"><b class="h l"></b><b class="h r"></b></span>
+        <input class="under lo" id="gif-start" type="range" min="0" max="1" step="1" value="0" aria-label="Start">
+        <input class="under hi" id="gif-end" type="range" min="0" max="1" step="1" value="1" aria-label="End">
+      </div>
+    </div>
+    <div class="panels" id="panels" role="group" aria-label="Frames" hidden></div>
+  </section>
+  <section class="make">
+    <label class="field cap"><span class="vh">Caption</span><textarea id="caption" rows="1" maxlength="300" aria-label="Caption" autocomplete="off">{{ caption }}</textarea></label>
+    <div class="acts">
+      {% with send = {"url": "", "mime": "image/jpeg", "name": "frame.jpg"} %}{% include "_send.html" %}{% endwith %}
+      <div class="send" data-make hidden><button class="btn" type="button" id="make-gif">Make GIF</button></div>
+      <div class="busy" data-busy hidden><span id="busy-text">Making GIF</span><progress aria-labelledby="busy-text"></progress></div>
+      <button class="btn" type="button" id="cancel-gif" hidden>Cancel</button>
+      <p class="err" id="make-error" data-make-error hidden></p>
+      <button class="btn" type="button" id="retry-gif" hidden>Try again</button>
+      <button class="btn quiet" type="button" data-open-sheet="options" data-options>Options</button>
+    </div>
+    <p class="err" id="send-error" data-send-error role="status" hidden></p>
+  </section>
+  <section class="lines">
+    <h1 class="where" dir="auto">{{ data.item.where }}</h1>
+    <ol class="script" id="script"></ol>
+  </section>
+</div>
+<script type="application/json" id="edit-data">{{ data|tojson }}</script>
+{% endblock %}
+{% block dialogs %}
+<dialog class="sheet" id="options" aria-labelledby="options-title">
+  <header><h2 id="options-title">Options</h2><button class="icon" type="button" data-close-sheet aria-label="Close">{{ icon("close") }}</button></header>
+  <div class="opt"><span id="opt-caption">Caption</span>
+    <div class="seg full" role="group" aria-labelledby="opt-caption" data-opt="position">
+      <button type="button" data-value="top" aria-pressed="false">Top</button><button type="button" data-value="bottom" aria-pressed="true">Bottom</button>
+    </div></div>
+  <div class="opt"><span id="opt-size">Size</span>
+    <div class="seg full" role="group" aria-labelledby="opt-size" data-opt="size">
+      <button type="button" data-value="small" aria-pressed="false">Small</button><button type="button" data-value="medium" aria-pressed="true">Medium</button><button type="button" data-value="large" aria-pressed="false">Large</button>
+    </div></div>
+  <div class="opt" data-only="gif" hidden><span id="opt-file">File</span>
+    <div class="seg full" role="group" aria-labelledby="opt-file" data-opt="file">
+      <button type="button" data-value="gif" aria-pressed="true">GIF</button><button type="button" data-value="video" aria-pressed="false">Video with sound</button>
+    </div></div>
+  <div class="opt"><span id="opt-timing">Subtitle timing<output class="shift" id="shift" hidden></output></span>
+    <div class="timing" role="group" aria-labelledby="opt-timing">
+      <button class="btn" type="button" data-shift="-250">Earlier</button>
+      <button class="btn quiet" type="button" data-shift="0">On time</button>
+      <button class="btn" type="button" data-shift="250">Later</button>
+    </div></div>
+  <p class="err" id="timing-error" role="status" hidden></p>
+</dialog>
+{% endblock %}
+{% block js %}<script type="module" nonce="{{ csp_nonce }}" src="{{ static('js/editor.js') }}"></script>{% endblock %}

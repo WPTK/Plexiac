@@ -58,6 +58,12 @@
     padding: 0 var(--space-4); border: 0; border-radius: var(--radius); background: var(--surface); color: var(--text);
     font-weight: var(--fw-2); text-decoration: none; white-space: nowrap; cursor: pointer;
     transition: background-color .12s, color .12s; }
+  /* A control that says its result for a moment: its own word and the result word share one cell, so the width never changes. */
+  .w { display: inline-grid; justify-items: center; }
+  .w > span { grid-area: 1 / 1; }
+  .w > span + span { opacity: 0; }
+  [data-flash] .w > span:first-child { opacity: 0; }
+  [data-flash] .w > span + span { opacity: 1; }
   .btn.main { background: var(--accent); color: var(--on-accent); }
   .btn.quiet { background: none; color: var(--muted); padding: 0 var(--space-2); }
   .btn:disabled, .btn[aria-disabled="true"] { opacity: .5; }

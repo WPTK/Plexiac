@@ -42,6 +42,7 @@ folder.
 | Development runs | The unfinished app may run as a plain process on the Plex host, loopback only, media read-only, for timings and screenshots | Owner approved |
 | Screenshots | Real-library screenshots stay private; public pull requests and docs use public-domain demo media | Owner decision |
 | Versioning | HashVer, `YYYY.MM.DD.<12 hex>`, commit date in UTC | Approved at Gate 1 |
+| Release 2026-12-20 | The interface was rebuilt (issue 81). Reading has three speeds and never pauses by itself (issue 86). There is no `.env` file; settings live in the app (issue 87). A made GIF can be saved as MP4, "Video with sound" | 2026-12-20 |
 
 ## Search bake-off (2026-12-19)
 
@@ -234,7 +235,7 @@ written in wave 1 land with the new pages: on the first interface they fail on s
 
 1. Baseline pull request: contribution files, CI with attribution and secret guards, Actions lockfile.
 2. M1 Core Index & Search. 3. M2 Media Pipeline & Meme/GIF Engine. 4. M3 Web UI & Mobile Polish.
-   - M4 (deployment and first release), 2026-12-20: `compose.yaml`, `.env.example`, `release.yml`, the install guide
+   - M4 (deployment and first release), 2026-12-20: `compose.yaml`, `.env.example` (removed again in the release that moved settings into the app), `release.yml`, the install guide
      and maintenance sheet are written and the image and compose file were run on a Linux Docker host (healthy in
      about 7 s, graceful stop, read-only root file system, media read-only). Released and deployed on
      2026-12-20.

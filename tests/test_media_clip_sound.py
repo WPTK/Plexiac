@@ -192,7 +192,7 @@ async def test_two_tracks_and_surround_become_one_stereo_track_of_the_first(env,
 async def test_sound_is_refused_for_image_formats(env, fmt) -> None:
     client, ids = env
     r = await client.post("/api/clip", json={"item": ids["tone.mp4"], "start": 0, "end": 2000, "format": fmt, "sound": True})
-    assert r.status_code == 422 and "mp4" in r.json()["error"]
+    assert r.status_code == 422 and "MP4" in r.json()["error"]
     ok = await client.post("/api/clip", json={"item": ids["tone.mp4"], "start": 0, "end": 2000, "format": fmt, "sound": False})
     assert ok.status_code == 200
 

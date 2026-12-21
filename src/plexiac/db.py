@@ -120,7 +120,7 @@ CREATE TABLE cache_entry(
 );
 CREATE INDEX cache_lru ON cache_entry(last_used);
 
--- Things the user chose to keep. Files live under <data>/saved/ and are never evicted.
+-- Things the user chose to keep. Files live under <data>/saved/; the oldest entries are removed to make room when the gallery passes its cap.
 CREATE TABLE saved(
     id INTEGER PRIMARY KEY,
     kind TEXT NOT NULL CHECK (kind IN ('meme', 'strip', 'clip')),

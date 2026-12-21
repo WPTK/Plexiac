@@ -1,5 +1,5 @@
-# Plexiac: search the dialogue of your Plex library and make captioned stills, strips and clips.
-# This one file is the whole setup. Change the two folders below, then run: docker compose up -d
+# Plexiac: search the dialogue of your Plex library and make memes, strips and GIFs.
+# This one file is the whole setup. Set the two folders below (the port and the version are optional), then run: docker compose up -d
 # Everything else is set in the app itself, under Settings. Full guide: docs/install.md
 
 services:

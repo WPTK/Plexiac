@@ -1,0 +1,470 @@
+# ruff: noqa: F811
+"""The results page keeps its history, its pictures and its requests in order: one entry per settled search, Back and the
+back/forward cache, the warming poll, at most three frames in flight, and a newer search cancelling the older one."""
+from __future__ import annotations
+
+import contextlib
+import re
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from playwright.sync_api import expect
+
+from plexiac.web import pages_search
+
+from .search_support import MAX_FRAMES_AT_ONCE, Held, Wire, blobs_shown, tiny_frames, wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
+
+pytestmark = pytest.mark.browser
+
+QUERY = "are you kidding"
+
+SHOWS = """
+window.__shows = [];
+addEventListener('pageshow', (e) => window.__shows.push(e.persisted));
+"""
+
+
+def hist(page) -> int:
+    return page.evaluate("history.length")
+
+
+def query(page) -> str | None:
+    """The q in the address, read from location itself (page.url can lag behind pushState)."""
+    return page.evaluate("new URL(location.href).searchParams.get('q')")
+
+
+def at_query(page, text: str | None) -> None:
+    page.wait_for_function("(t) => new URL(location.href).searchParams.get('q') === t", arg=text)
+    if text:
+        wait_wall(page)
+
+
+def press_enter(page) -> None:
+    """Enter, then wait until the answer to that submit (a request without `prefix`) has arrived and been swapped in."""
+    with page.expect_response(lambda r: "/search?" in r.url and "prefix=1" not in r.url and r.request.method == "GET"):
+        page.keyboard.press("Enter")
+    wait_wall(page)
+
+
+# ---- pictures ------------------------------------------------------------------------------------------------------
+
+def test_typing_asks_for_no_frame_of_a_list_that_is_replaced(page_wide, app_url):
+    page = page_wide
+    wire = Wire(page)
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=zzqq")
+    page.locator("#q").fill("")
+    lists: list[str] = []
+    page.on("request", lambda r: lists.append(r.url) if re.search(r"/search\?", r.url) and "prefix=1" in r.url else None)
+    for chunk, expected in (("are you k", "are you k"), ("idd", "are you kidd"), ("ing", QUERY)):
+        with page.expect_response(lambda r, e=expected: "/search?" in r.url and parse_qs(urlsplit(r.url).query).get("q") == [e]):
+            page.keyboard.type(chunk, delay=0)
+    wait_wall(page)
+    assert len(lists) >= 2, "the test did not search more than once"
+    hrefs = page.locator("#wall .hit a.go").evaluate_all("(a) => a.map((x) => x.getAttribute('href'))")
+    items_now = {re.search(r"/edit/(\d+)", h).group(1) for h in hrefs}
+    items_asked = {parse_qs(urlsplit(u).query)["item"][0] for u in wire.started}
+    assert items_asked <= items_now, f"frames were requested for results that are gone: {items_asked - items_now}"
+    assert wire.peak <= MAX_FRAMES_AT_ONCE and wire.refused == [] and wire.failed == []
+    blobs_shown(page)
+
+
+def test_twelve_keys_with_no_delay_start_no_frame_before_the_list_settles(page_wide, app_url):
+    page = page_wide
+    wire = Wire(page)
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=zzqq")
+    page.locator("#q").fill("")
+    page.keyboard.type("are you kidd", delay=0)
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'are you kidd'")
+    wait_wall(page)
+    blobs_shown(page)
+    hrefs = page.locator("#wall .hit a.go").evaluate_all("(a) => a.map((x) => x.getAttribute('href'))")
+    items_now = {re.search(r"/edit/(\d+)", h).group(1) for h in hrefs}
+    items_asked = {parse_qs(urlsplit(u).query)["item"][0] for u in wire.started}
+    assert items_asked <= items_now
+    assert len(wire.started) <= len(items_now)        # one request per final result at most, none for abandoned lists
+    assert wire.peak <= MAX_FRAMES_AT_ONCE and wire.refused == [] and wire.failed == []
+
+
+def test_exactly_three_frames_are_in_flight_and_a_freed_slot_starts_the_next(page_wide, wall_app_url):
+    page = page_wide
+    wire = Wire(page)
+    held = Held(page)
+    page.set_viewport_size({"width": 1280, "height": 3000})     # every frame is near the viewport, so only the limit holds them
+    page.goto(wall_app_url + "/search?q=you")
+    wait_wall(page)
+    assert page.locator("#wall img").count() > 3, "the test needs more pictures than slots"
+    held.until(lambda: len(held.pending) >= 3, "three frames in flight")
+    held.release_one()
+    held.until(lambda: held.seen >= 4, "the fourth frame to start once a slot was free")
+    assert wire.peak == MAX_FRAMES_AT_ONCE, wire.peak
+    for _ in range(40):                      # let the rest through, one at a time, as slots free up
+        held.until(lambda: held.pending or len(wire.live) == 0, "a held frame or an idle page", 10)
+        if not held.pending:
+            break
+        held.release_one()
+    assert wire.peak == MAX_FRAMES_AT_ONCE
+
+
+def test_a_page_restored_from_the_cache_gives_its_frame_slots_back(page_wide, app_url):
+    """A load frozen with the page may never finish; on a cache restore every slot is freed and the frames are asked for
+    again. The restore is simulated with the event the browser fires for it."""
+    page = page_wide
+    held = Held(page)
+    page.goto(app_url + "/search?q=the")
+    wait_wall(page)
+    held.until(lambda: len(held.pending) >= 3, "three frames in flight")
+    first_round = held.seen
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+    held.until(lambda: held.seen >= first_round + 3, "the frames to be asked for again")
+
+
+def test_a_refused_frame_waits_for_retry_after_then_stays_a_tinted_box(page_wide, app_url):
+    page = page_wide
+    count = {"n": 0}
+
+    def busy(route):
+        count["n"] += 1
+        route.fulfill(status=429, headers={"Retry-After": "0"}, body="busy")
+
+    page.route("**/api/frame*", busy)
+    page.goto(app_url + "/search?q=kidding")
+    wait_wall(page)
+    cells = page.locator("#wall .hit").count()
+    page.wait_for_function(
+        "(n) => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/frame')).length >= n",
+        arg=cells * 4)
+    page.wait_for_load_state("networkidle")
+    assert count["n"] == cells * 4          # the first try and three retries, then the placeholder stays
+    assert page.locator("#wall img[src^='blob:']").count() == 0
+    assert page.locator("#wall img").first.is_visible()
+    problems = page.guard.problems
+    assert problems and all("429" in p for p in problems), problems
+    problems.clear()
+
+
+# ---- history -------------------------------------------------------------------------------------------------------
+
+def test_a_settled_search_is_one_entry_and_back_steps_over_searches(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=zzqq")
+    page.goto(app_url + "/")
+    start = hist(page)
+    page.locator("#q").click()
+    page.keyboard.type("harbor", delay=20)
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
+    wait_wall(page)
+    assert hist(page) == start + 1, "the Enter on the start page is one new entry"
+    page.locator("#q").fill("")
+    page.keyboard.type("glove", delay=20)
+    at_query(page, "glove")
+    assert hist(page) == start + 2, "the first typed change after a load is one new entry"
+    press_enter(page)
+    assert hist(page) == start + 2, "Enter settles the entry it is on"
+    page.go_back()
+    at_query(page, "harbor")
+    assert page.locator("#q").input_value() == "harbor"
+    page.go_back()
+    page.wait_for_function("() => !new URL(location.href).searchParams.get('q')")
+    assert page.evaluate("location.pathname") == "/" and page.locator("#q").input_value() == ""
+    page.go_forward()
+    at_query(page, "harbor")
+    assert hist(page) == start + 2
+
+
+def test_a_new_search_with_the_same_count_is_still_announced(page_wide, app_url):
+    """"the" and "THE" are two searches (two addresses) with the same words on the screen; the second answer must reach
+    the live region too."""
+    page = page_wide
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=the")
+    wait_wall(page)
+    said = page.locator("#results [data-announce]").first.inner_text()
+    assert re.fullmatch(r"[\d,]+ titles", said), said
+    page.evaluate("""() => {
+      window.__live = [];
+      const live = document.getElementById('live');
+      new MutationObserver(() => { if (live.textContent) window.__live.push(live.textContent); })
+        .observe(live, {childList: true, characterData: true, subtree: true});
+    }""")
+    for text in ("THE", "the", "The"):
+        page.evaluate("window.__live.length = 0")
+        page.locator("#q").fill(text)
+        press_enter(page)
+        page.wait_for_function("(t) => window.__live.includes(t)", arg=said, timeout=5000)
+
+
+def test_enter_before_the_results_arrive_is_one_entry_and_back_shows_the_page_before(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=kidding")
+    wait_wall(page)
+    start = hist(page)
+    page.locator("#q").fill("")
+    page.keyboard.type("harbor", delay=0)
+    press_enter(page)
+    assert hist(page) == start + 1 and query(page) == "harbor"
+    page.go_back()
+    at_query(page, "kidding")
+    assert page.locator("#q").input_value() == "kidding"
+
+
+def test_enter_on_a_settled_identical_search_adds_nothing(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=harbor")
+    wait_wall(page)
+    start = hist(page)
+    page.locator("#q").click()
+    press_enter(page)
+    assert hist(page) == start and query(page) == "harbor"
+
+
+def test_typing_adds_one_entry_not_one_per_letter(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=harbor")
+    wait_wall(page)
+    start = hist(page)
+    page.locator("#q").fill("")
+    page.keyboard.type("kidding", delay=15)
+    at_query(page, "kidding")
+    assert hist(page) == start + 1, "a typed word is one entry, however many letters"
+
+
+def test_a_filter_then_one_more_letter_gives_two_steps_back(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=kidding&f.kind=episode")
+    wait_wall(page)
+    start = hist(page)
+    page.locator("#q").click()
+    page.keyboard.press("End")
+    page.keyboard.type("s", delay=0)
+    at_query(page, "kiddings")
+    assert hist(page) == start + 1, "a change after a filter is a new entry"
+    page.go_back()
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidding' && location.search.includes('f.kind=')")
+    expect(page.locator(".chips .chip")).to_have_count(1)
+    assert page.locator('#search-form input[name="f.kind"]').count() == 1, "typing keeps the filter"
+
+
+def test_back_after_a_quick_submit_returns_to_the_page_before_it(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=kidding")
+    wait_wall(page)
+    start = hist(page)
+    page.locator("#q").fill("")
+    page.locator("#q").press_sequentially("harbor", delay=0)
+    press_enter(page)                                 # pressed before the live search could rewrite the address
+    assert hist(page) == start + 1
+    assert parse_qs(urlsplit(page.url).query).get("q") == ["harbor"]
+    page.go_back()
+    at_query(page, "kidding")
+    assert page.locator("#q").input_value() == "kidding"
+
+
+def test_back_and_forward_redraw_the_box_and_the_results(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=kidding")
+    wait_wall(page)
+    page.goto(app_url + "/search?q=seat")
+    wait_wall(page)
+    assert all("seat" in t.lower() for t in page.locator("#wall .line").all_inner_texts())
+    page.go_back()
+    at_query(page, "kidding")
+    assert page.locator("#q").input_value() == "kidding"
+    assert all("kidding" in t.lower() for t in page.locator("#wall .line").all_inner_texts())
+    page.go_forward()
+    at_query(page, "seat")
+
+
+def test_a_filter_chip_removal_is_one_entry_and_back_restores_the_filter(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=kidding")
+    wait_wall(page)
+    unfiltered = page.locator("#wall .hit").count()
+    page.goto(app_url + "/search?q=kidding&f.kind=episode")
+    wait_wall(page)
+    page.locator(".chips .chip").click()
+    page.wait_for_function("() => !location.search.includes('f.kind')")
+    expect(page.locator("#wall .hit")).to_have_count(unfiltered)
+    page.go_back()
+    page.wait_for_function("() => location.search.includes('f.kind=episode')")
+    expect(page.locator(".chips .chip")).to_have_count(1)
+
+
+def test_show_more_keeps_the_page_in_the_address_and_a_reload_redraws_every_page(page_wide, app_url, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 2)
+    page = page_wide
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=the")
+    wait_wall(page)
+    start = hist(page)
+    assert page.locator("#wall .hit").count() == 2
+    page.get_by_role("link", name="Show more").focus()
+    page.keyboard.press("Enter")
+    expect(page.locator("#wall .hit")).to_have_count(4)
+    page.wait_for_function("() => location.search.includes('page=2')")
+    assert hist(page) == start, "Show more rewrites the entry it is on"
+    page.wait_for_function("() => document.activeElement === document.querySelectorAll('#wall .hit')[2].querySelector('a.go')")
+    page.reload()
+    wait_wall(page)
+    assert page.locator("#wall .hit").count() == 4
+    page.go_back()                       # to the entry before the search
+    page.go_forward()
+    wait_wall(page)
+    assert page.locator("#wall .hit").count() == 4
+
+
+# ---- the back/forward cache, the warming poll, cancellation -----------------------------------------------------------
+
+def test_typing_after_back_from_the_editor_keeps_the_search_entry_the_person_left(bfcache_browser, app_url):
+    """With the back/forward cache on, the page comes back with its module state; the entry it returns to is settled,
+    so the next typed letter adds an entry instead of rewriting the one the person left."""
+    context = bfcache_browser.new_context(viewport={"width": 1280, "height": 800})
+    context.add_init_script(SHOWS)
+    context.route("**/edit/**", lambda route: route.fulfill(status=200, content_type="text/html", body="<!doctype html><title>x</title>editor"))
+    page = context.new_page()
+    page.set_default_timeout(15_000)
+    try:
+        page.goto(app_url + "/")
+        page.locator("#q").click()
+        page.keyboard.type("harbor", delay=10)
+        page.keyboard.press("Enter")
+        page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
+        wait_wall(page)
+        page.locator("#wall .hit a.go").first.click()
+        page.wait_for_function("() => location.pathname.startsWith('/edit/')")
+        page.go_back(wait_until="commit")
+        page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
+        left = "harbor"
+        page.locator("#q").click()
+        page.keyboard.press("End")
+        if page.evaluate("window.__shows").pop() is not True:
+            # This browser loaded the page again instead of restoring it. Put the page where a restore leaves it, an
+            # entry still open from typing, then fire the event a restore fires.
+            page.keyboard.type("x", delay=0)
+            left = "harborx"
+            page.wait_for_function("(q) => new URL(location.href).searchParams.get('q') === q", arg=left)
+            page.evaluate("() => { dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })); }")
+        page.keyboard.type("s", delay=0)
+        page.wait_for_function("(q) => new URL(location.href).searchParams.get('q') === q", arg=left + "s")
+        page.go_back(wait_until="commit")
+        page.wait_for_function("(q) => new URL(location.href).searchParams.get('q') === q", arg=left)
+    finally:
+        context.close()
+
+
+def test_the_warming_poll_adds_no_history_entries(browser, warming_app_url):
+    context = browser.new_context(viewport={"width": 1280, "height": 800})
+    page = context.new_page()
+    page.set_default_timeout(15_000)
+    try:
+        page.goto(warming_app_url + "/search?q=harbor")
+        expect(page.get_by_text("Starting the search")).to_be_visible()
+        start = hist(page)
+        page.wait_for_function(
+            "(n) => performance.getEntriesByType('resource').filter((e) => e.name.includes('/search?q=harbor')).length >= n",
+            arg=3, timeout=30_000)
+        assert hist(page) == start
+        assert page.locator("#wall").count() == 0
+    finally:
+        context.close()
+
+
+def test_a_newer_search_cancels_the_older_request(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=harbor")
+    wait_wall(page)
+    held: list = []
+    # htmx tells the page when it sends a request and when it cancels one. That is the same in every engine; the
+    # browser's own report of a cancelled request is not (WebKit names no ERR_ABORTED for it), so the page keeps the
+    # log: the address of each request sent, and the word "abort" each time one is cancelled.
+    page.evaluate("""() => {
+        window.__sent = [];
+        document.body.addEventListener("htmx:beforeSend", (e) => {
+            const info = e.detail.pathInfo || {};
+            window.__sent.push(String(info.finalRequestPath || info.requestPath || "?"));
+        });
+        document.body.addEventListener("htmx:xhr:abort", () => window.__sent.push("abort"));
+    }""")
+    page.route("**/search?*prefix=1*", lambda route: held.append(route))
+    page.locator("#q").fill("")
+    page.keyboard.type("ki", delay=0)
+    deadline = 40
+    while not held and deadline:
+        page.wait_for_timeout(50)
+        deadline -= 1
+    assert held, "the first search never went out"
+    page.keyboard.type("dd", delay=0)
+    page.wait_for_function("(n) => n > 0", arg=len(held))
+    page.wait_for_timeout(400)
+    log = page.evaluate("() => window.__sent")
+    assert "abort" in log, log
+    before = [u for u in log[:log.index("abort")] if u != "abort"]
+    # the request in flight when the first cancellation came was the search for "ki": the newer search replaced it
+    assert before and re.search(r"[?&]q=ki(&|$)", before[-1]), log
+    page.unroute("**/search?*prefix=1*")
+    for route in held[1:]:
+        with contextlib.suppress(Exception):        # a request the page already cancelled has no answer to give
+            route.continue_()
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidd'")
+    page.guard.problems.clear()
+
+
+def test_a_show_more_answer_that_arrives_after_a_newer_search_is_not_drawn(page_wide, app_url, monkeypatch):
+    monkeypatch.setattr(pages_search, "PAGE_SIZE", 2)
+    page = page_wide
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=the")
+    wait_wall(page)
+    held: list = []
+    page.route("**/search?*page=2*", lambda route: held.append(route))
+    page.get_by_role("link", name="Show more").click()
+    deadline = 100
+    while not held and deadline:
+        page.wait_for_timeout(50)
+        deadline -= 1
+    assert held, "Show more never went out"
+    hrefs = lambda: page.eval_on_selector_all("#wall .hit a.go", "(a) => a.map((x) => x.getAttribute('href'))")  # noqa: E731
+    older = hrefs()
+    page.locator("#q").fill("")
+    page.keyboard.type("harbor", delay=0)
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
+    wait_wall(page)
+    harbor = hrefs()
+    page.unroute("**/search?*page=2*")
+    for route in held:
+        with contextlib.suppress(Exception):        # a request the page already cancelled has no answer to give
+            route.continue_()
+    page.wait_for_timeout(500)
+    assert page.locator("#wall .hit").count() <= 2, "the older search's cells were drawn into the newer wall"
+    assert hrefs() == harbor, "the wall changed after the held answer was released"
+    assert not (set(older) - set(harbor)) & set(hrefs()), "a cell of the old answer is present"
+    page.guard.problems.clear()
+
+
+def test_a_failing_search_request_says_so_and_offers_try_again(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=harbor")
+    wait_wall(page)
+    page.route("**/search?*prefix=1*", lambda route: route.fulfill(status=500, body="no"))
+    page.locator("#q").fill("")
+    page.keyboard.type("kidding", delay=0)
+    expect(page.locator(".empty .none")).to_have_text("The search failed.")
+    page.unroute("**/search?*prefix=1*")
+    page.get_by_role("button", name="Try again").click()
+    wait_wall(page)
+    page.guard.problems.clear()          # the 500 was arranged
+
+
+def test_there_are_no_console_errors_on_start_results_and_the_sheet(page_wide, app_url):
+    page = page_wide
+    tiny_frames(page)
+    for path in ("/", "/search?q=kidding", "/search?q=flurbington", "/search?q=kidding&item=1"):
+        page.goto(app_url + path)
+        page.wait_for_load_state("networkidle")
+    page.goto(app_url + "/search?q=kidding")
+    wait_wall(page)
+    page.get_by_role("link", name="Filter").click()
+    expect(page.locator("#filter-sheet")).to_be_visible()
+    page.keyboard.press("Escape")
