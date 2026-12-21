@@ -123,7 +123,7 @@ jobs:
   gate:
     name: container gate (2 GB)
     runs-on: ubuntu-latest
-    timeout-minutes: 30      # the suite takes about 19 minutes; the limit is there to stop a run that hangs
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Build the image

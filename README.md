@@ -83,7 +83,7 @@ far it is.
 
 <p>
   <img src="docs/img/saved-amber-light-phone.png" width="230" align="top" alt="A phone showing Saved: a wall of captioned frames, one of them marked GIF">
-  <img src="docs/img/results-amber-dark-wide.png" width="540" alt="A wide dark screen showing three search results as still frames with the matching line under each">
+  <img src="docs/img/results-amber-dark-wide.png" width="460" align="top" alt="A wide dark screen showing three search results as still frames with the matching line under each">
 </p>
 
 ![The same results page in six colour themes, three light and three dark, side by side](docs/img/themes.png)
