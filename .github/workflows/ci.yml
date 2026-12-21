@@ -86,7 +86,7 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - run: pip install -e ".[dev,browser]"
       - run: python -m playwright install --with-deps chromium
-      - run: pytest -m browser -q
+      - run: pytest -m browser -q -o faulthandler_timeout=300
 
   webkit:
     name: browser tests (WebKit)
@@ -106,7 +106,7 @@ jobs:
       - name: The same suite in WebKit (tests marked chromium_only are skipped with their reason)
         env:
           PLEXIAC_BROWSER_ENGINE: webkit
-        run: pytest -m browser -q -rs
+        run: pytest -m browser -q -rs -o faulthandler_timeout=300
 
   image:
     name: container build
