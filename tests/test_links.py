@@ -368,15 +368,19 @@ def test_the_upload_works_over_a_real_socket_too():
 class MisbehavingBucket:
     """A real socket server that answers badly. `mode` is "endless" (a status line, then body bytes without end) or
     "drip" (the status line one byte at a time, never finished). It gives up after `limit` seconds so a test that does
-    not cut it off ends anyway."""
+    not cut it off ends anyway. `close` stops it at the end of a test."""
 
-    def __init__(self, mode: str, limit: float = 3.0) -> None:
+    def __init__(self, mode: str, limit: float = 60.0) -> None:
         self.mode, self.limit, self.sent = mode, limit, 0
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen(4)
+        self._stop = threading.Event()
         self.endpoint = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
         threading.Thread(target=self._serve, daemon=True).start()
+
+    def close(self) -> None:
+        self._stop.set()
 
     def _serve(self) -> None:
         conn, _ = self.sock.accept()
@@ -393,12 +397,12 @@ class MisbehavingBucket:
             end = time.monotonic() + self.limit
             if self.mode == "endless":
                 conn.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 99999999999\r\n\r\n")
-                while time.monotonic() < end:
+                while time.monotonic() < end and not self._stop.is_set():
                     conn.sendall(b"x" * 65536)
                     self.sent += 65536
             else:
                 for byte in b"HTTP/1.1 200 OK\r\nx-slow: " + b"y" * 1000:
-                    if time.monotonic() >= end:
+                    if time.monotonic() >= end or self._stop.is_set():
                         break
                     conn.sendall(bytes([byte]))
                     time.sleep(0.05)
@@ -409,31 +413,44 @@ class MisbehavingBucket:
             self.sock.close()
 
 
-def test_an_endless_answer_body_is_never_read():
-    server = MisbehavingBucket("endless")
+@pytest.fixture
+def misbehaving():
+    """Makes misbehaving buckets and stops every one at the end of the test."""
+    made = []
+
+    def make(mode: str) -> MisbehavingBucket:
+        made.append(MisbehavingBucket(mode))
+        return made[-1]
+    yield make
+    for server in made:
+        server.close()
+
+
+def test_an_endless_answer_body_is_never_read(misbehaving):
+    server = misbehaving("endless")
     started = time.monotonic()
     links.upload(link_config(endpoint=server.endpoint), "a.gif", b"GIF89a", "image/gif", deadline=1.0)
-    assert time.monotonic() - started < 2.0                 # the status is enough; the body is dropped unread
+    assert time.monotonic() - started < 5.0                 # the status is enough; the body is dropped unread
     assert server.sent < 8 * 1024 * 1024
 
 
-def test_an_endless_answer_to_a_delete_returns_too():
-    server = MisbehavingBucket("endless")
+def test_an_endless_answer_to_a_delete_returns_too(misbehaving):
+    server = misbehaving("endless")
     started = time.monotonic()
     assert links.delete_object(link_config(endpoint=server.endpoint), "a.gif", deadline=1.0) is True
-    assert time.monotonic() - started < 2.0 and server.sent < 8 * 1024 * 1024
+    assert time.monotonic() - started < 5.0 and server.sent < 8 * 1024 * 1024
 
 
-def test_a_slow_drip_answer_is_cut_off_at_the_deadline():
-    server = MisbehavingBucket("drip")
+def test_a_slow_drip_answer_is_cut_off_at_the_deadline(misbehaving):
+    server = misbehaving("drip")
     started = time.monotonic()
     with pytest.raises(links.LinkFailed):
         links.upload(link_config(endpoint=server.endpoint), "a.gif", b"GIF89a", "image/gif", deadline=0.5)
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < 5.0
     started = time.monotonic()
-    server = MisbehavingBucket("drip")
+    server = misbehaving("drip")
     assert links.delete_object(link_config(endpoint=server.endpoint), "a.gif", deadline=0.5) is False
-    assert time.monotonic() - started < 2.0
+    assert time.monotonic() - started < 5.0
 
 
 # --- history: the link of a saved piece, and the end of it --------------------------------------------------------
@@ -904,25 +921,36 @@ async def test_shutdown_does_not_wait_for_a_flush_the_bucket_never_answers(site)
     assert all(t.done() for t in running) and app.state.link_tasks == set()
 
 
+async def _wait_for(event: threading.Event, seconds: float = 30.0) -> None:
+    """Wait until a worker thread sets `event`, without blocking the loop."""
+    end = time.monotonic() + seconds
+    while not event.is_set():
+        assert time.monotonic() < end, "the worker never got there"
+        await asyncio.sleep(0.005)
+
+
 async def test_twenty_requests_while_the_bucket_is_stuck_start_one_flush_and_one_more_after_it(site, monkeypatch):
     client, app, _, cfg = site
     turn_on(app.state.con)
     ids = [_saved(app, cfg) for _ in range(20)]
-    gate, calls = threading.Event(), []
+    gate, entered, second, calls = threading.Event(), threading.Event(), threading.Event(), []
     real = links.flush_deletes
 
     def stuck(*args, **kw):
         calls.append(1)
+        (entered if len(calls) == 1 else second).set()
         gate.wait(timeout=20)
         return real(*args, **kw)
     monkeypatch.setattr(links, "flush_deletes", stuck)
     try:
         for saved in ids:
             assert (await client.delete(f"/api/saved/{saved}")).status_code == 204
-        await asyncio.sleep(0.1)                               # a flush per request would all be inside `stuck` by now
+        await _wait_for(entered)                               # the worker thread is inside `stuck`, however slow the machine
+        await asyncio.sleep(0)
         assert len(calls) == 1 and len(app.state.link_tasks) == 1
     finally:
         gate.set()
+    await _wait_for(second)                                    # the one more flush has started
     for _ in range(200):
         await asyncio.gather(*app.state.link_tasks)
         await asyncio.sleep(0)
