@@ -673,6 +673,42 @@ async def test_pause_cancels_the_read_in_flight_and_the_job_goes_back_to_pending
         assert crawler.status()["state"] == "paused" and "Paused" in crawler.status()["reason"]
 
 
+async def test_a_pause_and_resume_between_two_polls_does_not_make_the_batch_poll_without_waiting(path, con):
+    add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    started, inside, gate = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    polls: list[int] = []
+    hold = {"next": False}
+
+    class Client(FakeClient):
+        async def host_cpu(self):
+            polls.append(1)
+            if hold["next"]:
+                hold["next"] = False
+                inside.set()
+                await gate.wait()
+            return None
+
+    async def extract(p, i, *, readrate, timeout_s):
+        started.set()
+        await asyncio.Event().wait()
+
+    deps = FakeDeps().deps()
+    deps.extract_embedded = extract
+    crawler = Crawler(None, lambda: db.connect(path), lambda: Client(), deps=deps, tick_s=0.01)
+    async with running(crawler):
+        await asyncio.wait_for(started.wait(), 3)
+        hold["next"] = True
+        await asyncio.wait_for(inside.wait(), 3)         # the batch loop is inside a poll and cannot look at the pause
+        crawler.pause()
+        crawler.resume()
+        gate.set()
+        await asyncio.sleep(0.05)
+        before = len(polls)
+        await asyncio.sleep(0.5)
+        assert len(polls) - before <= 25                 # about one poll per 0.05 s, not one per pass of a loop that never waits
+
+
 async def test_a_level_change_while_paused_does_not_replace_the_paused_status(path, con):
     add_item(con, add_library(con), "A", lane="embedded")
     con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))

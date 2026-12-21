@@ -244,6 +244,8 @@ class Crawler:
                 if not pending:
                     break
                 if not self._manual_pause:
+                    if paused.done():        # paused and resumed before this pass looked: wait for the next pause
+                        paused = asyncio.create_task(self._pause_event.wait())
                     await asyncio.wait(pending | {paused}, timeout=max(0.01, float(s["sessions_poll_s"])),
                                        return_when=asyncio.FIRST_COMPLETED)
                 if self._manual_pause:
