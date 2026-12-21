@@ -190,7 +190,7 @@ async def test_clip_errors(env):
     r = await client.post("/api/clip", json=base)
     assert r.status_code == 422 and "8 seconds" in r.json()["error"]
     r = await client.post("/api/clip", json={**base, "end": 0})
-    assert r.status_code == 422 and "after its start" in r.json()["error"]
+    assert r.status_code == 422 and "after the start" in r.json()["error"]
     r = await client.post("/api/clip", json={**base, "format": "avi"})
     assert r.status_code == 422 and "format" in r.json()["error"]
     r = await client.post("/api/clip", json={**base, "preset": "huge", "end": 2000})

@@ -439,7 +439,7 @@ STATE_COUNT = {
     "failed": ("{n} title could not be read", "{n} titles could not be read"),
 }
 DONE_TEXT = {"started": "Reading started.", "paused": "Paused.", "resumed": "Reading again.",
-             "synced": "Syncing with Plex.", "cleared": "Storage cleared.", "busy": "Already syncing."}
+             "synced": "Syncing with Plex.", "cleared": "Cache cleared.", "busy": "Already syncing."}
 FIND_LIMIT = 8
 
 

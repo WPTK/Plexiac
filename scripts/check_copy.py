@@ -39,6 +39,7 @@ CLOSED_SECTION = ("_status_details.html",)
 ALLOWLIST: dict[str, str] = {
     "Video with sound": 'the file choice in Options; "video" is the plain word for that file type',
     "Press and hold the picture to share or copy it.": "approved wording for the plain-address case",
+    "Cache cleared.": 'the answer to "Clear cache" in the closed Details section of Status, which has a Cache row',
 }
 
 # Messages of the JSON API that only a hand-written API call can reach: the interface sends none of these requests

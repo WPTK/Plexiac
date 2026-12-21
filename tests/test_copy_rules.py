@@ -288,7 +288,7 @@ def test_js_reader_kinds():
 
 def test_clear_is_the_word_for_emptying_a_choice():
     assert rules("action", "Clear") == []
-    assert rules("sentence", "Storage cleared.") == []
+    assert rules("sentence", "Search again.") == []
     assert "Clear" in (ROOT / "docs" / "design" / "copy-rules.md").read_text(encoding="utf-8")
 
 

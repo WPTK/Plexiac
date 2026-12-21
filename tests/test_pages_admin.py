@@ -387,7 +387,7 @@ async def test_empty_the_cache_needs_no_confirmation(site):
     assert "<dialog" not in page and 'id="btn-clear"' in page and "Clear cache" in page
     r = await site.post("/status/cache/clear")
     assert r.status_code == 303 and r.headers["location"].endswith("done=cleared")
-    assert "Storage cleared." in (await site.get(r.headers["location"])).text
+    assert "Cache cleared." in (await site.get(r.headers["location"])).text
 
 
 async def test_find_a_title_says_why_each_title_is_or_is_not_searchable(site):

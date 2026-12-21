@@ -6,7 +6,7 @@
   {% elif sync.error %}<dt>Sync</dt><dd>{{ sync.error }}</dd>
   {% elif synced_libraries %}<dt>Sync</dt><dd>{{ synced_libraries }} {{ "library" if synced_libraries == 1 else "libraries" }} read</dd>{% endif %}
   <dt>Search</dt><dd>{% if search_ready %}Searchable{% else %}Starting{% endif %}</dd>
-  <dt>Frames</dt><dd>{% if media_ready %}Running{% else %}Starting{% endif %}</dd>
+  <dt>Frames</dt><dd>{% if media_ready %}Working{% else %}Starting{% endif %}</dd>
   {% if encoder %}<dt>Making</dt><dd class="num">{{ encoder.running }} running, {{ encoder.waiting }} waiting</dd>{% endif %}
   {% if cache %}<dt>Cache</dt><dd class="num">{{ cache.used }} of {{ cache.cap }}, {{ cache.entries }} {{ "frame" if cache.entries == "1" else "frames" }}</dd>{% endif %}
   {% if saved %}<dt>Saved</dt><dd class="num">{{ saved.used }} of {{ saved.cap }}, {{ saved.entries }} saved</dd>{% endif %}

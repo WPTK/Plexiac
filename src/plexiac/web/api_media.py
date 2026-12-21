@@ -308,12 +308,12 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
 
 async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins) -> clips.ClipResult:
     if body.end <= body.start:
-        raise ValueError("The end of the GIF must come after its start.")
+        raise ValueError("The end must come after the start.")
     if body.sound and body.format != "mp4":
         raise ValueError("Sound works only with MP4.")
     cap = (await _db(request, lambda con: knobs.get(con, "clip_max_s")))[body.format]
     if body.end - body.start > cap * 1000:
-        raise ValueError(f"A GIF can be at most {cap} seconds long. Shorten it.")
+        raise ValueError(f"Use {cap} seconds or less.")
     return await clips.render_clip(_ctx(request), body.item, body.start, body.end, fmt=body.format,
                                    preset=body.preset, boxes=_boxes(body.boxes), style=_style(body.style),
                                    cancel=cancel, hold=hold, sound=body.sound)
