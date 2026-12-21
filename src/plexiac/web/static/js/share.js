@@ -129,9 +129,14 @@ export function sendRow(root) {
   // The pressed control reads its result word for 2 seconds (CSS swaps the two words, the box stays the same size).
   // The live region says it once; the result word is aria-hidden, so a screen reader does not hear it twice.
   const flashing = new WeakMap();
-  function flash(button) {
+  function unflash(button) {
     if (!button) return;
     clearTimeout(flashing.get(button));
+    button.removeAttribute("data-flash");
+  }
+  function flash(button) {
+    if (!button) return;
+    unflash(button);
     button.setAttribute("data-flash", "");
     flashing.set(button, setTimeout(() => button.removeAttribute("data-flash"), 2000));
   }
@@ -143,6 +148,7 @@ export function sendRow(root) {
   }
 
   share?.addEventListener("click", async () => {
+    unflash(share);
     fire("share");
     try {
       const blob = source.ready() ?? await source.load();      // when ready, nothing is awaited before navigator.share
@@ -158,6 +164,7 @@ export function sendRow(root) {
   });
 
   copy?.addEventListener("click", async () => {
+    unflash(copy);
     fire("copy");
     try {
       // Safari needs the ClipboardItem built inside the tap, from a promise for the picture.
@@ -175,7 +182,7 @@ export function sendRow(root) {
 
   let resaving = false;
   save?.addEventListener("click", async (event) => {
-    if (!resaving) fire("save");
+    if (!resaving) { unflash(save); fire("save"); }
     if (objectUrl || (root.dataset.url && save.getAttribute("href") === root.dataset.url)) { announce("Saved"); flash(save); return; }
     event.preventDefault();                                    // no file in hand yet: wait for it, then download
     try {

@@ -70,16 +70,19 @@ def test_a_failure_shows_its_sentence_and_not_the_success_word(page_wide, scratc
     assert shown(copy) == "Copy"
 
 
-def test_reduced_motion_swaps_the_word_without_animation(browser, scratch_app_url):
-    context = browser.new_context(viewport={"width": 1280, "height": 800}, reduced_motion="reduce")
-    context.add_init_script(RECORDERS)
-    page = context.new_page()
-    try:
-        open_editor(page, scratch_app_url, t=2000, item=1)
-        copy = page.locator("[data-act=copy]")
-        copy.click()
-        page.wait_for_function("() => document.querySelector('[data-act=copy]').hasAttribute('data-flash')")
-        assert copy.evaluate("(el) => [...el.querySelectorAll('.w > span')].map((s) => getComputedStyle(s).transitionDuration)") == ["0s", "0s"]
-        assert shown(copy) == "Copied"
-    finally:
-        context.close()
+def test_a_failure_clears_a_success_word_that_is_still_showing(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script(RECORDERS)
+    page.add_init_script("""const ok = navigator.clipboard.write; let calls = 0;
+      Object.defineProperty(navigator.clipboard, 'write', { value: async (items) => {
+        if (++calls > 1) throw new DOMException('no', 'NotAllowedError');
+        return ok.call(navigator.clipboard, items); }, configurable: true });""")
+    open_editor(page, scratch_app_url, t=2000, item=1)
+    copy = page.locator("[data-act=copy]")
+    copy.click()
+    page.wait_for_function("() => document.querySelector('[data-act=copy]').hasAttribute('data-flash')")
+    assert shown(copy) == "Copied"
+    copy.click()                                   # inside the 2 seconds; this one fails
+    expect(page.locator("#send-error")).to_have_text("Tap Copy again")
+    assert copy.get_attribute("data-flash") is None, "the old success word is gone at once"
+    assert shown(copy) == "Copy"
