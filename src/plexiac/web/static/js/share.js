@@ -33,7 +33,11 @@ export function capabilities(mime = "image/png", name = "picture") {
       share = navigator.canShare({ files: [new File([], name, { type: mime })] });
     }
   } catch { share = false; }
-  return { secure, copy: !!copy && !mime.startsWith("video/") && mime !== "image/gif", share };
+  if (copy && mime === "image/gif") {
+    // a GIF is copied as a GIF, only where the browser says it takes one (the clipboard has no other way to keep it moving)
+    try { copy = typeof ClipboardItem.supports === "function" && ClipboardItem.supports("image/gif") === true; } catch { copy = false; }
+  }
+  return { secure, copy: !!copy && !mime.startsWith("video/"), share };
 }
 
 /** A PNG blob from any image blob (the clipboard takes PNG everywhere). */
@@ -147,8 +151,9 @@ export function sendRow(root) {
     try {
       // Safari needs the ClipboardItem built inside the tap, from a promise for the picture.
       const ready = source.ready();
-      const png = (ready ? Promise.resolve(ready) : source.load()).then(toPng);
-      await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+      const type = source.mime() === "image/gif" ? "image/gif" : "image/png";
+      const file = (ready ? Promise.resolve(ready) : source.load()).then((b) => (type === "image/gif" ? b : toPng(b)));
+      await navigator.clipboard.write([new ClipboardItem({ [type]: file })]);
       report("");
       announce("Copied");
     } catch (error) {

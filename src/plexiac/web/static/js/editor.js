@@ -90,7 +90,12 @@ function touch() {
   url.searchParams.set("mode", state.mode);
   if (state.mode === "gif") url.searchParams.set("end", String(gif.end)); else url.searchParams.delete("end");
   url.searchParams.delete("saved");                // the piece is no longer the saved one once it changes
-  try { history.replaceState({ t: at, caption: state.caption, captionAuto: state.captionAuto }, "", url); } catch { /* the address stays as it was */ }
+  const entry = { t: at, caption: state.caption, captionAuto: state.captionAuto };
+  if (state.mode === "strip") {                    // the frames beyond the chosen one come back with Back too
+    entry.frames = strip.frames.map((f) => ({ t: f.t, caption: f.caption }));
+    entry.chosen = strip.chosen;
+  }
+  try { history.replaceState(entry, "", url); } catch { /* the address stays as it was */ }
 }
 
 /** Every path that sets the caption comes through here, so Back always finds the caption as it was left. */
@@ -188,7 +193,8 @@ const scrubber = createScrubber({
 
 const strip = createStrip({
   panels: document.getElementById("panels"), data, href, state, script, renderer: stripRender, ctx,
-  initial: data.frames ?? [],
+  initial: (left && left.t === data.t && Array.isArray(left.frames) ? left.frames : data.frames) ?? [],
+  initialChosen: left && left.t === data.t && Number.isInteger(left.chosen) ? left.chosen : 0,
   onChoose(frame) {
     state.t = scrubber.moveTo(frame.t);
     setCaption(frame.caption, { auto: frame.auto });
