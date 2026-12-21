@@ -116,6 +116,9 @@ def test_no_page_breaks_the_style_policy(request, app_url, fixture):
     for route in ("/saved", "/status", "/settings", "/setup", "/search?q=kidding", "/nowhere-at-all"):
         response = page.goto(app_url + route)
         page.wait_for_load_state("load")        # not "networkidle": it never comes while frames or polls are in flight
+        # lazy thumbnails start only once scrolled near: bring each pending one into view, then wait until none is pending
+        page.evaluate("document.querySelectorAll('img[data-src]').forEach((img) => img.scrollIntoView({ block: 'center' }))")
+        page.wait_for_function("() => !document.querySelector('img[data-src]')", timeout=45_000)
         page.wait_for_function("() => [...document.images].every((img) => img.complete)", timeout=20_000)
         assert page.evaluate("window.__csp") == [], route
         if response.status == 404:
