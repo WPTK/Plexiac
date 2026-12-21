@@ -409,7 +409,7 @@ def test_on_a_plain_http_address_strip_has_save_as_the_main_button_and_the_hold_
 def test_a_strip_that_cannot_be_made_says_so_and_the_buttons_still_say_what_they_do(page_wide, scratch_app_url):
     page = page_wide
     page.route("**/api/strip", lambda route: route.fulfill(status=502, content_type="application/json",
-                                                           body='{"error": "The video could not be processed."}'))
+                                                           body='{"error": "The file for this title could not be read. Try again."}'))
     page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=strip", wait_until="domcontentloaded")
     page.locator("#panels .pan").first.wait_for()
     wait_for_picture(page)

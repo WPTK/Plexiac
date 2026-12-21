@@ -12,7 +12,7 @@ def _options(page) -> None:
 def _picture_failed(page) -> None:
     """The server cannot make the frame: one sentence and Try again, the old picture still on screen."""
     page.route("**/api/meme", lambda route: route.fulfill(status=502, content_type="application/json",
-                                                           body='{"error": "The video could not be processed."}'))
+                                                           body='{"error": "The file for this title could not be read. Try again."}'))
     with page.expect_response(lambda r: r.url.endswith("/api/meme") and r.status == 502):
         page.locator("#caption").fill("a new caption")
     page.locator("#pic-fail").wait_for(state="visible")

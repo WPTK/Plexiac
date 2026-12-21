@@ -35,7 +35,8 @@ page module; the rest need a reader.
 | Put the file on this device | Save | Download, Export, Keep |
 | Put it on the clipboard | Copy | Copy image, Copy to clipboard |
 | Hand it to another app | Share | Send, Post |
-| Take it out of Saved | Remove | Delete, Discard, Clear |
+| Take it out of Saved | Remove | Delete, Discard |
+| Empty a choice the person made (the Filter sheet, stored frames in Settings) | Clear | Reset, Wipe |
 | Render a GIF | Make GIF | Render, Generate, Create, Export |
 | Stop a render | Cancel | Stop, Abort |
 
@@ -44,6 +45,8 @@ page module; the rest need a reader.
 1. Buttons and links: verb first, 3 words or fewer, sentence case, no full stop. The script checks the length, the
    case and the full stop. It does not check that the first word is a verb, and a link inside running text is judged
    as a sentence.
+   Words that only a screen reader gets (an aria-label, alt text, text hidden with the `vh` class) may run to 6 words.
+   The 3-word limit is for visible button and link text. Every other rule still applies to them.
 2. Labels and headings: 4 words or fewer, sentence case, no colon, no full stop.
 3. A sentence: 20 words or fewer, one point.
 4. Numbers are numerals. Time is written m:ss, or "2.4 s" for a length. Sizes as "1280 × 720". The script flags the
@@ -63,6 +66,11 @@ other words in the tables, plus season and episode marks like "S1 E1").
 
 The script leaves out of rule 8 the words "subtitle", "library", "more" and "settings", because "reading subtitles",
 Plex libraries, "Show more" and the Settings page are all approved. Quoted names and paths are not checked.
+
+Messages of the JSON API that only a hand-written call can reach (no screen sends that request) are listed in
+`DEVELOPER_API_MESSAGES` at the top of the script, each with its reason, matched exactly. A message the interface can
+show, such as the ones the send row, the GIF maker and the timing control display, follows every rule and is never
+listed there.
 
 A string that must break a rule can be approved in the allowlist at the top of the script. An entry is the exact
 string with a one-line reason. Anything that differs by a character is checked as usual, so the list cannot hide new

@@ -14,7 +14,8 @@ Two functions are meant for import (the tests use them):
     extract_entries(paths, root) -> list of (file, line, kind, text)
     check_entries(entries)       -> list of Finding
 
-`kind` is "action" (a button or link), "label" (a label, heading or attribute name) or "sentence".
+`kind` is "action" (a button or link), "label" (a label, heading or attribute name), "sentence", or "reader"
+(words only a screen reader gets: aria-label, alt text, visually hidden text).
 Standard library only. No network.
 """
 from __future__ import annotations
@@ -40,9 +41,30 @@ ALLOWLIST: dict[str, str] = {
     "Press and hold the picture to share or copy it.": "approved wording for the plain-address case",
 }
 
+# Messages of the JSON API that only a hand-written API call can reach: the interface sends none of these requests
+# (no upload, no presets, no saved-file lookups by hand, no paging of the coverage report) or never sends these
+# values. They keep their meaning for developers, so they are matched exactly and the plain-word rules do not
+# apply. A message the interface can show does not belong here: reword it instead.
+DEVELOPER_API_MESSAGES: dict[str, str] = {
+    "limit must be between 1 and 1000 and offset 0 or more.": "paging of the coverage report; no screen pages it",
+    "A preset needs a name.": "the presets routes have no screen",
+    "query must be text and filters an object.": "the presets routes have no screen",
+    "A preset with that name already exists.": "the presets routes have no screen",
+    "There is no such preset.": "the presets routes have no screen",
+    "The uploaded picture is too large to process.": "multipart upload; the interface sends JSON only",
+    "The uploaded file is not a readable image.": "multipart upload; the interface sends JSON only",
+    "The value for 'kind' is not valid: use meme, strip or clip.": "multipart upload; the interface sends JSON only",
+    "The value for 'from' is not valid: use meme, strip or clip.": "the interface always sends a valid value",
+    "Send multipart form data or JSON.": "a wrong content type; the interface sends JSON",
+}
+
+# Words only a screen reader gets may run to this many words; a visible button or link is held to 3.
+READER_MAX_WORDS = 6
+HIDDEN_CLASSES = frozenset({"vh", "sr-only", "visually-hidden"})
+
 # Words that keep their capitals inside a label or an action. A plural "s" is accepted ("GIFs").
 PROPER = frozenset(
-    ["Plexiac", "Plex", "GIF", "MP4", "Saved", "Settings", "Status", "Options", "Filter", "Random", "Meme", "Strip", "Share", "Copy", "Save", "Edit", "Remove", "Tailscale", "HTTPS", "FFmpeg", "Gentle", "Normal", "Fast"]
+    ["Plexiac", "Plex", "GIF", "MP4", "Saved", "Settings", "Status", "Options", "Filter", "Random", "Meme", "Strip", "Share", "Copy", "Save", "Edit", "Remove", "Clear", "Tailscale", "HTTPS", "FFmpeg", "Gentle", "Normal", "Fast"]
 )
 
 # Rule 7. Whole words, any case.
@@ -93,12 +115,12 @@ NEVER_WORDS = {
     "indexed": "searchable", "ready": "searchable", "available": "searchable",
     "download": "Save", "export": "Save or Make GIF", "keep": "Save",
     "send": "Share", "post": "Share",
-    "delete": "Remove", "discard": "Remove", "clear": "Remove",
+    "delete": "Remove", "discard": "Remove",
     "render": "Make GIF", "generate": "Make GIF", "create": "Make GIF",
     "stop": "Cancel", "abort": "Cancel",
 }
 # Verbs of the action table match as written or in the past ("Deleted"); the other words also match as a plural.
-NEVER_VERBS = frozenset(["download", "export", "keep", "send", "post", "delete", "discard", "clear", "render", "generate", "create", "stop", "abort"])
+NEVER_VERBS = frozenset(["download", "export", "keep", "send", "post", "delete", "discard", "render", "generate", "create", "stop", "abort"])
 NEVER_RE = re.compile(
     r"\b(" + "|".join(sorted((w for w in NEVER_WORDS if w not in NEVER_VERBS), key=len, reverse=True))
     + r")(?:s|es)?\b|\b(" + "|".join(sorted(NEVER_VERBS, key=len, reverse=True)) + r")(?:d|ed)?\b", re.I)
@@ -127,6 +149,7 @@ VOID_TAGS = frozenset({"area", "base", "br", "col", "embed", "hr", "img", "input
                        "track", "wbr"})
 SKIP_TAGS = frozenset({"script", "style", "svg"})
 TEXT_ATTRS = ("aria-label", "placeholder", "title", "alt")
+READER_ATTRS = frozenset({"aria-label", "alt"})
 
 PLACE = "{}"
 SENT = "\x1f"
@@ -219,6 +242,7 @@ class _Template(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.file = file
         self.stack: list[str] = []
+        self.hidden: list[bool] = []  # parallel to stack: the element is visually hidden
         self.entries: list[Entry] = []
 
     def _skipping(self) -> bool:
@@ -236,26 +260,30 @@ class _Template(HTMLParser):
             if name in d:
                 text = clean(d[name])
                 if re.search(r"[A-Za-z]", text.replace(PLACE, "")):
-                    self.entries.append((self.file, self.getpos()[0], kind, text))
+                    # aria-label and alt are read by a screen reader only
+                    self.entries.append((self.file, self.getpos()[0], "reader" if name in READER_ATTRS else kind, text))
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._attrs(tag, attrs)
         if tag not in VOID_TAGS:
             self.stack.append(tag)
+            self.hidden.append(bool(HIDDEN_CLASSES & set((dict(attrs).get("class") or "").split())))
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         self._attrs(tag, attrs)
 
     def handle_endtag(self, tag: str) -> None:
         if tag in self.stack:
-            while self.stack.pop() != tag:
-                pass
+            while True:
+                self.hidden.pop()
+                if self.stack.pop() == tag:
+                    break
 
     def handle_data(self, data: str) -> None:
         if self._skipping():
             return
         line = self.getpos()[0]
-        kind = kind_for(self.stack)
+        kind = "reader" if any(self.hidden) else kind_for(self.stack)
         for part in data.split(SENT):
             lead = len(part) - len(part.lstrip())
             text = clean(part)
@@ -496,10 +524,12 @@ def extract_js(src: str, file: str) -> list[Entry]:
     for m in JS_ANNOUNCE.finditer(code):
         add(m, lambda t: "sentence")
     for m in JS_SETATTR.finditer(code):
-        add(m, lambda t: "label")
+        attr_kind = "reader" if m.group(1) in READER_ATTRS else "label"
+        add(m, lambda t, k=attr_kind: k)
     for m in JS_ASSIGN.finditer(code):
         name = m.group(1)
-        add(m, text_kind if name in ("textContent", "innerText") else (lambda t: "label"))
+        kind = "reader" if name in ("ariaLabel", "alt") else "label"
+        add(m, text_kind if name in ("textContent", "innerText") else (lambda t, k=kind: k))
     entries.sort(key=lambda e: e[1])
     return entries
 
@@ -609,7 +639,7 @@ def scrub(text: str) -> str:
 
 def check_text(file: str, line: int, kind: str, text: str) -> list[Finding]:
     text = clean(text)
-    if text in ALLOWLIST:
+    if text in ALLOWLIST or text in DEVELOPER_API_MESSAGES:
         return []
     shown = text
     found: list[Finding] = []
@@ -628,6 +658,16 @@ def check_text(file: str, line: int, kind: str, text: str) -> list[Finding]:
             why.append("full stop")
         if why:
             add("action", "; ".join(why))
+    elif kind == "reader":
+        why = []
+        if n > READER_MAX_WORDS:
+            why.append(f"{n} words, at most {READER_MAX_WORDS}")
+        if case_problems(text):
+            why.append("not sentence case: " + ", ".join(case_problems(text)))
+        if text.endswith("."):
+            why.append("full stop")
+        if why:
+            add("reader", "; ".join(why))
     elif kind == "label":
         why = []
         if n > 4:

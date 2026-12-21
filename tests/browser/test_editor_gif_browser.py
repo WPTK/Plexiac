@@ -138,7 +138,7 @@ def test_a_tap_on_a_chevron_is_one_frame_and_holding_repeats_then_goes_second_by
     assert 60 < ends(page)[0] - 1500 < 160, "and the next tap is the next frame"
     page.locator("[data-gif-step='-1'][data-end=end]").click()
     assert 2696 - 100 < ends(page)[1] < 2696
-    for label in ("Start back one frame", "Start forward one frame", "End back one frame", "End forward one frame"):
+    for label in ("Start back 1 frame", "Start forward 1 frame", "End back 1 frame", "End forward 1 frame"):
         assert page.get_by_role("button", name=label).count() == 1, label
     forward = page.locator("[data-gif-step='1'][data-end=end]").bounding_box()
     page.mouse.move(forward["x"] + forward["width"] / 2, forward["y"] + forward["height"] / 2)

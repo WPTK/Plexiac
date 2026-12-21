@@ -363,7 +363,7 @@ async def test_the_states_that_exist_keep_one_short_line(site):
     con.execute("UPDATE library SET enabled = 0")
     con.commit()
     empty = (await site.get("/search", params={"q": "ships"}, headers=RESULTS)).text
-    assert 'href="/status"' in empty and "Nothing to search yet" in empty and "<img" not in empty
+    assert 'href="/status"' in empty and "Nothing searchable yet" in empty and "<img" not in empty
     con.execute("UPDATE library SET enabled = 1")
     con.commit()
     bad = (await site.get("/search", params=[("q", "ships"), ("f.nonsense", "x")], headers=RESULTS)).text

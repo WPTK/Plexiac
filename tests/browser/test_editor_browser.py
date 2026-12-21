@@ -152,7 +152,7 @@ def test_a_picture_that_cannot_be_made_says_so_once_and_try_again_works(page_pho
 
     def answer(route):
         if state["fail"]:
-            route.fulfill(status=502, content_type="application/json", body='{"error": "The video could not be processed."}')
+            route.fulfill(status=502, content_type="application/json", body='{"error": "The file for this title could not be read. Try again."}')
         else:
             route.continue_()
 
@@ -643,7 +643,7 @@ def test_focus_order_is_back_modes_random_scrubber_caption_send_options_script(p
         order.append(page.evaluate("""() => { const e = document.activeElement;
           return e.getAttribute('aria-label') || e.dataset.act || e.dataset.openSheet || e.id || e.textContent.trim().slice(0, 12); }"""))
     sends = [a for a in ("share", "copy", "save") if page.locator(f"[data-act={a}]:visible").count()]
-    expected = ["Back", "Meme", "Strip", "GIF", "Random", "Back one frame", "Forward one frame", "Frame", "Caption", *sends, "options"]
+    expected = ["Back", "Meme", "Strip", "GIF", "Random", "Back 1 frame", "Forward 1 frame", "Frame", "Caption", *sends, "options"]
     assert order[:len(expected)] == [e for e in expected]
 
 
