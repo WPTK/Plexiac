@@ -21,6 +21,8 @@ PAGE_SIZE = 36              # pieces per load, as on the results wall
 
 # What a piece is called on screen. A moving piece is a GIF whatever its file type (the file type is an option).
 KIND_WORDS = {"meme": "meme", "strip": "strip", "clip": "GIF"}
+# The same words as a name, for a piece with no title and no source.
+KIND_NAMES = {"meme": "Meme", "strip": "Strip", "clip": "GIF"}
 
 
 def _saved_view(row: dict) -> dict[str, Any]:
@@ -46,7 +48,7 @@ def _with_source(con: sqlite3.Connection, entry: dict) -> dict:
         extra = f"S{row['season']} E{row['episode']}" if has_se else (None if episode else row["year"])
         entry["source"] = {"title": title, "extra": extra}
         name = " · ".join(str(p) for p in (title, extra) if p)
-    entry["name"] = name or entry["kind_word"].capitalize()
+    entry["name"] = name or KIND_NAMES.get(entry["kind"], "Piece")
     caption = restore_from_params(entry.get("params")).get("caption")
     entry["alt"] = caption or entry["name"]
     return entry
@@ -55,11 +57,12 @@ def _with_source(con: sqlite3.Connection, entry: dict) -> dict:
 def _saved_page(request: Request, before: int | None) -> tuple[list[dict], int | None]:
     con = request.app.state.con_factory()
     try:
-        rows = history.listing(con, limit=PAGE_SIZE, before_id=before)
+        rows = history.listing(con, limit=PAGE_SIZE + 1, before_id=before)     # one extra row says whether more follow
+        rows, extra = rows[:PAGE_SIZE], len(rows) > PAGE_SIZE
         entries = [_with_source(con, _saved_view(r)) for r in rows]
     finally:
         con.close()
-    more = rows[-1]["id"] if len(rows) == PAGE_SIZE else None
+    more = rows[-1]["id"] if extra else None
     return entries, more
 
 

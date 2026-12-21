@@ -7,8 +7,11 @@ MADE = 90_000
 
 
 def _four_frames(page) -> None:
-    page.locator("#panels .btn.add").click()
-    page.locator("#panels .btn.add").click()
+    # a reload brings the frames back, so a second run finds them already there
+    while page.locator("#panels .pan").count() < 4:
+        before = page.locator("#panels .pan").count()
+        page.locator("#panels .btn.add").click()
+        page.wait_for_function("n => document.querySelectorAll('#panels .pan').length > n", arg=before)
     page.locator("#panels .rm").wait_for()
 
 

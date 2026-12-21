@@ -188,7 +188,8 @@ async def test_a_saved_strip_and_a_saved_gif_reopen_in_their_own_mode(env):
     data = _edit_data((await client.get(f"/edit/{item}?saved={saved}")).text)
     assert (data["mode"], data["t"], data["caption"], data["captionAuto"], data["size"], data["position"]) ==         ("strip", 3300, "first", False, "small", "top")
     assert data["frames"] == [{"t": 3300, "caption": "first"}, {"t": 5700, "caption": "second"}] and data["end"] is None
-    assert _edit_data((await client.get(f"/edit/{item}?saved={saved}&mode=meme")).text)["mode"] == "meme"      # the address wins
+    other = [_edit_data((await client.get(f"/edit/{item}?saved={saved}&mode={m}")).text) for m in ("meme", "gif")]
+    assert [d["mode"] for d in other] == ["meme", "gif"] and [d["frames"] for d in other] == [None, None]      # the address wins; frames belong to Strip
     clip = {"item": item, "start": 3200, "end": 5000, "format": "mp4", "preset": "discord", "boxes": box("words"),
             "style": {"font": "noto"}, "sound": True}
     saved = history.save(app.state.con, cfg, kind="clip", title="x", item_id=item, params=clip, data=_gif(), mime="image/gif")
@@ -349,8 +350,19 @@ def test_saved_params_accept_the_editor_keys_and_refuse_bad_values():
     assert problem({"start": 1, "end": 9, "format": "mp4", "sound": True, "caption": "hi"}) is None
     assert problem({"panels": [{"t": 1, "caption": "a"}, {"t": 2}]}) is None
     assert "format" in problem({"format": "avi"}) and "sound" in problem({"sound": "yes"})
-    assert "panel" in problem({"panels": [{"t": 1, "boxes": []}]}) and "caption" in problem({"panels": [{"t": 1, "caption": 5}]})
+    assert problem({"panels": [{"t": 1, "boxes": []}]}) is None                    # other panel keys were never refused
+    assert "caption" in problem({"panels": [{"t": 1, "caption": 5}]}) and "panel" in problem({"panels": [{"t": "x"}]})
     assert "position" in problem({"position": "middle"})
     assert "size" in problem({"size": "huge"})
     assert "caption" in problem({"caption": "x" * 301}) and "caption" in problem({"caption": 5})
     assert "not a setting" in problem({"colour": "red"})
+
+
+async def test_a_saved_strips_frame_times_stay_inside_the_file(env):
+    client, app, ids, cfg = env
+    item = ids["episode"]
+    strip = {"panels": [{"item": item, "t": 0}, {"item": item, "t": 2_000_000_000}], "style": {"font": "noto"}, "width": 480}
+    saved = history.save(app.state.con, cfg, kind="strip", title="x", item_id=item, params=strip, data=_jpeg(), mime="image/jpeg")
+    data = _edit_data((await client.get(f"/edit/{item}?saved={saved}")).text)
+    duration = data["item"]["duration_ms"]
+    assert [f["t"] for f in data["frames"]] == [0, duration - 1]

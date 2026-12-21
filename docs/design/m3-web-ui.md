@@ -269,8 +269,10 @@ Enter, Tab and the arrows are not single-character shortcuts and are unaffected.
 - **A page load changes nothing.** `GET /setup/libraries` and `GET /setup/files` show what is stored. Asking Plex for
   the library list is `POST /setup/libraries/refresh` (also run when the server is chosen); opening a sample file per
   library is `POST /setup/files/test` (also run after saving a mapping). Both redirect back to the page.
-- **Saved entries.** `params` of an upload may hold only `t`, `start`, `end` (whole milliseconds, 0 to 2^31 - 1) and
-  `panels` (at most four objects with a whole `t`), at most 4096 characters; anything else is a 422 naming `params`.
+- **Saved entries.** `params` of an upload may hold only `t`, `start`, `end` (whole milliseconds, 0 to 2^31 - 1), `caption`, `position` (top or bottom),
+  `size` (small, medium or large), `format` (gif, webp or mp4), `sound` (true or false) and `panels` (at most four objects, each with a
+  whole `t` and, optionally, a `caption` of at most 300 characters), at most 4096 characters; anything else is a 422 naming `params`.
+  `/edit/{item}` takes `mode` (meme, strip or gif) and, in GIF mode, `end`; a saved piece opens in its own mode with its frames or span.
   The scene link on a saved entry is left out when a stored value is malformed.
 - The per-item subtitle offset is applied in `index/timing.py` only (`shown`, `item_offset`, `seq_at`).
 
