@@ -51,7 +51,7 @@ def _whole_params(app) -> list[tuple[str, str, str, str]]:
 
 async def test_the_table_covers_the_routes_that_take_a_number(env):
     names = {(path, name) for _, path, _, name in _whole_params(env[1])}
-    for expected in (("/scene/{item}", "t"), ("/make/clip", "end"), ("/status/coverage", "page"),
+    for expected in (("/scene/{item}", "t"), ("/edit/{item}", "t"), ("/status/coverage", "page"),
                      ("/saved/{saved_id}", "saved_id"), ("/api/frame", "item"), ("/api/search", "page")):
         assert expected in names
 
@@ -92,7 +92,8 @@ async def test_form_row_numbers_are_capped_in_digits(env):
     for path, field in (("/make/meme", f"text-{key}"), ("/make/strip", f"ptext-{key}")):
         r = await client.post(path, data={field: "x"})
         assert r.status_code < 500, path
-    for path, field in (("/setup/files", f"map_plex_{key}"),):
+    for path, field in (("/setup/files", f"map_plex_{key}"), ("/settings/files", f"map_plex_{key}"),
+                        ("/settings/indexing", f"qh_from_{key}")):
         r = await client.post(path, data={field: "x"})
         assert r.status_code < 500, path
     for path, data in (("/settings/storage", {"size": key}), ("/settings/reading", {"when": key}),
@@ -171,9 +172,9 @@ async def test_an_old_saved_row_with_bad_params_still_renders_without_a_scene_li
            for p in ({"t": "abc"}, {"panels": [1]}, {"t": 10**30}, {"panels": "x"}, {"t": 4000})]
     for saved_id in ids[:-1]:
         r = await client.get(f"/saved/{saved_id}")
-        assert r.status_code == 200 and f"/scene/{item}?t=" not in r.text, saved_id
+        assert r.status_code == 200 and f"/edit/{item}?t=" not in r.text, saved_id
     good = await client.get(f"/saved/{ids[-1]}")
-    assert f"/scene/{item}?t=4000" in good.text
+    assert f"/edit/{item}?t=4000" in good.text
 
 
 # ---- the other places a client sends a number: JSON bodies and the hand-parsed /search page ------------------------

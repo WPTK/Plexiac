@@ -54,7 +54,7 @@ BUDGETS: list[dict[str, Any]] = [
 ALLOWED_GET = [re.compile(p) for p in (
     r"/healthz", r"/api/version", r"/api/status", r"/api/setup", r"/api/libraries", r"/api/coverage", r"/api/search",
     r"/api/items/[0-9]{1,12}", r"/api/items/[0-9]{1,12}/cues", r"/api/frame", r"/api/cache", r"/api/media/limits",
-    r"/search", r"/status")]
+    r"/", r"/search", r"/status")]
 ALLOWED_POST = [re.compile(p) for p in (r"/api/meme", r"/api/strip", r"/api/clip")]
 
 MAX_RETRY_AFTER_S = 30.0
@@ -69,8 +69,7 @@ LEGIT_4XX = [re.compile(p, re.I) for p in (r"not available", r"no video", r"no s
 NONSENSE = "qzxjvkwplm"
 SEARCH_SHAPE_MODES = {"exact", "corrected", "near", "none"}
 STILL_STATES = ("idle", "paused", "stopped")      # states in which no job changes hands
-NOTICE_NUMBERS = re.compile(r"([0-9][0-9,]*) of ([0-9][0-9,]*) are searchable so far")
-BUILDING_NUMBERS = re.compile(r"([0-9][0-9,]*) of ([0-9][0-9,]*) items are ready")
+NOTICE_NUMBERS = re.compile(r"Still reading subtitles: ([0-9][0-9,]*) of ([0-9][0-9,]*) titles")
 LOOKUP_BATCH = 20               # result items looked up per round; the time limit is read between rounds
 LOOKUP_BUDGET_S = 60.0          # the most time the item lookups of the disabled-library check may take
 
@@ -516,13 +515,11 @@ class Gate:
         return str((status.get("crawler") or {}).get("state") or "")
 
     def _notice(self) -> tuple[str, str, list[str]]:
-        """The app adds "Still indexing" (with "N of M are searchable so far") to a search page that has a query, when
-        jobs wait (pending or running, in enabled libraries: `WAITING` in crawler/worker.py, the same count the lane
-        counts of /api/status show). Plain /search has it only in the "building" state, when nothing is indexed yet."""
-        query = self.hit_query
+        """The Start page carries "Still reading subtitles: N of M titles" while jobs wait (pending or running, in
+        enabled libraries: `WAITING` in crawler/worker.py, the same count the lane counts of /api/status show)."""
         for _ in range(3):
             before = self._status()
-            page = self.call("search page", "GET", "/search", query={"q": query} if query else None)
+            page = self.call("start page", "GET", "/")
             after = self._status()
             w0, w1 = self._waiting(before), self._waiting(after)
             running = self._state(before) not in STILL_STATES or self._state(after) not in STILL_STATES
@@ -531,52 +528,32 @@ class Gate:
         else:
             return "warn", "the number of waiting jobs kept changing while the page was read; run again", []
         if page.status != 200:
-            return "fail", f"/search answered {page.status}", []
+            return "fail", f"/ answered {page.status}", []
         if after.get("search_ready") is False:
             return "skip", "search is still warming up, so the page cannot show the notice yet", []
         every = sum(sum(v.get(k, 0) for k in ("pending", "running", "done", "failed")) for v in self._lanes(after).values())
         if every == 0:
             return "na", "the instance has no crawl jobs at all, so the notice rule has nothing to be wrong about", []
         text = page.body.decode("utf-8", "replace")
-        shown = "Still indexing" in text
+        shown = "Still reading subtitles" in text
         lo, hi = min(w0, w1), max(w0, w1)
         evidence = [f"waiting jobs: {w0} before, {w1} after the page; crawler {self._state(before) or '?'} then {self._state(after) or '?'}"]
-        if query is None:
-            return self._building(shown, text, w1, evidence)
         numbers = NOTICE_NUMBERS.search(text)
         if shown and not numbers:
-            return "fail", "the notice is there but does not say \"N of M are searchable so far\"", evidence
+            return "fail", "the note is there but does not say \"N of M titles\"", evidence
         if shown and numbers:
             n, m = (int(g.replace(",", "")) for g in numbers.groups())
-            evidence.append(f"page says {n} of {m} are searchable, so {m - n} wait")
+            evidence.append(f"page says {n} of {m} titles are read, so {m - n} wait")
         if hi == 0 and shown:
-            return "fail", "the search page says \"Still indexing\" but no job is pending or running", evidence
+            return "fail", "the start page says \"Still reading subtitles\" but no job is pending or running", evidence
         if lo > 0 and not shown:
-            return "fail", "jobs are pending or running but the search page does not say \"Still indexing\"", evidence
+            return "fail", "jobs are pending or running but the start page does not say \"Still reading subtitles\"", evidence
         if shown and numbers and not lo <= m - n <= hi:
             return "fail", (f"the page counts {m - n} waiting but the status counts {lo}" +
                             (f" to {hi}" if hi != lo else "")), evidence
         if not shown:
-            return "pass", "no notice, and no job is waiting (finished jobs are not counted as waiting)", evidence
-        return "pass", f"notice shown, and the page's {m - n} waiting matches the status ({lo}{f' to {hi}' if hi != lo else ''})", evidence
-
-    @staticmethod
-    def _building(shown: bool, text: str, waiting: int, evidence: list[str]) -> tuple[str, str, list[str]]:
-        """No search found a hit. Nothing indexed and jobs waiting is the app's "building" state."""
-        if waiting == 0:
-            if shown:
-                return "fail", "the search page says \"Still indexing\" but no job is pending or running", evidence
-            return "skip", "no search returned a hit, so the notice cannot be checked on a query", evidence
-        if not shown:
-            return "fail", "jobs wait and nothing is searchable, but the search page does not say \"Still indexing\"", evidence
-        ready = BUILDING_NUMBERS.search(text)
-        if not ready:
-            return "fail", "the page is in the building state but does not say \"N of M items are ready\"", evidence
-        n, m = (int(g.replace(",", "")) for g in ready.groups())
-        evidence.append(f"page says {n} of {m} items are ready, so {m - n} wait")
-        if m - n != waiting:
-            return "fail", f"the page counts {m - n} waiting but the status counts {waiting}", evidence
-        return "pass", f"building state shown with {waiting} job(s) waiting", evidence
+            return "pass", "no note, and no job is waiting (finished jobs are not counted as waiting)", evidence
+        return "pass", f"note shown, and the page's {m - n} waiting matches the status ({lo}{f' to {hi}' if hi != lo else ''})", evidence
 
     def _disabled(self) -> tuple[str, str, list[str]]:
         libs = (self.call("libraries", "GET", "/api/libraries").json() or {}).get("libraries")

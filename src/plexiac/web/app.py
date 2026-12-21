@@ -19,7 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from plexiac import db, sysinfo
 from plexiac.config import Config
 from plexiac.crawler.worker import Crawler, Deps, default_client_factory, open_connection
-from plexiac.web import pages_admin, pages_make, pages_search
+from plexiac.web import pages_admin, pages_make, pages_saved, pages_search
 from plexiac.web.api import ApiError, router
 from plexiac.web.api_media import router as media_router
 from plexiac.web.api_plex import router as plex_router
@@ -117,7 +117,7 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
     app.include_router(router)
     app.include_router(media_router)
     app.mount("/static", static_app(), name="static")
-    for page_router in (pages_search.router, pages_make.router, pages_admin.router):
+    for page_router in (pages_search.router, pages_make.router, pages_saved.router, pages_admin.router):
         app.include_router(page_router)
     app.include_router(plex_router)
 
