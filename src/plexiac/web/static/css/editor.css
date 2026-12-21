@@ -143,11 +143,15 @@
     .stage { position: static; }
   }
 
-  /* one column, tall enough: the picture, the scrubber, the caption and the buttons stay; the script scrolls under them.
+  /* one column, 640 px or taller: the picture, the scrubber, the caption and the buttons stay; the script scrolls under them.
      --pin is the height of that block, set by editor.js, so a line the script scrolls to lands below it. */
-  @media (max-width: 999px) and (min-height: 600px) {
-    .pin { display: block; position: sticky; top: 60px; z-index: 1; background: var(--bg); }
+  @media (max-width: 999px) and (min-height: 640px) {
+    /* Never taller than the window: a line of the script always shows below it, and a block that would be taller
+       (four frames, a long caption, an error line) scrolls inside itself, so the buttons can always be reached. */
+    .pin { display: block; position: sticky; top: 60px; z-index: 1; background: var(--bg);
+      max-height: calc(100dvh - 60px - 64px); overflow: hidden auto; overscroll-behavior: contain; }
     .pin .stage { position: static; }
+    .pin .cap textarea { max-height: calc(3lh + 22px); overflow-y: auto; }      /* three lines, then it scrolls */
     .script li { scroll-margin-block-start: calc(60px + var(--pin, 34dvh) + var(--space-2)); }
   }
 

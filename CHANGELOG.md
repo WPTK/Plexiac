@@ -10,7 +10,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 - On a phone the caption box and the buttons stay with the picture, and only the script scrolls under them.
   Before, moving the scrubber scrolled the script and carried the caption box and the buttons out of sight
-  behind the picture. In a window too short to pin them, moving the scrubber no longer scrolls the page.
+  behind the picture. The caption box grows to three lines and then scrolls. In a window under 640 px high nothing is
+  pinned; there the page no longer scrolls by itself when the scrubber moves, so the script does not follow it.
 
 ## 2026.12.21.ad42335329ec (2026-12-21)
 

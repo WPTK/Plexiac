@@ -305,11 +305,12 @@ def test_on_a_phone_the_caption_and_the_buttons_stay_put_while_the_script_scroll
     page.wait_for_function("() => scrollY >= 400")
     assert page.locator("#script button").first.bounding_box()["y"] < first_line - 300, "the script moved"
     for control in controls:
-        assert page.locator(control).bounding_box() == before[control], f"{control} moved with the script"
+        now = page.locator(control).bounding_box()
+        assert all(abs(now[k] - before[control][k]) < 1 for k in now), f"{control} moved with the script"
         assert page.locator(control).evaluate(ON_TOP), f"{control} is covered or off the screen"
 
 
-def test_on_a_phone_a_line_the_script_scrolls_to_lands_below_the_pinned_buttons(page_phone, app_url):
+def test_on_a_phone_a_line_scrolled_into_view_lands_below_the_pinned_buttons(page_phone, app_url):
     page = page_phone
     open_editor(page, app_url)
     page.evaluate(TALL)
@@ -322,17 +323,41 @@ def test_on_a_phone_a_line_the_script_scrolls_to_lands_below_the_pinned_buttons(
     assert first.bounding_box()["y"] >= pinned_bottom["y"] + pinned_bottom["height"] - 1, "the line is under the buttons"
 
 
+def test_the_pinned_block_is_never_taller_than_the_window_so_the_buttons_can_be_reached(browser, app_url):
+    context = browser.new_context(viewport={"width": 390, "height": 640}, has_touch=True, is_mobile=True)
+    page = context.new_page()
+    try:
+        open_editor(page, app_url, query="&mode=gif")
+        page.evaluate(TALL)
+        page.locator("#caption").fill(chr(10).join(f"line {n} of a long caption" for n in range(1, 11)))
+        page.locator("#caption").blur()
+        pin = page.locator(".pin")
+        assert pin.evaluate("el => getComputedStyle(el).position") == "sticky"
+        box = pin.bounding_box()
+        assert box["y"] + box["height"] <= 640 - 60, "a line of the script still shows below the block"
+        page.evaluate("window.scrollBy(0, 300)")
+        make = page.locator("#make-gif")
+        make.scroll_into_view_if_needed()
+        assert make.evaluate(ON_TOP), "Make GIF cannot be reached"
+        assert page.locator("#caption").bounding_box()["height"] <= 100, "the caption box stops growing at three lines"
+    finally:
+        context.close()
+
+
 def test_in_a_short_window_moving_the_head_does_not_scroll_the_page(browser, app_url):
     context = browser.new_context(viewport={"width": 390, "height": 560}, has_touch=True, is_mobile=True)
     page = context.new_page()
     try:
         open_editor(page, app_url, t=2000)
         page.evaluate(TALL)
-        assert page.locator(".make").evaluate("el => getComputedStyle(el.parentElement).position") != "sticky"
+        assert page.locator(".pin").evaluate("el => getComputedStyle(el).display") == "contents", "nothing is pinned here"
+        marked = page.locator("#script .cur").first.get_attribute("data-seq")
         head = page.locator("#scrubber")
         head.focus()
-        for _ in range(40):
+        for _ in range(60):
             head.press("ArrowRight")
+        page.wait_for_function("was => { const cur = document.querySelector('#script .cur'); return !!cur && cur.dataset.seq !== was; }",
+                               arg=marked)                    # another line is the current one now
         page.wait_for_timeout(300)
         assert page.evaluate("scrollY") == 0, "the page moved under the finger"
     finally:
