@@ -180,13 +180,12 @@ Delete sits apart from the other actions and asks for confirmation in a `<dialog
 
 ### Status (`GET /status`) and Settings (`GET /settings`)
 
-- **Status:** what the indexer is doing and why ("Paused: someone is watching", "Slowed", "Quiet hours until
-  07:00", "Idle"); Pause/Resume and Sync now; per-library coverage in plain words (indexed, no subtitles, picture
+- **Status:** what the indexer is doing and why ("Reading slowly while Plex is playing", "Reading slowly while the
+  machine is busy", "Idle"); Pause/Resume and Sync now; per-library coverage in plain words (indexed, no subtitles, picture
   subtitles only, closed captions only, foreign only, failed, waiting) with counts and a list behind each;
   cache use against its cap; encoder queue; versions of the app, SQLite and FFmpeg; the last errors.
 - **Settings:** Appearance (mode, theme grid with live preview, results layout, "make this the default for all
-  devices"); Plex connection; Libraries (on/off); Path mappings with a test; Indexing (playback thresholds, quiet
-  hours); Media (cache cap, encoder workers); all with plain-language help text and server-side validation whose
+  devices"); Plex connection; Libraries (on/off); Path mappings with a test; Reading subtitles (Gentle, Normal or Fast); Media (cache cap, encoder workers); all with plain-language help text and server-side validation whose
   messages appear next to the field after it has been used, not before.
 
 ### Setup (`GET /setup`)

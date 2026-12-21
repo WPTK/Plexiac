@@ -41,7 +41,7 @@ class FakeCrawlerStatus:
     """A crawler whose status can be set by the test."""
 
     def __init__(self):
-        self.status_value = {"state": "running", "reason": "Nobody is watching, so indexing runs at full speed.",
+        self.status_value = {"state": "running", "reason": "Reading at full speed.",
                              "current": {"item_id": 1, "title": "Harbor Lights"}, "items_per_minute": 4.5, "errors": 0}
         self.calls = []
 
@@ -58,7 +58,7 @@ class FakeCrawlerStatus:
 
     def resume(self):
         self.calls.append("resume")
-        self.status_value = {**self.status_value, "state": "running", "reason": "Nobody is watching, so indexing runs at full speed."}
+        self.status_value = {**self.status_value, "state": "running", "reason": "Reading at full speed."}
 
 
 @pytest.fixture
@@ -260,40 +260,47 @@ def add_library(con, title="Harbor Films", kind="movie") -> int:
 
 
 @pytest.mark.parametrize(("state", "reason", "title"), [
-    ("running", "Nobody is watching, so indexing runs at full speed.", "Reading subtitles"),
-    ("slowed", "1 stream is playing, so file reading is slowed.", "Slowed down: someone is watching"),
-    ("slowed", "Could not see Plex playback, so reading is slowed.", "cannot see Plex playback"),
-    ("paused", "Plex is transcoding a video, so indexing is paused.", "Paused for a transcode"),
-    ("paused", "Quiet hours (07:00-23:00) are on, so only small downloads run.", "Reading starts again at 23:00"),
-    ("paused", "3 streams are playing, so indexing is paused.", "Paused: someone is watching"),
+    ("running", "Reading at full speed.", "Reading subtitles"),
+    ("slowed", "Reading slowly while Plex is playing.", "Reading slowly while Plex is playing"),
+    ("slowed", "Reading slowly while the machine is busy.", "Reading slowly while the machine is busy"),
     ("paused", "The crawler is turned off in the settings.", "Switched off"),
     ("paused", "Paused from the status page.", "Paused by you"),
     ("idle", "Nothing is waiting to be indexed.", "Idle"),
+    ("slowed", "Reading slowly while Plex is out of sight.", "Reading slowly while Plex is out of sight"),
 ])
 async def test_status_details_describe_each_indexer_state(site, state, reason, title):
+    con = site.app.state.con
+    add_job_item(con, add_library(con), "Waiting", lane=None, state="pending")
     site.crawler.status_value = {**site.crawler.status_value, "state": state, "reason": reason}
     page = await site.get("/status")
     details = await site.get("/status/details")
     for r in (page, details):
         assert r.status_code == 200 and title in r.text
-        assert (reason in r.text) is (title not in ("Reading starts again at 23:00", "Paused by you"))
+        if state != "slowed":
+            assert (reason in r.text) is (title != "Paused by you")
+    if state == "slowed":      # the full sentence leads the page; the Reading row of the details shows it as a title, with no stop
+        assert f'<p class="lead">{reason} 0 of 1 titles are searchable.</p>' in page.text
+        assert title in details.text and reason not in details.text
+    for text in ("Quiet hours", "Slowed down:", "someone is watching", "streams", "indexing is paused"):
+        assert text not in page.text + details.text
     page_ok(page.text)
     assert "<h1" not in details.text and "<main" not in details.text      # a fragment
     assert "<details" in page.text and "<details open" not in page.text   # closed, and it holds the numbers
 
 
-async def test_status_by_day_while_at_night_holds_reading_says_when_it_starts_again(site):
+@pytest.mark.parametrize(("reason", "sentence"), [
+    ("Reading slowly while Plex is playing.", "Reading slowly while Plex is playing."),
+    ("Reading slowly while the machine is busy.", "Reading slowly while the machine is busy."),
+    ("Reading slowly while Plex is out of sight.", "Reading slowly while Plex is out of sight."),
+])
+async def test_status_says_why_reading_is_slow_in_the_lead_sentence(site, reason, sentence):
     con = site.app.state.con
-    lib = add_library(con)
-    add_job_item(con, lib, "Waiting", lane=None, state="pending")
-    site.crawler.status_value = {**site.crawler.status_value, "state": "paused",
-                                 "reason": "Quiet hours (07:00-23:00) are on, so only small downloads run."}
-    for path in ("/status", "/status/live", "/status/details"):
+    add_job_item(con, add_library(con), "Waiting", lane=None, state="pending")
+    site.crawler.status_value = {**site.crawler.status_value, "state": "slowed", "reason": reason}
+    for path in ("/status", "/status/live"):
         text = (await site.get(path)).text
-        assert "Reading starts again at 23:00." in text or path == "/status/details"
-        assert "Quiet hours" not in text and "small downloads" not in text
-    assert "Reading starts again at 23:00" in (await site.get("/status/details")).text
-    assert "Still reading subtitles" not in (await site.get("/status/live")).text
+        assert f'<p class="lead">{sentence} 0 of 1 titles are searchable.</p>' in text
+        assert "Still reading subtitles" not in text and "Pause</button>" in text
 
 
 async def test_paused_by_you_does_not_repeat_the_reason(site):
@@ -502,7 +509,7 @@ async def test_settings_holds_five_things_each_with_its_current_value(site):
     assert html.count("<h2") == 5
     assert "My Server" in html and ">Change</button>" in html
     assert html.count('role="switch"') == 2 and html.count(" checked") == 2
-    assert re.search(r'id="when-any"[^>]*aria-pressed="true"', html) and re.search(r'id="when-night"[^>]*aria-pressed="false"', html)
+    assert re.search(r'id="pace-normal"[^>]*aria-pressed="true"', html)
     assert re.search(r'id="size-2000"', html) is None and ">2 GB</button>" in html     # the stored 2000 MB is its own entry
     assert re.search(r'id="size-other"[^>]*aria-pressed="true"', html)
     assert len(THEMES) == 24 == html.count('class="sw"')
@@ -528,7 +535,7 @@ async def test_every_control_on_settings_and_status_has_a_name(site):
 
 
 @pytest.mark.parametrize(("path", "data", "stored"), [
-    ("/settings/libraries", {"lib_1": "1"}, None), ("/settings/reading", {"when": "night"}, ("quiet_hours", ["07:00-23:00"])),
+    ("/settings/libraries", {"lib_1": "1"}, None), ("/settings/reading", {"pace": "gentle"}, ("reading_pace", "gentle")),
     ("/settings/storage", {"size": "10000"}, ("saved_cap_mb", 10000)), ("/settings/look", {"theme": "mint"}, ("default_theme", "mint")),
     ("/status/pause", {}, None),
 ])
@@ -657,41 +664,33 @@ async def test_settings_count_links_to_status(site):
     assert '<a href="/status">1 of 2 titles searchable</a>' in (await site.get("/settings")).text
 
 
-async def test_reading_subtitles_is_any_time_or_at_night(site):
+async def test_reading_subtitles_is_gentle_normal_or_fast(site):
     con = site.app.state.con
-    r = await site.post("/settings/reading", data={"when": "night"})
+    html = (await site.get("/settings")).text
+    assert [m for m in re.findall(r'id="pace-(\w+)"[^>]*aria-pressed="(\w+)"', html)] == [
+        ("gentle", "false"), ("normal", "true"), ("fast", "false")]
+    assert ">Gentle</button>" in html and ">Normal</button>" in html and ">Fast</button>" in html
+    for gone in ("Any time", "At night", "when-night", "Reading starts again"):
+        assert gone not in html
+    r = await site.post("/settings/reading", data={"pace": "fast"})
     assert r.status_code == 303 and r.headers["location"] == "/settings?saved=reading#sec-reading"
-    assert settings.get(con, "quiet_hours") == ["07:00-23:00"]
+    assert settings.get(con, "reading_pace") == "fast"
     page = await site.get(r.headers["location"].split("#")[0])
-    assert re.search(r'id="when-night"[^>]*aria-pressed="true"', page.text) and "Reading times saved." in page.text
-    from datetime import datetime
-
-    from plexiac.crawler.throttle import ThrottleSettings, decide
-    held = ThrottleSettings(quiet_hours=tuple(settings.get(con, "quiet_hours")))
-    assert decide([], datetime(2026, 1, 1, 2, 0), held).action == "run"      # at night reading goes on
-    noon = decide([], datetime(2026, 1, 1, 12, 0), held)
-    assert noon.action == "pause" and noon.api                                # by day only small downloads run
-    await site.post("/settings/reading", data={"when": "any"})
-    assert settings.get(con, "quiet_hours") == []
+    assert re.search(r'id="pace-fast"[^>]*aria-pressed="true"', page.text) and "Reading pace saved." in page.text
+    htmx = await site.post("/settings/reading", data={"pace": "gentle"}, headers={"hx-request": "true"})
+    assert 'data-announce="Reading pace saved."' in htmx.text and re.search(r'id="pace-gentle"[^>]*aria-pressed="true"', htmx.text)
+    assert "<html" not in htmx.text and settings.get(con, "reading_pace") == "gentle"
 
 
-async def test_the_old_night_value_is_not_shown_as_at_night(site):
-    await site.put("/api/settings", json={"quiet_hours": ["23:00-07:00"]})
+async def test_the_pace_section_has_no_sentence_under_the_control(site):
     html = (await site.get("/settings")).text
-    assert re.search(r'id="when-night"[^>]*aria-pressed="false"', html)
-    assert re.search(r'id="when-other"[^>]*aria-pressed="true"[^>]*>23:00 to 07:00<', html)
+    section = html[html.index('id="sec-reading"'):html.index("</section>", html.index('id="sec-reading"'))]
+    assert len(re.findall(r"<p[ >]", section)) == 1 and "titles searchable" in section      # only the count link
 
 
-async def test_other_quiet_hours_show_as_their_own_choice_and_stay_until_another_is_chosen(site):
-    con = site.app.state.con
-    await site.put("/api/settings", json={"quiet_hours": ["22:00-06:00", "13:00-14:00"]})
-    html = (await site.get("/settings")).text
-    assert re.search(r'id="when-other"[^>]*aria-pressed="true"[^>]*>22:00 to 06:00, 13:00 to 14:00<', html)
-    assert re.search(r'id="when-any"[^>]*aria-pressed="false"', html) and re.search(r'id="when-night"[^>]*aria-pressed="false"', html)
-    r = await site.post("/settings/reading", data={"when": "other"})
-    assert r.status_code == 303 and settings.get(con, "quiet_hours") == ["22:00-06:00", "13:00-14:00"]
-    await site.post("/settings/reading", data={"when": "night"})
-    assert "when-other" not in (await site.get("/settings")).text
+async def test_a_stored_pace_from_the_api_shows_as_pressed(site):
+    await site.put("/api/settings", json={"reading_pace": "fast"})
+    assert re.search(r'id="pace-fast"[^>]*aria-pressed="true"', (await site.get("/settings")).text)
 
 
 async def test_storage_is_five_ten_or_twenty_gb_and_another_stored_size_is_kept(site):
@@ -718,7 +717,7 @@ async def test_look_saves_the_household_theme_and_the_page_wears_it(site):
 
 
 @pytest.mark.parametrize(("section", "field", "value"), [
-    ("reading", "when", "weekends"), ("reading", "when", ""), ("storage", "size", "123"), ("storage", "size", "abc"),
+    ("reading", "pace", "weekends"), ("reading", "pace", ""), ("reading", "pace", "any"), ("storage", "size", "123"), ("storage", "size", "abc"),
     ("look", "theme", "neon"), ("look", "theme", ""),
 ])
 async def test_a_choice_that_is_not_offered_is_refused_and_nothing_is_stored(site, section, field, value):
@@ -756,11 +755,11 @@ async def test_libraries_switch_when_changed(site):
 async def test_other_settings_keep_their_values_and_the_api_still_takes_them(site):
     before = settings.all(site.app.state.con)
     await site.post("/settings/storage", data={"size": "5000"})
-    await site.post("/settings/reading", data={"when": "night"})
+    await site.post("/settings/reading", data={"pace": "fast"})
     changed = {k for k, v in settings.all(site.app.state.con).items() if before[k] != v}
-    assert changed == {"saved_cap_mb", "quiet_hours"}
-    r = await site.put("/api/settings", json={"slow_at_streams": 3, "ffmpeg_threads": 2, "tonemap": "mobius"})
-    assert r.status_code == 200 and settings.get(site.app.state.con, "slow_at_streams") == 3
+    assert changed == {"saved_cap_mb", "reading_pace"}
+    r = await site.put("/api/settings", json={"max_cue_span": 4, "ffmpeg_threads": 2, "tonemap": "mobius"})
+    assert r.status_code == 200 and settings.get(site.app.state.con, "max_cue_span") == 4
 
 
 async def test_plex_section_and_change(site):
@@ -778,7 +777,7 @@ async def test_plex_section_and_change(site):
 async def test_unknown_section_is_404_and_pages_leak_no_token(site):
     assert (await site.post("/settings/nonsense", data={})).status_code == 404
     assert (await site.post("/settings/plex", data={})).status_code == 404
-    assert (await site.post("/settings/indexing", data={"slow_at_streams": "2"})).status_code == 404       # left the page
+    assert (await site.post("/settings/indexing", data={"max_cue_span": "2"})).status_code == 404       # left the page
     site.app.state.plex_transport = httpx.MockTransport(FakePlexServer(ACCOUNT))
     await site.post("/setup/connect/manual", data={"url": "http://192.0.2.10:32400", "token": ACCOUNT})
     for path in ("/setup", "/setup/connect", "/setup/libraries", "/setup/files", "/setup/start", "/status", "/status/live",

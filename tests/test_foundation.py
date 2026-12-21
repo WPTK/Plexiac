@@ -44,7 +44,7 @@ def test_settings_defaults_overrides_and_generation(con):
     assert settings.get(con, "scene_gap_ms") == 6000
     settings.set(con, "scene_gap_ms", 8000)
     assert settings.get(con, "scene_gap_ms") == 8000 and settings.all(con)["scene_gap_ms"] == 8000
-    for bad in (lambda: settings.set(con, "nope", 1), lambda: settings.set(con, "quiet_hours", "x")):
+    for bad in (lambda: settings.set(con, "nope", 1), lambda: settings.set(con, "reading_pace", 5)):
         try:
             bad()
             raise AssertionError("expected an error")

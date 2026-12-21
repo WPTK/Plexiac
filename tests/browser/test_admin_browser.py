@@ -112,21 +112,22 @@ def test_a_storage_choice_saves_when_made_and_is_announced(page_phone, scratch_a
     expect(page.locator("#size-5000")).to_have_attribute("aria-pressed", "true")
 
 
-def test_reading_times_and_a_library_switch_save_when_made(page_phone, scratch_app_url):
+def test_reading_pace_and_a_library_switch_save_when_made(page_phone, scratch_app_url):
     page = page_phone
     page.goto(scratch_app_url + "/settings")
-    page.locator("#when-night").click()
-    expect(page.locator("#when-night")).to_have_attribute("aria-pressed", "true")
-    expect(page.locator("#live")).to_have_text("Reading times saved.")
+    expect(page.locator("#pace-normal")).to_have_attribute("aria-pressed", "true")
+    page.locator("#pace-gentle").click()
+    expect(page.locator("#pace-gentle")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#live")).to_have_text("Reading pace saved.")
     first = page.locator("#sec-libraries input[role=switch]").first
     was = first.is_checked()
     first.click()
     expect(page.locator("#live")).to_have_text("Libraries saved.")
     page.reload()
-    expect(page.locator("#when-night")).to_have_attribute("aria-pressed", "true")
+    expect(page.locator("#pace-gentle")).to_have_attribute("aria-pressed", "true")
     assert page.locator("#sec-libraries input[role=switch]").first.is_checked() == (not was)
-    page.locator("#when-any").click()
-    expect(page.locator("#when-any")).to_have_attribute("aria-pressed", "true")
+    page.locator("#pace-normal").click()
+    expect(page.locator("#pace-normal")).to_have_attribute("aria-pressed", "true")
     page.locator("#sec-libraries input[role=switch]").first.click()
     expect(page.locator("#live")).to_have_text("Libraries saved.")
 
@@ -162,7 +163,7 @@ def test_settings_works_with_the_keyboard_alone(page_wide, app_url):
           return ring(own) || (a.matches('input[role=switch]') && (ring(track) || ring(getComputedStyle(a, '::before'))
                  || ring(getComputedStyle(a, '::after')) || ring(getComputedStyle(a, '::-webkit-slider-thumb')))); }""")
         assert shown, el
-    assert {"when-any", "when-night", "theme-amber", "theme-contrast"} <= seen
+    assert {"pace-gentle", "pace-normal", "pace-fast", "theme-amber", "theme-contrast"} <= seen
 
 
 def test_settings_counts_and_words(page_phone, app_url):
@@ -440,3 +441,22 @@ def test_pin_page_shows_the_code_and_keeps_one_main_button(page_phone, app_url):
 
 def test_every_admin_page_is_in_the_page_list():
     assert set(ADMIN_PAGES) <= {c.name for c in PAGES}
+
+
+def test_choosing_a_reading_pace_saves_and_is_announced(page_wide, scratch_app_url):
+    page = page_wide
+    page.goto(scratch_app_url + "/settings")
+    pressed = page.locator("#sec-reading [aria-pressed=true]")
+    expect(pressed).to_have_count(1)
+    for pace, label in (("fast", "Fast"), ("gentle", "Gentle")):
+        page.evaluate("document.getElementById('live').textContent = ''")   # the second click must announce afresh
+        page.locator(f"#pace-{pace}").click()
+        expect(page.locator(f"#pace-{pace}")).to_have_attribute("aria-pressed", "true")
+        expect(pressed).to_have_count(1)
+        expect(page.locator("#live")).to_have_text("Reading pace saved.")
+        assert page.locator(f"#pace-{pace}").inner_text() == label
+    assert page.url.endswith("/settings")                      # swapped in place, no page load
+    page.reload()
+    expect(page.locator("#pace-gentle")).to_have_attribute("aria-pressed", "true")
+    page.locator("#pace-normal").click()
+    expect(page.locator("#pace-normal")).to_have_attribute("aria-pressed", "true")
