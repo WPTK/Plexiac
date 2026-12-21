@@ -27,6 +27,7 @@ from urllib.parse import parse_qsl, quote, urlsplit
 import httpx
 
 from plexiac import settings
+from plexiac.media import linknet
 
 log = logging.getLogger("plexiac.links")
 
@@ -42,6 +43,8 @@ BLOCKLIST = ("fuck", "shit", "cunt", "nigg", "fag", "rape", "cock", "dick", "slu
              "nazi", "kike", "spic", "coon", "paki", "porn", "sex")
 NAME_SHAPE = re.compile(r"^[a-z0-9]{14,64}$")        # what the Worker accepts before the extension
 TIMEOUT = httpx.Timeout(10.0, read=30.0, write=60.0)
+UPLOAD_DEADLINE = 120.0         # seconds for one upload, the largest allowed file included
+DELETE_DEADLINE = 30.0
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
 
 
@@ -199,47 +202,56 @@ def _signed_headers(cfg: LinkConfig, method: str, key: str, payload_hash: str, c
 # --- upload and delete ------------------------------------------------------------------------------------------
 
 def _send(cfg: LinkConfig, method: str, key: str, body: bytes, content_type: str | None,
-          transport: httpx.BaseTransport | None) -> httpx.Response:
-    """One signed request; one retry when the connection fails. Never raises anything that holds a header."""
+          transport: httpx.BaseTransport | None, deadline: float) -> int:
+    """One signed request; one retry when the connection fails. Returns the status code and nothing else: the answer
+    is streamed, only its status line and headers are read, and the body is dropped unread. The whole call, retry
+    included, ends within `deadline` seconds even when the other side keeps sending. Never raises anything that holds
+    a header."""
     url = f"{cfg.endpoint}/{cfg.bucket}/{quote(key, safe='-_.~')}"
     payload_hash = hashlib.sha256(body).hexdigest() if body else EMPTY_SHA256
     last = ""
+    limit = linknet.Deadline(deadline)
     for _attempt in range(2):
         headers = _signed_headers(cfg, method, key, payload_hash, content_type)
         headers.pop("host")                                             # the client sets it from the address
         try:
-            with httpx.Client(timeout=TIMEOUT, transport=transport, follow_redirects=False, trust_env=False) as client:
-                return client.request(method, url, content=body if body else None, headers=headers)
+            with httpx.Client(timeout=TIMEOUT, transport=transport or linknet.DeadlineTransport(limit), follow_redirects=False,
+                              trust_env=False) as client,                     client.stream(method, url, content=body if body else None, headers=headers) as response:
+                return response.status_code
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.ReadError, httpx.RemoteProtocolError) as e:
             last = type(e).__name__
         except httpx.HTTPError as e:                                    # a timeout while sending is not retried
             last = type(e).__name__
             break
+        if limit.passed():
+            break
     log.warning("links request failed: %s", last)
     raise LinkFailed("Could not reach the bucket.")
 
 
-def upload(cfg: LinkConfig, key: str, data: bytes, content_type: str, *, transport: httpx.BaseTransport | None = None) -> None:
-    """PutObject. Raises LinkFailed with one plain sentence when the bucket does not answer 2xx."""
-    response = _send(cfg, "PUT", key, data, content_type, transport)
-    if response.status_code // 100 != 2:
-        log.warning("links upload answered %s", response.status_code)
-        if response.status_code in (401, 403):
+def upload(cfg: LinkConfig, key: str, data: bytes, content_type: str, *, transport: httpx.BaseTransport | None = None,
+           deadline: float = UPLOAD_DEADLINE) -> None:
+    """PutObject. Raises LinkFailed with one plain sentence when the bucket does not answer 2xx in time."""
+    status = _send(cfg, "PUT", key, data, content_type, transport, deadline)
+    if status // 100 != 2:
+        log.warning("links upload answered %s", status)
+        if status in (401, 403):
             raise LinkFailed("The bucket refused the key.")
-        if response.status_code == 404:
+        if status == 404:
             raise LinkFailed("The bucket was not found.")
         raise LinkFailed("The bucket did not take the file.")
 
 
-def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport | None = None) -> bool:
+def delete_object(cfg: LinkConfig, key: str, *, transport: httpx.BaseTransport | None = None,
+                  deadline: float = DELETE_DEADLINE) -> bool:
     """DeleteObject. True when the object is gone (an object that was already gone counts); False otherwise."""
     try:
-        response = _send(cfg, "DELETE", key, b"", None, transport)
+        status = _send(cfg, "DELETE", key, b"", None, transport, deadline)
     except LinkFailed:
         return False
-    if response.status_code // 100 == 2 or response.status_code == 404:
+    if status // 100 == 2 or status == 404:
         return True
-    log.warning("links delete answered %s", response.status_code)
+    log.warning("links delete answered %s", status)
     return False
 
 

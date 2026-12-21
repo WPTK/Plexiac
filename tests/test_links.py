@@ -9,8 +9,10 @@ import asyncio
 import hashlib
 import io
 import re
+import socket
 import sqlite3
 import threading
+import time
 from collections import Counter
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -361,6 +363,77 @@ def test_the_upload_works_over_a_real_socket_too():
     finally:
         server.shutdown()
         server.server_close()
+
+
+class MisbehavingBucket:
+    """A real socket server that answers badly. `mode` is "endless" (a status line, then body bytes without end) or
+    "drip" (the status line one byte at a time, never finished). It gives up after `limit` seconds so a test that does
+    not cut it off ends anyway."""
+
+    def __init__(self, mode: str, limit: float = 3.0) -> None:
+        self.mode, self.limit, self.sent = mode, limit, 0
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(4)
+        self.endpoint = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        conn, _ = self.sock.accept()
+        conn.settimeout(5)
+        try:
+            seen = b""
+            while b"\r\n\r\n" not in seen:
+                seen += conn.recv(65536)
+            head, _, rest = seen.partition(b"\r\n\r\n")
+            m = re.search(rb"content-length: (\d+)", head, re.I)
+            want = int(m.group(1)) - len(rest) if m else 0
+            while want > 0:
+                want -= len(conn.recv(min(want, 65536)))
+            end = time.monotonic() + self.limit
+            if self.mode == "endless":
+                conn.sendall(b"HTTP/1.1 200 OK\r\ncontent-length: 99999999999\r\n\r\n")
+                while time.monotonic() < end:
+                    conn.sendall(b"x" * 65536)
+                    self.sent += 65536
+            else:
+                for byte in b"HTTP/1.1 200 OK\r\nx-slow: " + b"y" * 1000:
+                    if time.monotonic() >= end:
+                        break
+                    conn.sendall(bytes([byte]))
+                    time.sleep(0.05)
+        except OSError:
+            pass
+        finally:
+            conn.close()
+            self.sock.close()
+
+
+def test_an_endless_answer_body_is_never_read():
+    server = MisbehavingBucket("endless")
+    started = time.monotonic()
+    links.upload(link_config(endpoint=server.endpoint), "a.gif", b"GIF89a", "image/gif", deadline=1.0)
+    assert time.monotonic() - started < 2.0                 # the status is enough; the body is dropped unread
+    assert server.sent < 8 * 1024 * 1024
+
+
+def test_an_endless_answer_to_a_delete_returns_too():
+    server = MisbehavingBucket("endless")
+    started = time.monotonic()
+    assert links.delete_object(link_config(endpoint=server.endpoint), "a.gif", deadline=1.0) is True
+    assert time.monotonic() - started < 2.0 and server.sent < 8 * 1024 * 1024
+
+
+def test_a_slow_drip_answer_is_cut_off_at_the_deadline():
+    server = MisbehavingBucket("drip")
+    started = time.monotonic()
+    with pytest.raises(links.LinkFailed):
+        links.upload(link_config(endpoint=server.endpoint), "a.gif", b"GIF89a", "image/gif", deadline=0.5)
+    assert time.monotonic() - started < 2.0
+    started = time.monotonic()
+    server = MisbehavingBucket("drip")
+    assert links.delete_object(link_config(endpoint=server.endpoint), "a.gif", deadline=0.5) is False
+    assert time.monotonic() - started < 2.0
 
 
 # --- history: the link of a saved piece, and the end of it --------------------------------------------------------
