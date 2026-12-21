@@ -14,6 +14,15 @@ plus a "Maintenance" section for upkeep that users do not see.
   feature that sends a file to an outside service, and only a file you chose to share. Removing a piece, by hand or by
   the automatic clean-up when Saved is full, ends its link. With nothing set up there is no button and no outgoing request.
 
+## 2026.12.21.8658a5ae8b43 (2026-12-21)
+
+### Fixed
+
+- On a phone the caption box and the buttons stay with the picture, and only the script scrolls under them.
+  Before, moving the scrubber scrolled the script and carried the caption box and the buttons out of sight
+  behind the picture. The caption box grows to three lines and then scrolls. In a window under 640 px high nothing is
+  pinned; there the page no longer scrolls by itself when the scrubber moves, so the script does not follow it.
+
 ## 2026.12.21.ad42335329ec (2026-12-21)
 
 ### Added

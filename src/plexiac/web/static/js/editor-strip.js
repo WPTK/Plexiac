@@ -39,6 +39,7 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
       pan.setAttribute("aria-label", `Frame ${i + 1}`);
       const image = new Image();
       image.alt = "";
+      image.draggable = false;            // a press and a move on it must not start the browser's own picture drag
       image.decoding = "async";
       image.src = thumb(frame.t);
       pan.append(image);

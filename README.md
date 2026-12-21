@@ -1,100 +1,146 @@
 # Plexiac
 
-Search every line of dialogue in your Plex library, jump to the scene, and turn it into a captioned picture, a
-comic strip or a short clip. Like [Frinkiac](https://frinkiac.com/), but for the shows and films on your own server.
+Search every line of dialogue in your Plex library, pick the frame, and turn it into a captioned picture, a comic
+strip or a GIF. Like [Frinkiac](https://frinkiac.com/), but for the shows and films on your own server.
 
 It runs as one Docker container on your own machine, with no login and no cloud service. Share links are optional
 and off until you set them up with a bucket of your own.
 
-## What it looks like
+[![ci](https://github.com/WPTK/Plexiac/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/WPTK/Plexiac/actions/workflows/ci.yml)
+[![release](https://img.shields.io/github/v/release/WPTK/Plexiac)](https://github.com/WPTK/Plexiac/releases/latest)
+[![licence](https://img.shields.io/github/license/WPTK/Plexiac)](LICENSE)
 
-Type a quote, typos and all. Results are a wall of pictures with the line under each frame. A result says how many
-more lines in the same episode match.
+<p>
+  <img src="docs/img/results-amber-light-phone.png" width="32%" align="top" alt="A phone showing the search box with a quote typed in and a wall of still frames, each with its matching line under it and the match in bold">
+  <img src="docs/img/editor-meme-amber-light-phone.png" width="32%" align="top" alt="A phone showing the editor in Meme mode: a frame with a caption over it, a scrubber of small frames, the caption box, the Share, Copy and Save buttons and the lines of dialogue below">
+  <img src="docs/img/editor-gif-amber-light-phone.png" width="32%" align="top" alt="A phone showing the editor in GIF mode: a frame, two handles on a strip of frames marking the start and the end, the caption box and a Make GIF button">
+</p>
 
-![A phone showing the search box with a quote typed in and a wall of still frames, each with its matching line under it and the match in bold](docs/img/results-amber-light-phone.png)
+[Install guide](docs/install.md) · [Upkeep](docs/maintenance.md) · [Changelog](CHANGELOG.md) ·
+[Questions and bugs](https://github.com/WPTK/Plexiac/issues)
 
-On a wide screen the wall has more pictures to a row.
+## What it does
 
-![A wide dark screen showing three search results as still frames with the matching line under each](docs/img/results-amber-dark-wide.png)
-
-Pick a frame to open the editor. In Meme mode you move a scrubber to choose the frame and edit the caption. The lines
-around that moment are listed below; tap one to jump to it and use its words. Share, Copy and Save are under the
-caption.
-
-![A phone showing the editor in Meme mode: a frame with a caption over it, a scrubber of small frames, the caption box, the Share, Copy and Save buttons and the lines of dialogue below](docs/img/editor-meme-amber-light-phone.png)
-
-Strip mode joins two to four frames, each with its own caption. GIF mode has two handles on one strip of frames, for
-the start and the end. Under Options you can make a video with sound instead of a GIF (Video with sound).
-
-![A phone showing the editor in GIF mode: a frame, two handles on a strip of frames marking the start and the end, the caption box and a Make GIF button](docs/img/editor-gif-amber-light-phone.png)
-
-Everything you make is kept in Saved, so you can send it again later.
-
-![A phone showing Saved: a wall of captioned frames, one of them marked GIF](docs/img/saved-amber-light-phone.png)
-
-There are 24 colour themes. Light or dark follows the device, and you choose the theme in Settings.
-
-![The same results page in six colour themes, three light and three dark, side by side](docs/img/themes.png)
-
-## What you need
-
-- A **Plex server** with your films and series, and its subtitles (Plexiac reads the ones Plex knows about, and the
-  ones stored inside your video files).
-- **Docker**: Docker Engine with the Compose plugin on Linux, or Docker Desktop with WSL2 on Windows.
-- The media must be **reachable by the container**: a folder on the same machine, or a drive or share mounted on it.
-- A few GB of free disk for Plexiac's own data, and about 2 GB of memory to spare.
+- **Search as you type.** Type a quote, typos and all. A word your library has never seen is corrected against the
+  words it has. A phrase can run across neighbouring lines, but never across a scene break.
+- **Results are pictures.** Each result is a frame with its line under it, and says how many more lines in the same
+  episode match.
+- **One editor, three modes.** Meme is one frame and a caption; a scrubber picks the frame. Strip joins two to four
+  frames, each with its own caption. GIF has two handles on one strip of frames, for the start and the end, and can
+  make a video with sound instead.
+- **Tap a line to jump to it.** The lines around the moment are listed under the picture.
+- **Share, Copy and Save**, and everything you make is kept in Saved so you can send it again.
+- **Nothing is prepared in advance.** Pictures and clips are cut from your original files when you ask. A
+  size-limited cache keeps the recent ones.
+- **24 colour themes.** Light or dark follows the device.
 
 ## Quick start
 
-The short version. [The install guide](docs/install.md) has every step explained, for Linux and for Windows.
+You need a Plex server with subtitles, Docker with Compose, about 2 GB of free memory and a few GB of disk. The
+folder that holds your films and series must be visible to Docker.
 
-1. Make two folders: one for Plexiac's data, one place to keep the setup file.
-2. Download [`compose.yaml`](compose.yaml) into the second folder.
-3. Open it and change the four install values: the image, the port and the two folder lines (your films and series,
-   and the data folder). There is no `.env` file. Everything else is in Settings after it starts.
-4. Start it: `docker compose up -d`
-5. Open <http://127.0.0.1:7539> in a browser on that machine and follow the setup pages: sign in to Plex, choose the
-   server and libraries, and test that Plexiac can open your files.
+This is the short version for Linux. [The install guide](docs/install.md) explains every step, for Linux and for
+Windows.
 
-## How search works
+1. Make a folder for Plexiac's data and a folder for the setup file. The container runs as user 10001, which must own
+   the data folder.
 
-Plexiac asks Plex for your libraries, then collects each title's subtitles: first the subtitle files and tracks
-Plex already holds, then the text subtitles stored inside the video files, which it reads in the background, one
-file at a time. It slows down while someone is watching or the machine is busy, and it never stops by itself. Settings has
-three speeds for this: Gentle, Normal and Fast. Each film or episode becomes one searchable
-document, so a phrase can run across neighbouring lines of dialogue but never across a scene break. Typing is
-forgiving: a word the library has never seen is corrected against the words it has, and a word it does know is never
-rewritten. Pictures and clips are not stored in advance: they are cut on demand from your original files with
-FFmpeg, and a size-limited cache keeps the recent ones.
+   ```sh
+   sudo mkdir -p /srv/plexiac-data /srv/plexiac
+   sudo chown 10001:10001 /srv/plexiac-data
+   sudo chown "$USER" /srv/plexiac
+   ```
 
-## Privacy
+2. Download the setup file.
 
-Everything stays on your machine. Plexiac talks to your Plex server and nothing else. The only outside call is
-to plex.tv, during the optional "Sign in with Plex" step, which you can skip by pasting a token instead. There is no
-telemetry, no account and no third-party service. Your media is mounted read-only, so nothing can change or delete it.
+   ```sh
+   cd /srv/plexiac
+   curl -fsSLO https://raw.githubusercontent.com/WPTK/Plexiac/main/compose.yaml
+   ```
 
-The one exception is yours to switch on. If you fill in the Links boxes under Settings, Web address, the Copy link
-button uploads the one GIF or video you press it on to your own bucket, and nothing else. Left empty, there is no
-button and no outgoing request. See "Share links" in [docs/install.md](docs/install.md).
+3. Open `compose.yaml` and set the two folders: your media before `:/media:ro`, and the data folder before `:/data`.
 
-## Reaching it from other devices
+   ```yaml
+       volumes:
+         - /srv/media:/media:ro
+         - /srv/plexiac-data:/data
+   ```
 
-There is no login: Plexiac is meant for a network you trust, and it should never be forwarded from your router to the
-internet. By default it answers only on the machine it runs on. The install guide shows how to open it to your home
-network, and how to put an HTTPS front on it for phones (needed for the Copy and Share buttons).
+   There is no `.env` file. Every other setting is in the app, under Settings.
 
-It answers on `127.0.0.1`, on the address of the machine it runs on, and on single-word, `.local`, `.lan`,
-`.home.arpa`, `.internal` and `.ts.net` (Tailscale) names. It refuses any other `Host` name with a page that says so
-(this stops a web page on the internet from steering your browser at it by pointing its own name at your network
-address). For an HTTPS front, such as a reverse proxy or a tunnel, open **Settings, Web address** in the app. The
-three fields apply as soon as you save; nothing is set in the compose file or the environment:
+4. Start it.
 
-- **Extra names**: the names people type, comma-separated. An exact name (`plexiac.example`) or a suffix
-  that starts with a dot (`.tail.example`). A lone `*` turns the check off; that is unsafe and only for a front that
-  already filters the `Host` header.
-- **Proxy address**: the address or range of the proxy (default: this machine only). Only then are
-  `X-Forwarded-Host` and `X-Forwarded-Proto` believed, and the forwarded name must be allowed too.
-- **Path**: a sub-path the proxy serves it under, such as `/plexiac`.
+   ```sh
+   docker compose up -d
+   ```
+
+5. Open <http://127.0.0.1:7539> on that machine and follow the setup pages: sign in to Plex, choose the server and
+   the libraries, and test that Plexiac can open your files.
+
+Search works as soon as the first titles are read. Reading a large library takes a while; the Status page shows how
+far it is.
+
+## More pictures
+
+<p>
+  <img src="docs/img/saved-amber-light-phone.png" width="32%" align="top" alt="A phone showing Saved: a wall of captioned frames, one of them marked GIF">
+  <img src="docs/img/results-amber-dark-wide.png" width="64%" align="top" alt="A wide dark screen showing three search results as still frames with the matching line under each">
+</p>
+
+![The same results page in six colour themes, three light and three dark, side by side](docs/img/themes.png)
+
+## How it works
+
+```mermaid
+flowchart LR
+    B[Your browser] --> P[Plexiac]
+    P -- asks for libraries and subtitles --> S[Your Plex server]
+    P -- reads, never writes --> M[(Your media folder)]
+    P --> D[(Data folder: index, picture cache, Saved)]
+```
+
+Plexiac asks Plex for your libraries, then collects each title's subtitles: first the subtitle files and tracks Plex
+already holds, then the text subtitles stored inside the video files, which it reads in the background, one file at a
+time. It slows down while someone is watching or the machine is busy, and it never stops by itself. Settings has three
+speeds for this: Gentle, Normal and Fast.
+
+Each film or episode becomes one searchable document in a SQLite index. Pictures and clips are cut with FFmpeg from
+the original files.
+
+## Privacy and safety
+
+- Everything stays on your machine. Plexiac talks to your Plex server and nothing else. The only outside call is to
+  plex.tv, during the optional "Sign in with Plex" step, which you can skip by pasting a token.
+- No telemetry, no account, no third-party service.
+- The one exception is yours to switch on. If you fill in the Links boxes under Settings, Web address, the Copy link
+  button uploads the one GIF or video you press it on to your own bucket, and nothing else. Left empty, there is no
+  button and no outgoing request. See "Share links" in [docs/install.md](docs/install.md).
+- Your media is mounted read-only, so nothing can change or delete it.
+- **There is no login.** Plexiac is for a network you trust. Never forward its port from your router to the internet.
+  Out of the box it answers only on the machine it runs on.
+
+## Phones and other devices
+
+The install guide shows two ways to reach Plexiac from a phone:
+[open it to your home network](docs/install.md#option-a-open-it-to-your-home-network-plain-http), or
+[put an HTTPS front on it](docs/install.md#option-b-https-through-a-front). Browsers allow the Share and Copy buttons
+only over HTTPS; over plain HTTP you get Save.
+
+Plexiac answers on the machine's address, on one-word names, and on names ending in `.local`, `.lan`, `.home.arpa`,
+`.internal` or `.ts.net` (Tailscale). It refuses any other name with a page that says so. To add a name, or to tell it
+about a proxy, open **Settings, Web address** in the app.
+
+## Known limits
+
+- Only English subtitles are searched ([#65](https://github.com/WPTK/Plexiac/issues/65)).
+- Subtitles stored as pictures (PGS, VobSub) and closed captions inside the video stream are not read
+  ([#30](https://github.com/WPTK/Plexiac/issues/30), [#31](https://github.com/WPTK/Plexiac/issues/31)).
+- Captions are drawn with fonts that do not cover Chinese, Japanese or Korean
+  ([#51](https://github.com/WPTK/Plexiac/issues/51)).
+
+Plexiac is young and changes quickly. The [changelog](CHANGELOG.md) lists what each release does, and progress is
+tracked in the [milestones](https://github.com/WPTK/Plexiac/milestones) and in
+[`docs/PROJECT_STATE.md`](docs/PROJECT_STATE.md).
 
 ## Documentation
 
@@ -105,28 +151,23 @@ three fields apply as soon as you save; nothing is set in the compose file or th
 ## Versions
 
 Plexiac uses [HashVer](https://miniscruff.github.io/hashver/): a date and a commit, for example
-`2026.12.19.67092445a1ab`. The date is the commit date in UTC; the last part is the first 12 characters of the
-commit hash. The same string names the git tag, the container image and the version in the app footer, so a
-bug report always points at exact code. Newer date, newer build; there are no major or minor numbers to
-interpret.
+`2026.12.21.ad42335329ec`. The date is the commit date in UTC; the last part is the first 12 characters of the commit
+hash. The same string names the git tag, the container image and the version in the app, so a bug report always
+points at exact code. A newer date is a newer build.
 
-## Benchmark
+## For developers
 
-`bench/search_bench.py` builds an index through the real indexing code and times the real search, per stage
-(match, rank, facets, cue locator, total). With the dependencies installed:
+[CONTRIBUTING.md](CONTRIBUTING.md) covers the set-up, the tests and the commit conventions.
+
+`bench/search_bench.py` builds an index through the real indexing code and times the real search, per stage. With the
+dependencies installed:
 
 ```sh
 PYTHONPATH=src python bench/search_bench.py --synthetic 2000 --json bench-result.json
 ```
 
-`--synthetic N` generates a deterministic corpus of invented items; the default database is a temporary directory
-(`--data-dir` to keep it). It prints a Markdown table of p50, p95 and max per query class, plus build time,
-database size, peak memory and the cold first query.
-
-## Status
-
-Plexiac is young and changes quickly; the changelog lists what each release does. Progress is tracked in the
-[milestones](https://github.com/WPTK/Plexiac/milestones) and in [`docs/PROJECT_STATE.md`](docs/PROJECT_STATE.md).
+It prints a Markdown table of p50, p95 and max per query class, with build time, database size, peak memory and the
+cold first query.
 
 ## Licence
 

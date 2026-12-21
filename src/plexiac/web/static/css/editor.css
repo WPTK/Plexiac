@@ -8,6 +8,9 @@
    A right-hand shade covers the rest of the track: --x is where it starts and --w is 100 minus --x. */
 @layer components {
   .stage { position: sticky; top: 60px; z-index: 1; background: var(--bg); }
+  /* .pin wraps the stage and the caption row. It has no box of its own (so every layout below sees the two as before)
+     except in one column with enough height, where the whole of it stays put and only the script scrolls. */
+  .pin { display: contents; }
   /* The stage is always one 16:9 box and the picture is fitted inside it (object-fit: contain), so a film of any
      shape fills the same room and nothing below it moves when the first picture arrives. */
   figure.pic { position: relative; margin: 0; background: var(--pic); container-type: inline-size; aspect-ratio: 16 / 9; max-height: 34dvh; width: 100%; }
@@ -140,8 +143,21 @@
     .stage { position: static; }
   }
 
+  /* one column, 640 px or taller: the picture, the scrubber, the caption and the buttons stay; the script scrolls under them.
+     --pin is the height of that block, set by editor.js, so a line the script scrolls to lands below it. */
+  @media (max-width: 999px) and (min-height: 640px) {
+    /* Never taller than the window: a line of the script always shows below it, and a block that would be taller
+       (four frames, a long caption, an error line) scrolls inside itself, so the buttons can always be reached. */
+    .pin { display: block; position: sticky; top: 60px; z-index: 1; background: var(--bg);
+      max-height: calc(100dvh - 60px - 64px); overflow: hidden auto; overscroll-behavior: contain; }
+    .pin .stage { position: static; }
+    .pin .cap textarea { max-height: calc(3lh + 22px); overflow-y: auto; }      /* three lines, then it scrolls */
+    .script li { scroll-margin-block-start: calc(60px + var(--pin, 34dvh) + var(--space-2)); }
+  }
+
   /* on a phone the keyboard takes the room: the stage stops sticking and the picture gives height back */
   @media (max-width: 999px) {
+    .editor:has(.cap textarea:focus) .pin { position: static; }
     .editor:has(.cap textarea:focus) .stage { position: static; }
     .editor:has(.cap textarea:focus) figure.pic { max-height: 24dvh; }
   }
