@@ -41,7 +41,7 @@ def _jpeg() -> bytes:
 
 @pytest.fixture
 async def env(tmp_path):
-    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0, None, None)
+    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0)
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
     async with app.router.lifespan_context(app):
         con = app.state.con

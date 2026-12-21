@@ -1,39 +1,32 @@
 # Plexiac: search the dialogue of your Plex library and make captioned stills, strips and clips.
-# Copy this file and .env.example (as .env) into one folder, edit .env, then run: docker compose up -d
-# Full guide: docs/install.md
+# This one file is the whole setup. Change the two folders below, then run: docker compose up -d
+# Everything else is set in the app itself, under Settings. Full guide: docs/install.md
 
 services:
   plexiac:
-    image: ghcr.io/wptk/plexiac:${PLEXIAC_VERSION:-latest}
+    # To pin a version, replace "latest" with a release tag from the releases page.
+    image: ghcr.io/wptk/plexiac:latest
     container_name: plexiac
     # "unless-stopped" brings it back after a reboot or a crash, but not if you stopped it on purpose.
     # "always" is the alternative: it also restarts it after you stopped it, once Docker itself restarts.
     restart: unless-stopped
 
     ports:
-      # Reachable from this machine only. This is the safe default.
-      - "127.0.0.1:${PLEXIAC_PORT:-7539}:7539"
+      # Reachable from this machine only. This is the safe default. To use another port, change the first 7539.
+      - "127.0.0.1:7539:7539"
       # To open it to other devices on your home network, replace the line above with the one below.
       # WARNING: Plexiac has no login, and this address is plain HTTP, so anyone on the network can use it,
       # and the Copy and Share buttons turn into Save (browsers allow them only over HTTPS).
       # Never forward this port from your router. See "Reaching it from a phone" in docs/install.md.
-      # - "${PLEXIAC_PORT:-7539}:7539"
+      # - "7539:7539"
 
     volumes:
-      # Your media, read-only: Plexiac can never change or delete a file here.
-      - ${PLEXIAC_MEDIA:?Set PLEXIAC_MEDIA in .env to the folder that holds your media}:/media:ro
-      # The one folder that keeps everything Plexiac remembers: the index, the picture cache, your saved gallery.
-      - ${PLEXIAC_DATA:?Set PLEXIAC_DATA in .env to a folder for Plexiac's own data}:/data
-
-    environment:
-      TZ: ${TZ:-UTC}
-      # Needed only when you reach Plexiac through a name other than an IP address, "localhost" or a
-      # single-word or .local/.lan/.home.arpa/.internal name: the names people type, separated by commas.
-      PLEXIAC_ALLOWED_HOSTS: ${PLEXIAC_ALLOWED_HOSTS:-}
-      # Needed only behind a reverse proxy or an HTTPS front: the address (or range) the proxy connects from.
-      PLEXIAC_TRUSTED_PROXIES: ${PLEXIAC_TRUSTED_PROXIES:-}
-      # Needed only when the proxy serves Plexiac under a sub-path such as /plexiac.
-      PLEXIAC_ROOT_PATH: ${PLEXIAC_ROOT_PATH:-}
+      # CHANGE the part before ":/media": the folder that holds your media. Read-only: Plexiac can never change
+      # or delete a file there.
+      - /srv/media:/media:ro
+      # CHANGE the part before ":/data": a folder for Plexiac's own data (the index, the picture cache, your saved
+      # gallery). It is the only thing to back up.
+      - /srv/plexiac-data:/data
 
     # So the app can reach a Plex server that runs on this same machine at http://host.docker.internal:32400.
     extra_hosts:

@@ -36,7 +36,12 @@ DEFAULTS: dict[str, Any] = {
     "saved_cap_mb": 2000,              # the saved gallery in total; past it the oldest entries are removed to make room
     # web ui: the household theme, written by the server as data-theme on every page
     "default_theme": "amber",
+    # network: how this app is reached. The web layer holds these in memory and a change applies at once.
+    "allowed_hosts": [],               # extra names the app answers to; numbers and private names always work
+    "trusted_proxies": [],             # addresses or ranges whose forwarded headers are believed; empty = this machine only
+    "root_path": "",                   # a sub-path a proxy serves the app under, like /plexiac
 }
+NETWORK_KEYS = ("allowed_hosts", "trusted_proxies", "root_path")
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
 
@@ -127,6 +132,15 @@ def validate(name: str, value: Any) -> Any:
         if not ok:
             raise ValueError("path_mappings expects a list of [Plex folder, folder here] pairs, both filled in.")
         return [[a.strip(), b.strip()] for a, b in value]
+    if name in ("allowed_hosts", "trusted_proxies"):
+        if not isinstance(value, list) or not builtins.all(isinstance(x, str) for x in value):
+            raise ValueError("Enter names separated by commas.")
+        from plexiac import config
+        parse = config.parse_allowed_hosts if name == "allowed_hosts" else config.parse_trusted_proxies
+        return list(parse(",".join(value), strict=True))
+    if name == "root_path":
+        from plexiac import config
+        return config.normalise_root_path(value)
     return value
 
 

@@ -259,7 +259,7 @@ async def test_cutting_a_still_leaves_the_media_folder_exactly_as_it_was(tmp_pat
         return sorted((p.relative_to(media).as_posix(), p.stat().st_size, p.stat().st_mtime_ns) for p in media.rglob("*"))
 
     before = listing()
-    cfg = Config(tmp_path / "data", media, "127.0.0.1", 0, None, None)
+    cfg = Config(tmp_path / "data", media, "127.0.0.1", 0)
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
     async with app.router.lifespan_context(app):
         import json
@@ -330,7 +330,7 @@ async def test_a_refused_address_causes_no_request_to_it(tmp_path: Path) -> None
         seen.append(request)
         return httpx.Response(200, json={})
 
-    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0, None, None)
+    cfg = Config(tmp_path / "data", tmp_path, "127.0.0.1", 0)
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]),
                      plex_transport=httpx.MockTransport(plex), plextv_transport=httpx.MockTransport(plex))
     async with (app.router.lifespan_context(app),

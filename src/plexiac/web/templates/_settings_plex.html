@@ -2,8 +2,7 @@
   <h2 id="h-plex">Plex</h2>
   {% if s.plex.configured %}
   <div class="row"><span>{{ s.plex.server_name or "Connected" }}</span>
-    {% if s.plex.source == "environment" %}<a class="btn" href="{{ url('/setup/connect') }}">Change</a>
-    {% else %}<form method="post" action="{{ url('/settings/plex/disconnect') }}"><button class="btn" id="change-plex" type="submit">Change</button></form>{% endif %}
+    <form method="post" action="{{ url('/settings/plex/disconnect') }}"><button class="btn" id="change-plex" type="submit">Change</button></form>
   </div>
   {% else %}
   <div class="row"><span>Not connected</span><a class="btn" href="{{ url('/setup/connect') }}">Connect</a></div>

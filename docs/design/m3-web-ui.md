@@ -217,8 +217,8 @@ Enter, Tab and the arrows are not single-character shortcuts and are unaffected.
   `/api/saved...`), each handler passing a cancel event set on client disconnect; `Busy` becomes 429 with
   `Retry-After`; `ETag` and `Cache-Control: private` on images.
 - **Plex connection** (built; see `web/api_plex.py`). The address and token are saved in the data directory
-  database (`meta` keys `plex:url`, `plex:token`, `plex:server`; never in `/api/settings`) and
-  `PLEXIAC_PLEX_URL` plus `PLEXIAC_PLEX_TOKEN` win when both are set. `POST /api/plex/pin` -> `{id, code, link}`;
+  database (`meta` keys `plex:url`, `plex:token`, `plex:server`; never in `/api/settings`); no
+  environment variable sets them. `POST /api/plex/pin` -> `{id, code, link}`;
   `GET /api/plex/pin/{id}` -> `{done}` (the account token stays in memory for 10 minutes and is never returned);
   `GET /api/plex/servers` -> `{servers: [{name, owned, connections: [{uri, local, relay}]}]}`, owned servers first and
   local addresses first; `POST /api/plex/server` (`{uri}` from that list, using the server's own access token, or
@@ -247,16 +247,16 @@ Enter, Tab and the arrows are not single-character shortcuts and are unaffected.
   `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`. Static files are versioned by query string
   and cached for a year.
 - **Behind a proxy** (`web/security.py`): honour `X-Forwarded-Proto`, `X-Forwarded-Host` and a configured root path only from
-  trusted proxy addresses (`PLEXIAC_TRUSTED_PROXIES`, default loopback); every generated URL goes through one
+  trusted proxy addresses (the stored `trusted_proxies` setting, default loopback); every generated URL goes through one
   helper so a sub-path works.
 - **Host check** (every request, reads, static files and `/healthz` included; DNS rebinding makes `Origin` and `Host`
   agree on the attacker's name, so the same-origin rule alone is not enough). The effective host is the `Host`
   header, or `X-Forwarded-Host` when the peer is a trusted proxy; the port is dropped, the name lower-cased and a
   trailing dot removed, IPv6 literals are bracketed. Allowed without setup: IP literals (v4 and v6), `localhost`,
-  single-label names (no dot) and names ending in `.local`, `.lan`, `.home.arpa` or `.internal`; none of these can be
-  pointed at the app by an outside party's public DNS. Allowed by `PLEXIAC_ALLOWED_HOSTS` (comma-separated exact
+  single-label names (no dot) and names ending in `.local`, `.lan`, `.home.arpa`, `.internal` or `.ts.net`; none of these can be
+  pointed at the app by an outside party's public DNS. Allowed by the stored `allowed_hosts` setting (a list of exact
   names or `.suffix` entries; a lone `*` turns the check off, documented as unsafe); an HTTPS front with a public
-  suffix, such as a tailnet name, must be listed. A missing, empty, over-long (255) or malformed `Host` is refused.
+  name must be listed. A missing, empty, over-long (255) or malformed `Host` is refused.
   Anything else answers `421 Misdirected Request`: a small page that shows the host seen (escaped) and the exact
   setting to add, or JSON `{"error", "field": "host"}` under `/api/`, with the security headers.
 - Every state-changing request must carry a same-origin `Origin`; one whose `Sec-Fetch-Site` is `cross-site` is

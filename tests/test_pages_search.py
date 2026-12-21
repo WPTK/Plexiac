@@ -14,6 +14,7 @@ from plexiac import db, models, settings
 from plexiac.config import Config
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.crawler.worker import Crawler, Deps, open_connection
+from plexiac.plex import connection
 from plexiac.plex.client import PlexClient
 from plexiac.plex.sync import sync_library
 from plexiac.web import pages_search
@@ -27,10 +28,11 @@ from gate import real_media as gate_real_media
 
 @pytest.fixture
 async def site(tmp_path):
-    cfg = Config(tmp_path, tmp_path, "127.0.0.1", 0, "http://plex.test", "token")
+    cfg = Config(tmp_path, tmp_path, "127.0.0.1", 0)
     server = FakeServer()
     make_client = lambda: PlexClient("http://plex.test", "token", "client", transport=httpx.MockTransport(server))  # noqa: E731
     con = db.open_database(cfg.db_path)
+    connection.save(con, "http://plex.test", "token", {})
     settings.set(con, "index_refresh_s", 0)
     await sync_libraries(con, make_client(), sync_library)
     con.close()
@@ -156,7 +158,7 @@ async def test_start_names_the_reading_progress_when_nothing_is_read_yet(site):
 
 
 async def test_not_connected_goes_to_setup(site):
-    site.app.state.cfg = dataclasses.replace(site.app.state.cfg, plex_url=None, plex_token=None)
+    connection.clear(site.app.state.con)
     r = await site.get("/", follow_redirects=False)
     assert r.status_code == 302 and r.headers["location"] == "/setup"
 

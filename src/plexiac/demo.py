@@ -439,7 +439,7 @@ def _write(con: sqlite3.Connection, specs: list[Spec], folder: Path) -> None:
 def demo_config(data_dir: Path | str, *, host: str = "127.0.0.1", port: int = 0) -> Config:
     data = Path(data_dir)
     info = json.loads((data / MARKER).read_text(encoding="utf-8"))
-    return Config(data_dir=data, media_root=Path(info["media"]), host=host, port=port, plex_url=None, plex_token=None)
+    return Config(data_dir=data, media_root=Path(info["media"]), host=host, port=port)
 
 
 def demo_app(data_dir: Path | str):

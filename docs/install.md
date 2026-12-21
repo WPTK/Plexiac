@@ -15,7 +15,7 @@ Words you may meet:
 
 1. [Before you start](#1-before-you-start)
 2. [Make the folders](#2-make-the-folders)
-3. [Write the `.env` file](#3-write-the-env-file)
+3. [Edit the compose file](#3-edit-the-compose-file)
 4. [Start it](#4-start-it)
 5. [First-run setup](#5-first-run-setup)
 6. [Reaching it from a phone](#6-reaching-it-from-a-phone)
@@ -57,7 +57,7 @@ You need:
 ## 2. Make the folders
 
 You need two folders: one **for Plexiac's own data** (the index, the picture cache, your saved gallery), and one **for
-the setup files** (`compose.yaml` and `.env`). Your media folder already exists.
+the setup file** (`compose.yaml`). Your media folder already exists.
 
 The examples use `/srv/plexiac-data` and `/srv/plexiac` on Linux, and `C:\plexiac-data` and `C:\plexiac` on Windows.
 Use other places if you like.
@@ -91,15 +91,13 @@ Docker Desktop hands the folder to the container with the right permissions by i
 the data folder on a local drive such as `C:`, not on a network drive: the index database does not work reliably on
 network shares.
 
-Now put the two setup files in the setup folder. They are in the repository, in the files
-[`compose.yaml`](../compose.yaml) and [`.env.example`](../.env.example).
+Now put the setup file in the setup folder. It is in the repository: [`compose.yaml`](../compose.yaml).
 
 **Linux**
 
 ```
 cd /srv/plexiac
 curl -fsSLO https://raw.githubusercontent.com/WPTK/Plexiac/main/compose.yaml
-curl -fsSL https://raw.githubusercontent.com/WPTK/Plexiac/main/.env.example -o .env
 ```
 
 **Windows (PowerShell)**
@@ -107,46 +105,29 @@ curl -fsSL https://raw.githubusercontent.com/WPTK/Plexiac/main/.env.example -o .
 ```
 cd C:\plexiac
 Invoke-WebRequest https://raw.githubusercontent.com/WPTK/Plexiac/main/compose.yaml -OutFile compose.yaml
-Invoke-WebRequest https://raw.githubusercontent.com/WPTK/Plexiac/main/.env.example -OutFile .env
 ```
 
-(Or open those two pages in your browser, copy the text into files with those names, and save them in the setup
-folder. Make sure the second one is saved as `.env`, not `.env.txt`.)
+(Or open that page in your browser, copy the text into a file named `compose.yaml`, and save it in the setup
+folder.)
 
-## 3. Write the `.env` file
+## 3. Edit the compose file
 
-`.env` is a plain text file next to `compose.yaml`. It holds the settings that belong to *your* machine. Open it in
-any text editor (Notepad is fine) and change the lines you need. Lines that start with `#` are notes and are ignored.
+`compose.yaml` is the only file you edit. Open it in any text editor (Notepad is fine). Lines that start with `#` are
+notes. Four lines are yours to change; every other setting is made in the app itself, under **Settings**, after it
+starts.
 
-| Setting | What it is | Example | When you need it |
-|---|---|---|---|
-| `PLEXIAC_MEDIA` | The folder that holds your films and series, as this machine sees it. Plexiac only reads it. | Linux `/srv/media`<br>Windows `Z:/media` | Always. Use forward slashes (`/`) even on Windows. |
-| `PLEXIAC_DATA` | The folder from step 2 where Plexiac keeps its index, picture cache and saved gallery. | Linux `/srv/plexiac-data`<br>Windows `C:/plexiac-data` | Always. |
-| `PLEXIAC_VERSION` | Which release to run. `latest` is the newest. A full version such as `2026.12.20.0123456789ab` stays on that release until you change it. | `latest` | Optional. Pin a version if you want updates only when you choose (see the [maintenance sheet](maintenance.md)). |
-| `PLEXIAC_PORT` | The port on this machine. | `7539` | Only if something else already uses 7539. |
-| `TZ` | Your time zone, so times in the log match your clock. | `America/Chicago`, `Europe/Paris` | Recommended. The [list of names](https://en.wikipedia.org/wiki/List_of_tz_database_time_zones) is on Wikipedia. |
-| `PLEXIAC_ALLOWED_HOSTS` | The web addresses (names, not numbers) people will type to reach Plexiac, separated by commas. | `plexiac.example` or `.tail.example` | Only when you reach Plexiac by a name through a front (step 6). See also troubleshooting problem 1. |
-| `PLEXIAC_TRUSTED_PROXIES` | The address, or range of addresses, of the HTTPS front that sits in front of Plexiac. | `172.18.0.0/16` | Only with an HTTPS front on another machine or container (step 6). |
-| `PLEXIAC_ROOT_PATH` | A sub-path the front serves Plexiac under. | `/plexiac` | Only if the front puts Plexiac at `https://example/plexiac/` instead of its own name. |
+| Line | What to put | Example |
+|---|---|---|
+| `image:` | `latest` is the newest release. To stay on one release until you choose to move, replace `latest` with a full version such as `2026.12.20.0123456789ab` (see the [maintenance sheet](maintenance.md)). | `ghcr.io/wptk/plexiac:latest` |
+| `ports:` | The first `7539` is the port on this machine. Change it only if something else already uses 7539. Leave the `127.0.0.1:` part for now (step 6 covers opening it up). | `"127.0.0.1:7539:7539"` |
+| the `/media` volume | The folder that holds your films and series, as this machine sees it, before the `:/media:ro`. Plexiac only reads it. Use forward slashes (`/`) even on Windows. | Linux `/srv/media:/media:ro`<br>Windows `Z:/media:/media:ro` |
+| the `/data` volume | The folder from step 2 where Plexiac keeps its index, picture cache and saved gallery, before the `:/data`. | Linux `/srv/plexiac-data:/data`<br>Windows `C:/plexiac-data:/data` |
 
-A finished `.env` for a Linux machine with an HTTPS front might read:
-
-```
-PLEXIAC_MEDIA=/srv/media
-PLEXIAC_DATA=/srv/plexiac-data
-PLEXIAC_VERSION=latest
-PLEXIAC_PORT=7539
-TZ=America/Chicago
-PLEXIAC_ALLOWED_HOSTS=plexiac.example
-PLEXIAC_TRUSTED_PROXIES=172.18.0.0/16
-PLEXIAC_ROOT_PATH=
-```
-
-If you leave `PLEXIAC_MEDIA` or `PLEXIAC_DATA` out, Docker refuses to start and tells you which one is missing.
+Nothing else is needed. If the media or data folder does not exist, Docker creates an empty one, so check the spelling.
 
 ## 4. Start it
 
-In the setup folder (the one with `compose.yaml` and `.env`):
+In the setup folder (the one with `compose.yaml`):
 
 ```
 docker compose up -d
@@ -212,9 +193,10 @@ the two machines call the same folder by different names, and you tell Plexiac h
 mapping**: *Plex says the files are in* (the start of the path as Plex reports it) becomes *On this machine they are
 in* (the matching start of the path inside the container, which always begins with `/media`).
 
-Work it out with this rule: whatever you set as `PLEXIAC_MEDIA` appears inside the container as `/media`.
+Work it out with this rule: the media folder you wrote on the `/media` line of `compose.yaml` appears inside the
+container as `/media`.
 
-| Where Plex keeps the files | `PLEXIAC_MEDIA` in `.env` | Plex says the files are in | On this machine they are in |
+| Where Plex keeps the files | Media folder in `compose.yaml` | Plex says the files are in | On this machine they are in |
 |---|---|---|---|
 | Linux, Plex and Plexiac on one machine: `/srv/media/Movies/...` | `/srv/media` | `/srv/media` | `/media` |
 | Plex in its own container, which sees the same folder as `/data`: `/data/Movies/...` | `/srv/media` | `/data` | `/media` |
@@ -246,7 +228,7 @@ the picture or press and hold it to share. Everything else works the same.
 Fine for a trusted home network, and everything works except Copy and Share.
 
 1. In `compose.yaml`, find the two `ports` lines. Put a `#` at the start of the line with `127.0.0.1` and remove the
-   `#` from the line under it, so that it reads `- "${PLEXIAC_PORT:-7539}:7539"`.
+   `#` from the line under it, so that it reads `- "7539:7539"`.
 2. Run `docker compose up -d` again. Docker recreates the container.
 3. On the phone, open `http://<the machine's address>:7539`, for example `http://192.168.1.20:7539`. A machine name
    without dots, or ending in `.local`, `.lan` or `.home.arpa`, works too.
@@ -263,18 +245,23 @@ Put a small program in front of Plexiac that handles HTTPS and passes requests a
 - **A reverse proxy** (Caddy, nginx, Traefik and similar) that you already run, with a certificate for a name you
   own, forwarding to `http://127.0.0.1:7539` (or to the container's name on a shared Docker network).
 
-Whichever you use, tell Plexiac about it with the settings in `.env`, then run `docker compose up -d` again:
+Whichever you use, tell Plexiac about it in the app. Open Plexiac by its own address (for example
+`http://127.0.0.1:7539`), then go to **Settings, Web address**. There are three fields, and a save applies at once with
+no restart:
 
-- `PLEXIAC_ALLOWED_HOSTS`: the name people will type, such as `plexiac.example`. Plexiac refuses names it does not
-  know, to stop a malicious web page from pointing its own name at your machine. An exact name, or a leading dot for
-  "this name and everything under it" (`.tail.example`).
-- `PLEXIAC_TRUSTED_PROXIES`: the address the front connects *from*. If the front runs on the same machine and reaches
+- **Extra names**: the name people will type, such as `plexiac.example`. Plexiac refuses names it does not know, to
+  stop a malicious web page from pointing its own name at your machine. Write an exact name, or a leading dot for
+  "this name and everything under it" (`.example.org`). Several names are separated by commas. Numeric addresses,
+  names without dots, and names ending in `.local`, `.lan`, `.home.arpa`, `.internal` or `.ts.net` (a Tailscale
+  name) always work, so a Tailscale HTTPS address needs nothing here.
+- **Proxy address**: the address the front connects *from*. If the front runs on the same machine and reaches
   Plexiac through the published `127.0.0.1` port, Docker presents it from the Docker network's gateway address
   rather than `127.0.0.1`; to find the address to list, open the Plexiac log (`docker compose logs --tail 20`) after
   one request and read the address at the start of the request line. Use a range if it can change, such as
   `172.16.0.0/12`. Only a peer in this list may say "the original request used HTTPS and this name".
-- `PLEXIAC_ROOT_PATH`: only if the front serves Plexiac under a path such as `https://example/plexiac/`. Set it to
-  `/plexiac`.
+- **Path**: only if the front serves Plexiac under a path such as `https://example/plexiac/`. Enter `/plexiac`.
+
+A wrong entry cannot lock you out: the numeric address of the machine always opens the page, so you can fix it there.
 
 Check: open the HTTPS address on the phone. The **Settings** and the picture pages should work, and **Copy** and
 **Share** now appear. If you see a page that begins "421", jump to troubleshooting problem 1.
@@ -338,25 +325,26 @@ Each problem below lists what you see, why, and what to do. Commands run in the 
 **Cause.** You reached Plexiac by a name it does not know. This protects you from a web page on the internet
 that points its own name at your home address.
 
-**Fix.** Add the name shown on that page (the one in the address bar, without `http://` and without the port) to
-`PLEXIAC_ALLOWED_HOSTS` in `.env`, then `docker compose up -d`. Names that are always allowed: numeric addresses
-(like `192.168.1.20`), `127.0.0.1`, names without dots, and names ending in `.local`, `.lan`, `.home.arpa` and
-`.internal`. Do not set it to `*` unless a front in front of Plexiac already checks names.
+**Fix.** Open Plexiac by its numeric address (like `http://192.168.1.20:7539` or `http://127.0.0.1:7539`), go to
+**Settings, Web address**, and add the name shown on the refused page (the one in the address bar, without
+`http://` and without the port) to **Extra names**. Save; it applies at once. Names that are always allowed: numeric
+addresses, `127.0.0.1`, names without dots, and names ending in `.local`, `.lan`, `.home.arpa`, `.internal` and
+`.ts.net`. Do not enter `*` unless a front in front of Plexiac already checks names.
 
 ### 2. Setup says "Some files cannot be opened" (the path test fails)
 
 **Cause.** The path Plex reports for a file does not exist under `/media` in the container. Either the folder
-mapping is missing or wrong, or `PLEXIAC_MEDIA` points at the wrong folder, or a drive is not connected.
+mapping is missing or wrong, or the media line in `compose.yaml` points at the wrong folder, or a drive is not connected.
 
 **Fix.** Compare one real file. In Plex, note the folder it reports. Work out which start of that path corresponds to
-the folder in `PLEXIAC_MEDIA` and enter both in the folder mapping (table in [step 5](#test-the-files-the-path-test)).
+the media folder in `compose.yaml` and enter both in the folder mapping (table in [step 5](#test-the-files-the-path-test)).
 To see what the container sees:
 
 ```
 docker compose exec plexiac ls /media
 ```
 
-You should see your top-level media folders. If the list is empty, `PLEXIAC_MEDIA` is wrong or the drive was not
+You should see your top-level media folders. If the list is empty, the media folder in `compose.yaml` is wrong or the drive was not
 connected when Docker started. On Windows, check that the drive letter is shown in File Explorer, then restart
 Docker Desktop and run `docker compose up -d` again.
 
@@ -378,7 +366,7 @@ file next to the video, or one downloaded through Plex), then **Sync now**.
 
 ### 5. The container is unhealthy, restarting, or will not start
 
-**Cause.** Most often the data folder is not writable by the container, or a path in `.env` is wrong.
+**Cause.** Most often the data folder is not writable by the container, or a path in `compose.yaml` is wrong.
 
 **Fix.** Read the log:
 
@@ -391,8 +379,7 @@ docker compose logs --tail 40
   `docker compose up -d`.
 - `This data folder was last used by a newer version of Plexiac ...`: you went back to an older version after an
   update. See "Roll back" in the [maintenance sheet](maintenance.md).
-- `Set PLEXIAC_MEDIA in .env ...`: the `.env` file is missing a required line, or is not next to `compose.yaml`.
-- `port is already allocated` or `address already in use`: change `PLEXIAC_PORT` in `.env`.
+- `port is already allocated` or `address already in use`: change the first `7539` on the `ports` line of `compose.yaml`.
 - Nothing obvious: `docker compose ps` shows whether it is `healthy`; give it a minute after a big update.
 
 ### 6. The disk is full

@@ -3,6 +3,7 @@
 //   - an answer that carries data-announce is spoken through the live region
 //   - choosing a look takes effect at once
 //   - "Find a title" never submits as a page load when script is running
+import { fetchJSON } from "./net.js";
 import { announce, modalOpen } from "./ui.js";
 
 const live = [...document.querySelectorAll("[data-live]")];
@@ -93,5 +94,12 @@ document.body.addEventListener("htmx:afterRequest", (event) => {
     history.replaceState(history.state, "", here);
   } catch { /* the address is only a convenience */ }
 });
+
+// "Saved." on the Web address page arrives with the page. Script speaks it through the live region instead of the note.
+const savedNote = document.getElementById("web-saved");
+if (savedNote) {
+  savedNote.removeAttribute("role");
+  announce(savedNote.dataset.announce);
+}
 
 document.querySelector("form.find")?.addEventListener("submit", (event) => event.preventDefault());

@@ -1,4 +1,4 @@
-"""Where the Plex address and token live: the data directory database, with environment variables winning.
+"""Where the Plex address and token live: the data directory database, written by the sign-in pages.
 
 The token is a secret. It is stored in the `meta` table (outside the `setting:` names, so the settings endpoints can
 never list or change it) and is only ever handed to PlexClient. shortcut: stored unencrypted, protected by the
@@ -28,7 +28,6 @@ class PlexNotConfigured(RuntimeError):
 class Connection:
     url: str
     token: str
-    source: str     # "environment" or "saved"
 
 
 def _get(con: sqlite3.Connection, key: str) -> str | None:
@@ -48,11 +47,9 @@ def client_id(con: sqlite3.Connection) -> str:
 
 
 def resolve(cfg: Config, con: sqlite3.Connection) -> Connection | None:
-    """The environment wins when both variables are set; otherwise what onboarding saved."""
-    if cfg.plex_url and cfg.plex_token:
-        return Connection(cfg.plex_url, cfg.plex_token, "environment")
+    """What the sign-in pages saved, or None. `cfg` is kept so callers need not change."""
     url, token = _get(con, URL_KEY), _get(con, TOKEN_KEY)
-    return Connection(url, token, "saved") if url and token else None
+    return Connection(url, token) if url and token else None
 
 
 def server_info(con: sqlite3.Connection) -> dict[str, Any]:
@@ -75,9 +72,8 @@ def clear(con: sqlite3.Connection) -> None:
 def state(cfg: Config, con: sqlite3.Connection) -> dict[str, Any]:
     """What the pages may know. Never the token."""
     conn = resolve(cfg, con)
-    info = server_info(con) if conn and conn.source == "saved" else {}
-    return {"configured": conn is not None, "source": conn.source if conn else None,
-            "url": conn.url if conn else None, "server_name": info.get("name"), "version": info.get("version"),
+    info = server_info(con) if conn else {}
+    return {"configured": conn is not None, "url": conn.url if conn else None, "server_name": info.get("name"), "version": info.get("version"),
             "plex_token_set": conn is not None}
 
 

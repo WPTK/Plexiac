@@ -6,7 +6,6 @@ shows up in a response, a log record or an error message.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import threading
 
@@ -20,6 +19,7 @@ from plexiac.crawler.worker import default_client_factory
 from plexiac.db import transaction
 from plexiac.index import store
 from plexiac.index.sqlite_engine import SqliteTextIndex
+from plexiac.plex import connection
 from plexiac.web.app import create_app
 from plexiac.web.security import cross_site_reason, is_trusted, parse_networks
 from test_crawler_support import add_item as add_job_item
@@ -78,7 +78,7 @@ def unreachable(request: httpx.Request) -> httpx.Response:
 
 @pytest.fixture
 def cfg(tmp_path) -> Config:
-    return Config(tmp_path, tmp_path / "media", "127.0.0.1", 0, None, None)
+    return Config(tmp_path, tmp_path / "media", "127.0.0.1", 0)
 
 
 class Env:
@@ -147,7 +147,7 @@ async def test_pin_flow_picks_a_server_and_saves_its_own_token(env):
     chosen = await c.post("/api/plex/server", json={"uri": LOCAL})
     assert chosen.status_code == 200, chosen.text
     env.assert_no_secret(chosen.text)
-    assert chosen.json() == {"configured": True, "source": "saved", "url": LOCAL, "server_name": "My Server",
+    assert chosen.json() == {"configured": True, "url": LOCAL, "server_name": "My Server",
                              "version": "1.2.3", "plex_token_set": True}
     assert (await c.get("/api/plex/state")).json() == chosen.json()
     env.assert_no_secret((await c.get("/api/settings")).text)
@@ -185,22 +185,6 @@ async def test_disconnect_forgets_the_server_and_keeps_the_index(env):
     assert r.status_code == 200 and r.json()["configured"] is False and r.json()["plex_token_set"] is False
     assert env.con.execute("SELECT COUNT(*) FROM item").fetchone()[0] == 1
     assert env.con.execute("SELECT COUNT(*) FROM meta WHERE key LIKE 'plex:%'").fetchone()[0] == 0
-
-
-async def test_environment_variables_win(cfg):
-    cfg2 = Config(cfg.data_dir, cfg.media_root, "127.0.0.1", 0, "http://plex.test:32400", TYPED)
-    app, *_ = await build(cfg2)
-    async with app.router.lifespan_context(app):
-        con = app.state.con
-        from plexiac.plex import connection
-        connection.save(con, LOCAL, SERVER, {"name": "Saved"})
-        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
-            state = (await c.get("/api/plex/state")).json()
-            assert state["source"] == "environment" and state["url"] == "http://plex.test:32400"
-            assert TYPED not in json.dumps(state)
-        client = default_client_factory(cfg2, app.state.con_factory)()
-        assert client._http.headers["x-plex-token"] == TYPED
-        await client.aclose()
 
 
 @pytest.mark.parametrize(("body", "field"), [
@@ -340,10 +324,10 @@ async def test_setup_steps(env):
     assert await step() == "done"                      # a library that is switched off is not checked
 
 
-async def test_setup_step_with_environment_override(cfg):
-    cfg2 = Config(cfg.data_dir, cfg.media_root, "127.0.0.1", 0, "http://plex.test:32400", TYPED)
-    app, *_ = await build(cfg2)
-    async with app.router.lifespan_context(app):  # noqa: SIM117
+async def test_setup_step_with_a_saved_connection(cfg):
+    app, *_ = await build(cfg)
+    async with app.router.lifespan_context(app):
+        connection.save(app.state.con, "http://plex.test:32400", TYPED, {"name": "Saved"})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
             assert (await c.get("/api/setup")).json() == {"step": "libraries"}
 
@@ -439,10 +423,20 @@ def test_proxy_trust_table(peer, trusted, expected):
 
 
 def test_trusted_proxies_setting_is_parsed_and_checked():
-    assert parse_trusted_proxies(None) == ("127.0.0.1", "::1")
+    assert parse_trusted_proxies(None) == ()
     assert parse_trusted_proxies("10.0.0.0/8, 192.0.2.7") == ("10.0.0.0/8", "192.0.2.7")
-    with pytest.raises(ValueError, match="PLEXIAC_TRUSTED_PROXIES"):
+    with pytest.raises(ValueError, match="'nonsense' is not an address or a range") as e:
         parse_trusted_proxies("10.0.0.0/8, nonsense")
+    assert "PLEXIAC" not in str(e.value)
+
+
+def set_network(app, **values) -> None:
+    """Store the three web address settings the way the Web address page does, and let the rules pick them up."""
+    con = app.state.con
+    for name, value in values.items():
+        settings.set(con, name, value)
+    con.commit()
+    app.state.network.load(con)
 
 
 async def request_as(app, peer: str, method: str, path: str, **headers) -> httpx.Response:
@@ -452,15 +446,14 @@ async def request_as(app, peer: str, method: str, path: str, **headers) -> httpx
 
 
 async def test_forwarded_host_counts_only_from_a_trusted_proxy(cfg):
-    cfg2 = Config(cfg.data_dir, cfg.media_root, "127.0.0.1", 0, None, None, trusted_proxies=("10.0.0.0/8",),
-                  root_path="/plexiac", allowed_hosts=("plex.example",))
-    app, *_ = await build(cfg2)
+    app, *_ = await build(cfg)
 
     @app.get("/_where")
     async def where(request: Request) -> dict:
         return {"host": request.headers["host"], "scheme": request.url.scheme, "root": request.scope["root_path"]}
     app.router.routes.insert(0, app.router.routes.pop())
     async with app.router.lifespan_context(app):
+        set_network(app, trusted_proxies=["10.0.0.0/8"], root_path="/plexiac", allowed_hosts=["plex.example"])
         forwarded = {"Origin": "https://plex.example", "X-Forwarded-Host": "plex.example",
                      "X-Forwarded-Proto": "https"}
         ok = await request_as(app, "10.1.1.1", "POST", "/api/crawler/pause", **forwarded)

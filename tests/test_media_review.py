@@ -85,7 +85,7 @@ def test_the_media_code_clamps_a_stored_bad_value(con) -> None:
 
 
 async def test_start_up_survives_bad_stored_media_settings(tmp_path, media_dir) -> None:
-    cfg = Config(tmp_path / "data", media_dir, "127.0.0.1", 0, None, None)
+    cfg = Config(tmp_path / "data", media_dir, "127.0.0.1", 0)
     first = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
     async with first.router.lifespan_context(first):
         _store_raw(first.state.con, "ffmpeg_workers", 0)
@@ -309,8 +309,7 @@ async def test_cancelling_the_task_of_the_last_waiter_stops_the_work() -> None:
 
 @pytest.fixture
 def cfg(tmp_path) -> Config:
-    return Config(data_dir=tmp_path / "data", media_root=tmp_path / "media", host="127.0.0.1", port=1,
-                  plex_url=None, plex_token=None)
+    return Config(data_dir=tmp_path / "data", media_root=tmp_path / "media", host="127.0.0.1", port=1)
 
 
 def test_a_full_gallery_removes_the_oldest_to_make_room_and_keeps_the_new_one(con, cfg) -> None:
@@ -566,7 +565,7 @@ def test_clean_scratch_removes_everything_and_never_follows_a_link_out(tmp_path)
 
 
 async def test_start_up_empties_the_scratch_directory(tmp_path, media_dir) -> None:
-    cfg = Config(tmp_path / "data", media_dir, "127.0.0.1", 0, None, None)
+    cfg = Config(tmp_path / "data", media_dir, "127.0.0.1", 0)
     (cfg.data_dir / "tmp" / "r-crashed").mkdir(parents=True)
     (cfg.data_dir / "tmp" / "r-crashed" / "frame.jpg").write_bytes(b"x")
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]))
