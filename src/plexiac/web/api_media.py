@@ -704,14 +704,35 @@ def _link_task_done(request: Request, task: asyncio.Task) -> None:
         log.warning("links cleanup failed: %s", type(error).__name__)
 
 
+async def _flush_links(request: Request) -> None:
+    state = request.app.state
+    transport = getattr(state, "links_transport", None)
+    try:
+        while True:
+            state.link_flush_again = False
+            try:
+                await _db(request, lambda con: links.flush_deletes(con, transport=transport))
+            except Exception as error:                 # the type only: a message can hold the file name or the bucket
+                log.warning("links cleanup failed: %s", type(error).__name__)
+            if not state.link_flush_again:
+                return
+    finally:
+        state.link_flush_running = False
+
+
 def _flush_links_later(request: Request) -> None:
     """Work through the deletion list after the answer is ready, so a bucket that does not answer never holds up a
-    request. The task is kept in `app.state.link_tasks` (made at start-up) so shutdown can cancel it."""
+    request. One flush runs at a time: a call made while one runs only sets a flag, and the running one goes round once
+    more when it ends, so a stuck bucket holds one worker thread and not one per request. The task is kept in
+    `app.state.link_tasks` (made at start-up) so shutdown can cancel it."""
     state = request.app.state
     if getattr(state, "media_closing", False) or getattr(state, "link_tasks", None) is None:
         return
-    transport = getattr(state, "links_transport", None)
-    task = asyncio.create_task(_db(request, lambda con: links.flush_deletes(con, transport=transport)))
+    if getattr(state, "link_flush_running", False):
+        state.link_flush_again = True
+        return
+    state.link_flush_running = True
+    task = asyncio.create_task(_flush_links(request))
     state.link_tasks.add(task)
     task.add_done_callback(lambda t: _link_task_done(request, t))
 

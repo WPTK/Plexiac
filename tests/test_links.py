@@ -904,6 +904,33 @@ async def test_shutdown_does_not_wait_for_a_flush_the_bucket_never_answers(site)
     assert all(t.done() for t in running) and app.state.link_tasks == set()
 
 
+async def test_twenty_requests_while_the_bucket_is_stuck_start_one_flush_and_one_more_after_it(site, monkeypatch):
+    client, app, _, cfg = site
+    turn_on(app.state.con)
+    ids = [_saved(app, cfg) for _ in range(20)]
+    gate, calls = threading.Event(), []
+    real = links.flush_deletes
+
+    def stuck(*args, **kw):
+        calls.append(1)
+        gate.wait(timeout=20)
+        return real(*args, **kw)
+    monkeypatch.setattr(links, "flush_deletes", stuck)
+    try:
+        for saved in ids:
+            assert (await client.delete(f"/api/saved/{saved}")).status_code == 204
+        await asyncio.sleep(0.1)                               # a flush per request would all be inside `stuck` by now
+        assert len(calls) == 1 and len(app.state.link_tasks) == 1
+    finally:
+        gate.set()
+    for _ in range(200):
+        await asyncio.gather(*app.state.link_tasks)
+        await asyncio.sleep(0)
+        if not app.state.link_tasks:
+            break
+    assert len(calls) == 2                                     # the one that ran, and one more for the requests since
+
+
 async def test_a_failing_flush_is_logged_once_without_the_name_or_the_secret(site, caplog):
     client, app, bucket, cfg = site
     turn_on(app.state.con)
