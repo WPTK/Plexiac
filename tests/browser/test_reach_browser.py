@@ -14,7 +14,16 @@ from playwright.sync_api import TimeoutError as PlaywrightTimeout
 
 from .conftest import ITEM, Guard, cases
 from .pages_saved import go, seed
-from .reach import a_line_on_screen, covered_controls, finger_drag, finger_tap, flick, page_stays, pinned_fits, seen
+from .reach import (
+    a_line_on_screen,
+    covered_controls,
+    finger_drag,
+    finger_tap,
+    flick,
+    pinned_fits,
+    seen,
+    stays_under_the_finger,
+)
 from .search_support import tiny_frames, wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
 
 pytestmark = pytest.mark.browser
@@ -26,9 +35,7 @@ TALL = "document.getElementById('script').style.setProperty('min-height', '1600p
 # (page case, size) -> what a person cannot reach. Strict: the test must fail until the page is fixed.
 PAGE_FINDINGS: dict[tuple[str, str], str] = {}
 EDITOR_FINDINGS: dict[tuple[str, str], str] = {}
-SCROLLS = ("Dragging the scrubber scrolls the page by about 300 px (the script follows the new current line and takes the page "
-           "with it), so the picture and the scrubber move under the finger.")
-STAY_FINDINGS: dict[tuple[str, str], str] = {(mode, size): SCROLLS for mode in ("meme", "strip") for size in ("390x664", "430x740")}
+STAY_FINDINGS: dict[tuple[str, str], str] = {}
 OTHER_FINDINGS: dict[str, str] = {}
 
 
@@ -87,11 +94,11 @@ def test_on_every_page_nothing_pinned_is_taller_than_the_window_and_no_control_i
 # --- the editor, by finger ---------------------------------------------------------------------------------------
 
 MODES = {
-    "meme": {"query": "", "main": ".make .btn.main", "ready": "#script button", "scrub": ["#scrubber"], "step": "[data-step='1']"},
+    "meme": {"query": "", "main": ".make .btn.main", "ready": "#script button", "scrub": ["#scrubber"], "track": "#track", "step": "[data-step='1']"},
     "strip": {"query": "&mode=strip", "main": ".make .btn.main", "ready": "#panels .pan", "scrub": ["#scrubber"],
-              "step": "[data-step='1']"},
+              "track": "#track", "step": "[data-step='1']"},
     "gif": {"query": "&mode=gif", "main": "#make-gif", "ready": "#gif-thumbs img", "scrub": ["#gif-span .h.l", "#gif-span .h.r"],
-            "step": "[data-end=start][data-gif-step='1']"},
+            "track": "#gif-track", "step": "[data-end=start][data-gif-step='1']"},
 }
 def needed(mode: str) -> list[str]:
     return ["#caption", MODES[mode]["main"], "[data-options]"]
@@ -138,7 +145,8 @@ def _stay_params():
 
 
 @pytest.mark.parametrize("mode,size", _stay_params())
-def test_in_the_editor_the_page_stays_put_while_a_finger_moves_the_scrubber_or_presses_a_step_arrow(browser, app_url, mode, size):
+def test_in_the_editor_what_the_finger_is_on_stays_put_while_it_moves_the_scrubber_or_presses_a_step_arrow(browser, app_url, mode, size):
+    """The script may scroll under the pinned block to follow the current line; the scrubber and the arrow may not move."""
     width, height = size
     context = browser.new_context(viewport={"width": width, "height": height}, has_touch=True, is_mobile=True,
                                   device_scale_factor=1, color_scheme="light")
@@ -147,10 +155,10 @@ def test_in_the_editor_the_page_stays_put_while_a_finger_moves_the_scrubber_or_p
     problems: list[str] = []
     try:
         open_mode(page, app_url, mode)
-        for step, action in (("dragging the scrubber", lambda: drag_every_handle(page, mode)),
-                             ("pressing a step arrow", lambda: finger_tap(page, MODES[mode]["step"]))):
+        for step, held, action in (("dragging the scrubber", MODES[mode]["track"], lambda: drag_every_handle(page, mode)),
+                                   ("pressing a step arrow", MODES[mode]["step"], lambda: finger_tap(page, MODES[mode]["step"]))):
             try:
-                with page_stays(page, step):
+                with stays_under_the_finger(page, held, step):
                     action()
                     page.wait_for_timeout(250)
             except AssertionError as e:

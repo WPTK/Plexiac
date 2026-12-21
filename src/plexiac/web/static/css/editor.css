@@ -157,7 +157,7 @@
   @media (max-width: 999px) and (min-height: 640px) {
     .pin { display: block; position: sticky; top: var(--bar, 60px); z-index: 1; background: var(--bg); }
     .pin .stage { position: static; }
-    .pin figure.pic { max-height: min(34dvh, var(--pic-fit, 34dvh)); }
+    .pin figure.pic { max-height: min(34dvh, var(--pic-fit, 34dvh)); max-width: calc(min(34dvh, var(--pic-fit, 34dvh)) * 16 / 9); margin-inline: auto; }   /* narrower with it, so no bars at the sides */
     .pin .cap textarea { max-height: calc(3lh + 22px); overflow-y: auto; }      /* three lines, then it scrolls */
     .script li { scroll-margin-block-start: calc(var(--bar, 60px) + var(--pin, 34dvh) + var(--space-2)); }
   }

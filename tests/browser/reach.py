@@ -161,13 +161,16 @@ def finger_drag(page, selector: str, dx: float = 0, dy: float = 0, steps: int = 
 
 
 @contextlib.contextmanager
-def page_stays(page, label: str = "this step", tolerance: float = 4) -> Iterator[None]:
-    """Fails if window.scrollY moves by more than `tolerance` px inside the block."""
-    before = page.evaluate("scrollY")
+def stays_under_the_finger(page, selector: str, label: str = "this step", tolerance: float = 4) -> Iterator[None]:
+    """Fails if the element moves on the screen inside the block. The page behind may scroll (the script follows the
+    current line under a pinned block); what the finger is on may not go anywhere."""
+    where = "sel => { const r = document.querySelector(sel).getBoundingClientRect(); return [r.left, r.top]; }"
+    before = page.evaluate(where, selector)
     yield
     page.wait_for_timeout(150)   # a scroll the step sets off lands within a frame or two
-    after = page.evaluate("scrollY")
-    assert abs(after - before) <= tolerance, f"the page scrolled by itself during {label}: scrollY {before} -> {after}"
+    after = page.evaluate(where, selector)
+    moved = max(abs(after[0] - before[0]), abs(after[1] - before[1]))
+    assert moved <= tolerance, f"{selector} moved under the finger during {label}: {before} -> {after}"
 
 
 def flick(page, dy: int) -> None:

@@ -122,6 +122,26 @@ def test_closing_the_filter_sheet_leaves_the_page_where_it_was(browser, wall_app
         context.close()
 
 
+def test_opened_by_keyboard_and_closed_with_escape_the_page_stays_where_it_was(browser, wall_app_url):
+    """The Filter link holds the focus when the sheet opens this way, and the browser gives it back by itself when
+    Escape closes the sheet. WebKit then scrolled the link into view from its place in the page."""
+    context, page = phone(browser, 390, 844)
+    try:
+        before = scrolled_results(page, wall_app_url)
+        page.locator("#filter-open").evaluate("link => link.focus({ preventScroll: true })")
+        assert page.evaluate("scrollY") == before
+        page.keyboard.press("Enter")
+        page.locator("#filter-sheet[open] [data-show]").wait_for(state="attached")
+        page.wait_for_function("() => document.getAnimations().length === 0")
+        page.keyboard.press("Escape")
+        page.wait_for_function("() => !document.getElementById('filter-sheet').open")
+        page.wait_for_function("() => document.activeElement?.id === 'filter-open'")
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
+        assert page.evaluate("scrollY") == before, "the page moved"
+    finally:
+        context.close()
+
+
 # ---- S4: Back from a result opened out of a "Show more" batch ------------------------------------------------------------
 
 def test_back_from_a_result_in_the_show_more_batch_shows_the_same_wall_at_the_same_place(browser, wall_app_url, monkeypatch):
