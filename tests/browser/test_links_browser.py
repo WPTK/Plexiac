@@ -337,3 +337,38 @@ def test_a_failed_upload_puts_one_sentence_in_the_error_line_and_says_nothing_wa
             expect(error).to_be_hidden()
         finally:
             context.close()
+
+
+def test_a_made_gif_whose_save_failed_has_no_copy_link(browser, link_site):
+    base, _ = link_site
+    context = browser.new_context(viewport=WIDE)
+    page = context.new_page()
+    page.add_init_script(CLIPBOARD_STUB)
+    page.on("console", lambda m: None)              # the refused save logs a failed request
+    page.route("**/api/saved", lambda route: route.abort() if route.request.method == "POST" else route.continue_())
+    try:
+        open_gif(page, base)
+        page.locator("#make-gif").click()
+        expect(page.locator("#made")).to_be_visible(timeout=30000)
+        expect(page.locator("[data-act=copy-link]")).to_be_hidden()
+    finally:
+        context.close()
+
+
+def test_two_quick_presses_on_copy_link_make_one_request(browser, link_site):
+    base, _ = link_site
+    saved = keep(base, "q.gif", "image/gif", gif_bytes((90, 20, 60)))
+    context = browser.new_context(viewport=WIDE)
+    page = context.new_page()
+    page.add_init_script(CLIPBOARD_STUB)
+    posts = link_posts(page)
+    try:
+        page.goto(f"{base}/saved/{saved}")
+        button = page.locator("[data-act=copy-link]")
+        expect(button).to_be_visible()
+        button.evaluate("(b) => { b.click(); b.click(); }")
+        page.wait_for_function("() => window.__copied.length >= 1")
+        page.wait_for_timeout(300)
+        assert len(posts) == 1 and len(page.evaluate("window.__copied")) == 1
+    finally:
+        context.close()

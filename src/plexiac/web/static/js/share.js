@@ -89,7 +89,7 @@ export function sendRow(root) {
   const q = (act) => root.querySelector(`[data-act="${act}"]`);
   const share = q("share"), copy = q("copy"), save = q("save");
   const copyLink = q("copy-link");                    // only on the page when links are set up (templates/_send.html)
-  let savedId = root.dataset.saved ? Number(root.dataset.saved) : null;   // a number, or a promise of one (the editor)
+  let savedId = Number.isInteger(Number(root.dataset.saved)) && root.dataset.saved ? Number(root.dataset.saved) : null;   // a number, or a promise of one (the editor)
   const handlers = [];
   let objectUrl = null;
   let fetched = null;                                 // the blob of data-url, once asked for
@@ -213,7 +213,10 @@ export function sendRow(root) {
     }
   });
 
+  let linking = false;                                          // one link request at a time
   copyLink?.addEventListener("click", async () => {
+    if (linking) return;
+    linking = true;
     unflash(copyLink);
     try {
       await copyShareLink(await savedId);
@@ -223,6 +226,8 @@ export function sendRow(root) {
     } catch (error) {
       if (error?.aborted) return;
       report(error?.message || "Couldn't copy the link");
+    } finally {
+      linking = false;
     }
   });
 
