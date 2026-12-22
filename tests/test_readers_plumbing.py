@@ -35,8 +35,10 @@ def test_every_reader_is_off_by_default_and_each_has_one_setting(con):
 
 
 def test_a_switch_cannot_be_turned_on_for_a_reader_that_is_not_in_this_version(con):
-    assert readers.readers_available() == frozenset()
-    for key in READER_SETTING.values():
+    assert readers.readers_available() == {"ocr"}        # the picture reader is in this version; the others are not
+    for lane, key in READER_SETTING.items():
+        if lane in readers.READERS:
+            continue
         with pytest.raises(ValueError, match="cannot read titles this way yet"):
             settings.set(con, key, True)
         settings.set(con, key, False)                  # off is always allowed
@@ -47,15 +49,15 @@ def test_a_switch_cannot_be_turned_on_for_a_reader_that_is_not_in_this_version(c
 
 def test_a_reader_added_to_the_table_can_be_switched_on(con, monkeypatch):
     monkeypatch.setitem(readers.READERS, "speech", readers.read_embedded)
-    assert readers.readers_available() == frozenset({"speech"})
+    assert readers.readers_available() == frozenset({"ocr", "speech"})
     settings.set(con, "read_speech", True)
     assert settings.get(con, "read_speech") is True
     with pytest.raises(ValueError):
-        settings.set(con, "read_pictures", True)
+        settings.set(con, "read_captions", True)
 
 
-def test_the_embedded_reader_is_the_only_one_in_the_table():
-    assert set(readers.READERS) == {"embedded"}
+def test_the_table_holds_the_embedded_reader_and_the_readers_this_version_has():
+    assert set(readers.READERS) == {"embedded", "ocr"}
 
 
 # ---- what sync decides --------------------------------------------------------------------------------------------
@@ -275,12 +277,12 @@ async def test_jobs_of_a_reader_that_is_switched_off_wait_and_the_crawler_says_i
 async def test_a_switch_on_with_no_reader_in_the_table_claims_nothing(con, tmp_path):
     """The Settings route refuses the switch, but a stored value must not be able to start a job with no reader."""
     lib = add_library(con)
-    item = reader_item(con, lib, "Pictures", "ocr")
-    con.execute("INSERT INTO meta VALUES ('setting:read_pictures', 'true')")
+    item = reader_item(con, lib, "Spoken", "speech")
+    con.execute("INSERT INTO meta VALUES ('setting:read_speech', 'true')")
     crawler = make(tmp_path / "plexiac.db", FakeDeps())
     async with running(crawler):
         await until(lambda: crawler.status()["state"] == "idle")
-        assert crawler.status()["readers"]["ocr"] is False
+        assert crawler.status()["readers"]["speech"] is False
     assert states(tmp_path / "plexiac.db")[item] == "pending" and crawler.status()["errors"] == 0
 
 

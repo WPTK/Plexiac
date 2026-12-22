@@ -935,14 +935,14 @@ def _readers_html(html: str) -> str:
     return html[start:html.index("</section>", start)]
 
 
-async def test_readers_section_has_three_switches_off_and_disabled_while_this_version_has_no_reader(site):
+async def test_readers_section_has_three_switches_off_and_disabled_for_each_reader_this_version_has_not_got(site):
     html = clean(await site.get("/settings"))
     page_ok(html)
     section = _readers_html(html)
-    assert section.count('role="switch"') == 3 and section.count(" checked") == 0 and section.count(" disabled") == 3
+    assert section.count('role="switch"') == 3 and section.count(" checked") == 0 and section.count(" disabled") == 2
     for label in ("Picture subtitles", "Closed captions", "Speech"):
         assert f"<span>{label}</span>" in section
-    assert section.count("Not in this version yet.") == 3
+    assert section.count("Not in this version yet.") == 2 and not re.search(r'id="rd-ocr"[^>]*disabled', section)       # the picture reader is here
     for lane in ("ocr", "captions", "speech"):          # each switch is named by its label and described by its sentence
         assert re.search(rf'<label for="rd-{lane}">.*?id="rd-{lane}"[^>]*aria-describedby="rd-{lane}-d"', section)
         assert f'<p id="rd-{lane}-d"' in section

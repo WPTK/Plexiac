@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from plexiac.models import READER_SETTING
+from plexiac.subtitles.ocr import read_pictures
 
 # lane -> the setting that switches it on. The embedded lane keeps its older name; the others are in models.
 LANE_SETTING: dict[str, str] = {"embedded": "embedded_lane_enabled", **READER_SETTING}
@@ -50,7 +51,7 @@ async def read_embedded(deps: Any, path: Path, track: dict, opts: ReadOpts) -> b
     return await deps.extract_embedded(path, track["index"], readrate=opts.readrate, timeout_s=opts.timeout_s)
 
 
-READERS: dict[str, Reader] = {"embedded": read_embedded}
+READERS: dict[str, Reader] = {"embedded": read_embedded, "ocr": read_pictures}
 
 
 def readers_available() -> frozenset[str]:
