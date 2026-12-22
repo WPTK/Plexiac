@@ -31,7 +31,7 @@ from plexiac.lifecycle import RETRY_AFTER_S
 from plexiac.media import clip as clips
 from plexiac.media import frames, history, knobs, links, probe
 from plexiac.media.cache import Pins
-from plexiac.media.caption import compose_still
+from plexiac.media.caption import compose_still, missing
 from plexiac.media.context import MediaContext
 from plexiac.media.flight import together
 from plexiac.media.imagesafe import ImageTooLarge, open_image_safely
@@ -60,6 +60,7 @@ STRIP_PREVIEW_HEIGHT = 180
 JPEG = "image/jpeg"
 CLIP_TYPES = {"mp4": "video/mp4", "webp": "image/webp", "gif": "image/gif"}
 HEADER_APPROX = "X-Plexiac-Approximate-Colour"
+HEADER_MISSING = "X-Plexiac-Caption-Missing"   # the characters no font draws, percent-encoded; absent when none
 
 
 def _describe(errors: list[dict]) -> str:
@@ -247,6 +248,14 @@ def _approx(headers: dict[str, str], approximate: bool) -> dict[str, str]:
     return headers
 
 
+async def _note_missing(response: Response, boxes: list[BoxIn], style: StyleIn) -> Response:
+    """Name the caption characters no font can draw, so the editor can say so instead of showing empty boxes."""
+    gone = await asyncio.to_thread(missing, "\n".join(b.text for b in boxes), _style(style))
+    if gone:
+        response.headers[HEADER_MISSING] = quote(gone, safe="")
+    return response
+
+
 # --- stills and previews ----------------------------------------------------------------------------------------
 
 @router.get("/api/frame")
@@ -365,7 +374,8 @@ async def meme(request: Request, body: MemeIn, download: bool = False) -> Respon
     async def work(cancel: asyncio.Event) -> Response:
         data, approximate = await _meme(_ctx(request), body, cancel)
         label = await _db(request, lambda con: _item_label(con, body.item))
-        return _image(data, approximate, f"{label or 'meme'} {_stamp(body.t)}", download)
+        return await _note_missing(_image(data, approximate, f"{label or 'meme'} {_stamp(body.t)}", download),
+                                   body.boxes, body.style)
     return await _serve(request, work)
 
 
@@ -375,7 +385,8 @@ async def strip_image(request: Request, body: StripIn, download: bool = False) -
         data, approximate = await _strip(_ctx(request), body, cancel)
         first = body.panels[0]
         label = await _db(request, lambda con: _item_label(con, first.item))
-        return _image(data, approximate, f"{label or 'strip'} strip {_stamp(first.t)}", download)
+        return await _note_missing(_image(data, approximate, f"{label or 'strip'} strip {_stamp(first.t)}", download),
+                                   [b for p in body.panels for b in p.boxes], body.style)
     return await _serve(request, work)
 
 
@@ -397,7 +408,8 @@ async def clip(request: Request, body: ClipIn, download: bool = False) -> Respon
         try:
             result = await _clip(request, body, cancel, hold)
             label = await _db(request, lambda con: _item_label(con, body.item))
-            return _clip_response(result, body.format, label, body.start, download, hold)    # the response releases the pins
+            return await _note_missing(_clip_response(result, body.format, label, body.start, download, hold),
+                                       body.boxes, body.style)    # the response releases the pins
         except BaseException:
             hold.release()
             raise
