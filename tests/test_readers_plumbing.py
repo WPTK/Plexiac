@@ -298,7 +298,7 @@ async def test_with_a_reader_and_the_switch_on_a_job_is_read_parsed_and_indexed_
     assert states(tmp_path / "plexiac.db", "item", "sub_source")[item] == "ocr"
     path, track, opts = reader.calls[0]
     assert path.replace("\\", "/") == "/m/p.mkv" and track["index"] == 4
-    assert opts.timeout_s == lane_limit_s("ocr", None, 0) and opts.threads == 2          # full speed: two threads
+    assert opts.timeout_s == lane_limit_s("ocr", worker.SLOWEST_RATE, 0) and opts.threads == 2          # full speed: two threads
 
 
 async def test_a_slowed_reader_gets_one_thread(con, tmp_path, monkeypatch):
@@ -460,5 +460,35 @@ async def test_a_reader_started_at_full_speed_slows_to_one_thread_when_someone_s
         client.sessions_list = [{"state": "playing", "transcode": False}]
         await until(lambda: reader_now[0]().threads == 1)
         assert reader_now[0]().readrate is not None
+        release.set()
+        await until(lambda: len(fake.indexed) == 1)
+
+
+async def test_a_reader_limit_covers_a_read_at_the_slowest_pace_it_may_be_told_to_use(con, tmp_path, monkeypatch):
+    lib = add_library(con)
+    item = reader_item(con, lib, "Long", "ocr")
+    hours3 = 3 * 3600 * 1000
+    con.execute("UPDATE item SET duration_ms = ? WHERE id = ?", (hours3, item))
+    release, started, opts_seen = asyncio.Event(), asyncio.Event(), []
+
+    async def reader(deps, path, track, opts):
+        opts_seen.append(opts)
+        started.set()
+        await release.wait()
+        return b"srt"
+
+    monkeypatch.setitem(readers.READERS, "ocr", reader)
+    settings.set(con, "read_pictures", True)
+    settings.set(con, "reading_pace", "gentle")
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    client = FakeClient()
+    fake = FakeDeps()
+    async with running(make(tmp_path / "plexiac.db", fake, client)):
+        await asyncio.wait_for(started.wait(), 10)
+        client.sessions_list = [{"state": "playing", "transcode": False}] * 2
+        await until(lambda: opts_seen[0].now().threads == 1)
+        slowed = opts_seen[0].now().readrate
+        assert slowed is not None
+        assert opts_seen[0].timeout_s >= lane_limit_s("ocr", slowed, hours3)      # the limit of the pace it may be slowed to
         release.set()
         await until(lambda: len(fake.indexed) == 1)
