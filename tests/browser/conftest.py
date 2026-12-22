@@ -176,6 +176,7 @@ class Guard:
 
     def __init__(self, page) -> None:
         self.problems: list[str] = []   # tests may read and clear this list
+        self._forgiven: list[str] = []   # statuses a test made a request fail with on purpose
         self._sources: list[tuple[str, str]] = []   # (problem text, url of the resource the console message is about)
         self._loads_404: dict[str, int] = {}   # main-frame document responses that answered 404, per URL
         page.on("console", self._on_console)
@@ -187,8 +188,16 @@ class Guard:
         if request.resource_type == "document" and request.frame.parent_frame is None and response.status == 404:
             self._loads_404[response.url] = self._loads_404.get(response.url, 0) + 1
 
+    def forgive(self, status: int) -> None:
+        """A test makes requests fail with this status on purpose. The browser logs a console error for each one, a moment
+        after the response event, so the error is dropped when it arrives and not once at a time the test has guessed."""
+        self._forgiven.append(f"status of {status}")
+        self.problems[:] = [p for p in self.problems if f"status of {status}" not in p]
+
     def _on_console(self, message) -> None:
         if message.type == "error":
+            if any(marker in message.text for marker in self._forgiven):
+                return
             text = f"console {message.type}: {message.text}"
             self.problems.append(text)
             self._sources.append((text, (message.location or {}).get("url", "")))
@@ -237,6 +246,18 @@ def page_phone(browser) -> Iterator:
 @pytest.fixture
 def page_wide(browser) -> Iterator:
     yield from _page(browser, viewport=WIDE, device_scale_factor=1, color_scheme="light")
+
+
+def wait_for_items(page, items: list, count: int = 1, timeout_ms: int = 10_000) -> None:
+    """Wait until a list the test's own handlers fill (a held route, a request listener) has `count` entries.
+    Those handlers run on the Python side, a moment after the page has acted, so a read right after the page's own wait can
+    come first. This polls the list, with a deadline, and lets Playwright deliver its events between looks."""
+    waited = 0
+    while len(items) < count:
+        if waited >= timeout_ms:
+            raise AssertionError(f"waited {timeout_ms} ms for {count} entries, have {len(items)}: {items!r}")
+        page.wait_for_timeout(50)
+        waited += 50
 
 
 def shot(page, name: str) -> None:

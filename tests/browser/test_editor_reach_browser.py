@@ -108,9 +108,7 @@ def test_a_tap_on_a_script_line_while_the_caption_has_focus_selects_that_line(pa
     }""", marked)
     assert target, "a script line is visible while typing"
     page.touchscreen.tap(target["x"], target["y"])
-    page.wait_for_timeout(400)
-    now = page.locator("#script .cur").first.get_attribute("data-seq")
-    assert now == target["seq"], f"the tap was lost: the line {target['seq']} was tapped, the current line is {now} (was {marked})"
+    expect(page.locator("#script .cur").first).to_have_attribute("data-seq", target["seq"])      # a lost tap never arrives
 
 
 def test_the_typing_layout_comes_back_when_focus_leaves_by_keyboard(page_phone, app_url):
