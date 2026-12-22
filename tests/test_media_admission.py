@@ -449,19 +449,54 @@ def test_worst_admitted_combination_stays_under_the_gate_limit() -> None:
             seen = [m for name, kind, t, m in MEASURED if name == n and (kind == k or (k == "crop" and kind == "still")) and t == threads]
             assert seen, (n, k)
             meas[(n, k)] = max(seen)
+    placebo = ("2160pDV5", "still")        # the libplacebo chain on 2160p: measured 892 (598 + 294 decoded frames)
+    est[placebo] = admission.estimate_mb(facts_of("2160pHDR"), kind="still", threads=2, placebo=True)
+    meas[placebo] = 598 + 294
     budget, small = admission.DEFAULT_BUDGET_MB, admission.SMALL_JOB_MB
     worst_est = worst_meas = 0
     for count in (1, 2, 3):
         for combo in itertools.combinations_with_replacement(list(est), count):
             for order in set(itertools.permutations(combo)):
-                used = 0
+                used, whole = 0, False             # `whole`: a job holds the whole budget, so the reserve is off
                 for key in order:
                     w = est[key]
-                    if used + w > budget + (small if w <= small else 0):
+                    if used + w > budget + (small if w <= small and not whole else 0):
                         break
                     used += w
+                    whole = whole or w >= budget
                 else:
                     worst_est = max(worst_est, used)
                     worst_meas = max(worst_meas, sum(meas[k] for k in order))
     assert worst_est <= budget + small
     assert worst_meas <= 0.95 * _gate_limit_mib(), (worst_meas, worst_est)
+
+
+def test_a_placebo_render_is_estimated_from_the_measured_vulkan_peak() -> None:
+    """One 2160p frame through the software Vulkan chain peaked near 600 MB (decode not included, start-up
+    included). Decoder frames come on top: estimate = (BASE 90 + decoded frames of the 2160p 10-bit class at 2
+    threads, 294 + the Vulkan term 510) * SAFETY 1.2 = 1074 MB, which is raised to the whole budget: a 2160p placebo
+    job runs alone, because beside the 200 MB small-job reserve its real peak (892 + one small job of at most 167 =
+    1059 MB) is over the 1024 MiB the container gate allows for all FFmpeg processes together."""
+    f = facts_of("2160pHDR")
+    with_placebo = admission.estimate_mb(f, kind="still", threads=2, placebo=True)
+    without = admission.estimate_mb(f, kind="still", threads=2)
+    assert with_placebo == admission.DEFAULT_BUDGET_MB      # (90 + 294 + 510) * 1.2 = 1074, raised: runs alone
+    assert with_placebo > without
+    measured_peak_mb, decode_mb = 598, 294
+    assert with_placebo >= (measured_peak_mb + decode_mb) * 1.2 * 0.95
+    assert measured_peak_mb + decode_mb <= 0.95 * _gate_limit_mib()      # alone, under the gate's limit
+
+
+def test_a_small_placebo_render_is_estimated_from_its_own_size() -> None:
+    """The Vulkan peak follows the frame size: a 1080p frame measured 196 MB, 2160p 598. A 1080p Dolby Vision job is
+    not held to the 2160p figure, so it can run beside other jobs; it stays above its measurement plus decode."""
+    f = MediaFacts("m.mkv", 60_000, 1920, 1080, 24.0, "hevc", False, 1.0, "DV5", "fp")
+    got = admission.estimate_mb(f, kind="still", threads=4, placebo=True)
+    decode_mb = admission.frame_mb(1920, 1080, True) * (admission.POOL_FRAMES + admission.FRAMES_PER_THREAD * 4)
+    assert got >= (196 + decode_mb) * 1.2
+    assert got < admission.DEFAULT_BUDGET_MB / 2
+
+
+def test_placebo_changes_nothing_for_a_crop_or_for_other_estimates() -> None:
+    f = facts_of("2160pHDR")
+    assert admission.estimate_mb(f, kind="crop", threads=2, placebo=True) == admission.estimate_mb(f, kind="crop", threads=2)

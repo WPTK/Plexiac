@@ -101,3 +101,13 @@ def test_the_image_job_scans_the_built_image_and_fails_on_fixable_serious_findin
     assert report and "--exit-code 0" in report.group(0) and "--ignore-unfixed" not in report.group(0)
     assert "continue-on-error" not in job
     assert re.search(r"upload-artifact@[^\n]+\n\s+if: always\(\)", job), "the full report is kept even when the scan fails"
+
+
+def test_the_image_ships_one_software_vulkan_driver_and_holds_it_to_two_threads() -> None:
+    """The Dolby Vision tone-mapping filter needs a Vulkan device. The image carries the software one only (the hardware
+    drivers would add about 70 MB that nothing uses), and the driver would otherwise start a thread for every processor
+    the host shows, whatever the container's own limit."""
+    shipped = (ROOT / "Dockerfile").read_text(encoding="utf-8").rsplit("\nFROM ", 1)[1]
+    assert "mesa-vulkan-drivers" in shipped
+    assert "grep -v '^lvp_icd.json$' | xargs -r rm -f" in shipped, "the other drivers' entries are not removed"
+    assert "LP_NUM_THREADS=2" in shipped

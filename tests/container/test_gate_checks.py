@@ -540,3 +540,43 @@ def test_small_behind_large_fails_when_some_thumbnails_answered_after_the_render
     g.small_behind_large()
     assert g.c["small_behind_large_ran"]["ok"] is False
     assert "only 7 of 12" in g.c["small_behind_large_ran"]["detail"]
+
+
+# ---- the image's Vulkan device: the Dolby Vision tone-mapping path must be usable inside the container ----------------------
+
+def _limits_answers(g, monkeypatch, answers):
+    """Make the limits endpoint give these `dv5_placebo` values in turn (the last one repeats), and waiting cost nothing."""
+    asked = []
+
+    def get(path, **kw):
+        assert path == "/api/media/limits"
+        asked.append(path)
+        value = answers[min(len(asked), len(answers)) - 1]
+        return 200, {}, json.dumps({"runner": {"workers": 2}, "dv5_placebo": value}).encode(), 0.01
+    monkeypatch.setattr(g, "get", get)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    return asked
+
+
+def test_the_gate_passes_the_vulkan_check_when_the_self_test_has_passed(make_gate, monkeypatch):
+    g = make_gate()
+    _limits_answers(g, monkeypatch, [True])
+    g.limits()
+    assert g.c["vulkan_tone_mapping_usable"]["ok"] is True
+
+
+def test_the_gate_waits_for_a_self_test_that_is_still_running(make_gate, monkeypatch):
+    g = make_gate()
+    asked = _limits_answers(g, monkeypatch, [False, False, True])       # the self-test runs in the background at start
+    g.limits()
+    assert g.c["vulkan_tone_mapping_usable"]["ok"] is True and len(asked) == 3
+
+
+def test_the_gate_fails_an_image_whose_vulkan_self_test_never_passes(make_gate, gate, monkeypatch):
+    g = make_gate()
+    monkeypatch.setattr(gate, "VULKAN_WAIT_S", 0.05)
+    _limits_answers(g, monkeypatch, [False])
+    g.limits()
+    assert g.c["vulkan_tone_mapping_usable"]["ok"] is False
+    assert "no usable Vulkan device" in g.c["vulkan_tone_mapping_usable"]["detail"]
+    assert "vulkan_tone_mapping_usable" in gate.CHECKS              # so a run that never reached the check fails too

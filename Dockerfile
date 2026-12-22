@@ -12,10 +12,17 @@ ENV PLEXIAC_VERSION=${PLEXIAC_VERSION} \
     PLEXIAC_DATA_DIR=/data \
     PLEXIAC_MEDIA_ROOT=/media \
     PYTHONUNBUFFERED=1 \
-    PYTHONDONTWRITEBYTECODE=1
+    PYTHONDONTWRITEBYTECODE=1 \
+    LP_NUM_THREADS=2
+# mesa-vulkan-drivers gives FFmpeg's libplacebo filter a Vulkan device (Dolby Vision profile 5 colour). Only the software
+# driver is kept: the hardware ones are about 70 MB that a container without a graphics card cannot use. LP_NUM_THREADS
+# above holds that driver to two threads; left alone it starts one for every processor the host shows.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg tini \
+    && apt-get install -y --no-install-recommends ffmpeg tini mesa-vulkan-drivers \
     && rm -rf /var/lib/apt/lists/* \
+    && (cd /usr/lib/*-linux-gnu && rm -f libvulkan_intel.so libvulkan_intel_hasvk.so libvulkan_radeon.so \
+        libvulkan_nouveau.so libvulkan_virtio.so libvulkan_gfxstream.so) \
+    && (cd /usr/share/vulkan/icd.d && ls | grep -v '^lvp_icd.json$' | xargs -r rm -f) \
     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin plexiac \
     && mkdir -p /data /media && chown plexiac:plexiac /data \
     # The app installs nothing at run time, so the installer and the libraries bundled inside it do not ship.

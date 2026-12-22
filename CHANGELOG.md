@@ -8,6 +8,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- The Status page says which colour path Dolby Vision profile 5 titles use.
 - Captions draw Arabic, Hebrew and monochrome emoji with real glyphs, in the right reading order.
 - Captions can use font files you put in a `fonts` folder inside the data folder, so Chinese, Japanese, Korean and
   other scripts can be drawn. The editor says which caption characters no font can draw.
@@ -26,6 +27,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
+- Dolby Vision profile 5 pictures and clips go through FFmpeg's Vulkan tone-mapping filter. The image now carries a
+  software Vulkan device for it (about 12 MB). Where no device works, the earlier conversion is used as before.
 - Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
   vocabulary.
 - Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
@@ -58,6 +61,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Maintenance
 
+- The container gate fails an image whose Vulkan tone-mapping self-test does not pass.
 - Property tests check search, cue lookup, typo correction and subtitle parsing against simple reference answers, and
   send generated input to every route.
 - The real-library check retries a black first picture at the next spoken line, reports the first picture of each
