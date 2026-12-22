@@ -65,8 +65,8 @@ def test_a_reader_added_to_the_table_can_be_switched_on(con, monkeypatch):
         settings.set(con, "read_pictures", True)
 
 
-def test_the_table_holds_the_embedded_reader_and_the_optional_readers_this_version_has():
-    assert set(readers.READERS) == {"embedded", "captions", "speech"}
+def test_the_table_holds_the_embedded_reader():
+    assert set(readers.READERS) == {"embedded"}          # the fixture above takes the optional readers out for this file
 
 
 # ---- what sync decides --------------------------------------------------------------------------------------------
