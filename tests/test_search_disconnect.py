@@ -77,7 +77,7 @@ class KeyStroker:
 
     def lines(self, text, item_id, *, stop=None, **_):
         self.search(text, {}, stop=stop)
-        return {"mode": "none", "used_text": "", "total": 0, "lines": []}
+        return {"mode": "none", "used_text": "", "total": 0, "lines": [], "incomplete": True}
 
 
 async def call(app, path, query, headers, gone: threading.Event):
@@ -193,5 +193,20 @@ async def test_the_real_searcher_gives_up_on_every_route_when_the_typing_budget_
     assert page.status_code == 200 and MISSING in " ".join(words(page.text))
     sheet = await site.get("/search/filter", params={"q": q, "prefix": "1", "fragment": "1"})
     assert sheet.status_code == 200 and "could not" not in sheet.text.lower()
+    assert " ".join(words(sheet.text)).count(MISSING) == 1
     lines = await site.get("/search", params={"q": q, "prefix": "1", "item": "1"}, headers=HX)
-    assert lines.status_code == 200
+    assert lines.status_code == 200 and " ".join(words(lines.text)).count(MISSING) == 1
+
+
+async def test_the_filter_sheet_and_a_title_s_lines_of_a_complete_answer_do_not_say_it(site):  # noqa: F811
+    sheet = await site.get("/search/filter", params={"q": ROBOT, "prefix": "1", "fragment": "1"})
+    lines = await site.get("/search", params={"q": ROBOT, "prefix": "1", "item": "1"}, headers=HX)
+    assert MISSING not in sheet.text and MISSING not in lines.text
+
+
+async def test_a_cut_short_filter_sheet_and_lines_page_say_so_from_the_searcher_flag(site):  # noqa: F811
+    site.app.state.searcher = KeyStroker(ceiling=0.0)
+    sheet = await site.get("/search/filter", params={"q": ROBOT, "fragment": "1"})
+    lines = await site.get("/search", params={"q": ROBOT, "item": "1"}, headers=HX)
+    assert " ".join(words(sheet.text)).count(MISSING) == 1
+    assert " ".join(words(lines.text)).count(MISSING) == 1

@@ -14,6 +14,7 @@ from plexiac.index import sqlite_engine
 from plexiac.index.engine import NEAR_BUDGET_SUBMIT_S, NEAR_BUDGET_TYPING_S, Stop
 from plexiac.index.search import Searcher
 from plexiac.index.sqlite_engine import SqliteTextIndex
+from plexiac.web.threads import ThreadConnections
 from test_index_near_cap import N_ITEMS, _three_word_items, corpus  # noqa: F401  (corpus is a fixture)
 from test_index_support import add_item, add_library, index, say
 
@@ -132,40 +133,38 @@ def test_a_cancelled_search_that_found_some_returns_only_real_matches(con):
 class _SlowNear:
     """An engine whose near match works in 10 ms steps and gives up when its Stop expires; counts live callers."""
 
-    def __init__(self, inner):
-        self._inner, self.live, self.peak = inner, 0, 0
-        self._lock = threading.Lock()
+    def __init__(self, inner, tally=None):
+        self._inner = inner
+        self._tally = tally if tally is not None else self
+        if tally is None:
+            self.live, self.peak, self._lock = 0, 0, threading.Lock()
 
     def __getattr__(self, name):
         return getattr(self._inner, name)
 
     def match_near(self, words, distance, stop=None):
-        with self._lock:
-            self.live += 1
-            self.peak = max(self.peak, self.live)
+        t = self._tally
+        with t._lock:
+            t.live += 1
+            t.peak = max(t.peak, t.live)
         try:
             end = time.monotonic() + 5
             while time.monotonic() < end and not (stop and stop.expired()):
                 time.sleep(0.01)
             return np.empty(0, np.int64), np.empty(0, np.float32), not (stop and stop.expired())
         finally:
-            with self._lock:
-                self.live -= 1
+            with t._lock:
+                t.live -= 1
 
 
 def test_typing_a_ten_word_line_holds_one_live_worker_and_at_most_one_finishing(con, tmp_path):
     """Each keystroke's request is cancelled when the next one starts (as the web layer's watcher does): at any moment
     one near computation is live plus at most one still finishing its current 10 ms step."""
-    slow = _SlowNear(SqliteTextIndex(con))
-    local, opened = threading.local(), []
-
-    def reader():
-        if not hasattr(local, "con"):
-            local.con = db.open_database(tmp_path / "plexiac.db")
-            opened.append(local.con)
-        return local.con
-
-    searcher = Searcher(con, slow, connections=reader, engine_factory=lambda _c: slow)
+    tally = _SlowNear(SqliteTextIndex(con))        # only carries the counters; every thread gets its own engine
+    readers = ThreadConnections(lambda: db.connect(tmp_path / "plexiac.db", readonly=True))
+    searcher = Searcher(con, tally, connections=readers.get,
+                        engine_factory=lambda c: _SlowNear(SqliteTextIndex(c), tally))
+    slow = tally
     words = ["zqa", "zqb", "zqc", "zqd", "zqe", "zqf", "zqg", "zqh", "zqi", "zqj"]
     stops = [Stop(cancel=threading.Event()) for _ in words]
     threads = []
@@ -184,5 +183,15 @@ def test_typing_a_ten_word_line_holds_one_live_worker_and_at_most_one_finishing(
     stops[-1].cancel.set()
     threads[-1].join(5)
     assert slow.live == 0
-    for c in opened:
-        c.close()
+    readers.close_all()
+
+
+def test_a_cancelled_request_s_near_search_returns_early_through_the_real_searcher(con):
+    """The cancel event reaches the engine through `Searcher.search`: the request ends after at most two transcript
+    reads (the 5,000-candidate answer would take them all) and says it may be missing results."""
+    _three_word_items(con, sqlite_engine.READ_BATCH + 100, "alpha beta", "gamma", pause_ms={1: 20_000})
+    cancel = threading.Event()
+    wrapped = _EachTranscriptRead(con, cancel.set)
+    result = Searcher(con, SqliteTextIndex(wrapped)).search("alpha beta gamma", {}, stop=Stop(cancel=cancel))
+    assert result.incomplete is True and result.total_items == 0
+    assert wrapped.rows <= 2

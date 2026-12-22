@@ -302,6 +302,7 @@ def _lines_view(request: Request, view: dict, q: str, item_id: int, page: int, s
     label = _title_label(item)
     view.update(mode="lines", hits=cells, total=found["total"], shown=start + len(cells), item_label=label,
                 chips=[_chip(label, _link(request, q, view["filters"], exact=1 if exact_param else None))])
+    view["incomplete"] = found["incomplete"]
     view["has_more"] = bool(cells) and start + len(cells) < found["total"]
     view["next_url"] = _link(request, q, {}, page=page + 1, exact=1 if exact_param else None, item=item_id)
     view["count"] = f"{view['shown']:,} of {found['total']:,}"
@@ -450,7 +451,8 @@ async def filter_page(request: Request) -> Response:
     ctx = {"q": q, "kind": kind, "chosen": chosen, "others": others, "unit": counts["unit"], "totals": totals,
            "titles": counts["titles"], "shown": shown, "back": _link(request, q, filters),
            "exact": exact_param, "title": "Filter", "failed": counts.get("failed", False),
-           "cut": counts.get("cut", False), "limit": counts.get("limit", 0)}
+           "cut": counts.get("cut", False), "limit": counts.get("limit", 0),
+           "incomplete": counts.get("incomplete", False)}
     fragment = _is_fragment(request) or request.query_params.get("fragment") in ("1", "true")
     if fragment:
         return _vary(render(request, "_filter.html", page=False, **ctx))
