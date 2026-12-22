@@ -39,6 +39,10 @@ BASE_MB = 90                      # a process with nothing decoded yet: librarie
 POOL_FRAMES = 7.6                 # decoded frames held whatever the thread count (reference pictures, output queue)
 FRAMES_PER_THREAD = 2.4           # frame threading keeps about this many more decoded frames per thread
 TONEMAP_MB = 30                   # float buffers of the tone-map chain (it runs after the scale-down)
+PLACEBO_MB = 510                  # the libplacebo chain on the software Vulkan device replaces TONEMAP_MB. One 2160p
+                                  # frame through it peaked near 600 MB with start-up and without a decoder; less the
+                                  # 90 of BASE_MB that is 510. Flat, not scaled by the output size (shortcut: the
+                                  # worst case for every size; scale it when a real run shows small outputs are far under)
 CLIP_MB = 25                      # an encode: encoder lookahead, overlay and frame-rate buffers
 DEINTERLACE_FRAMES = 3            # bwdif keeps the previous, current and next frame
 SAFETY = 1.2                      # the model is fitted to measurements; estimates must not fall below them
@@ -75,12 +79,16 @@ def frame_mb(width: int, height: int, ten_bit: bool) -> float:
     return width * height * 1.5 * (2 if ten_bit else 1) / 2**20
 
 
-def estimate_mb(f: MediaFacts, *, kind: str, threads: int) -> int:
+def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False) -> int:
     """Peak resident megabytes of one FFmpeg process for `f`, over-estimated on purpose. The one place that knows.
 
     `kind` is "still" (one frame), "crop" (one keyframe) or "clip" (an encode, either GIF pass). Bit depth is not
     in `MediaFacts`: every HDR and Dolby Vision class is 10-bit, and so are HEVC, AV1 and VP9 files that say SDR
     (most 2160p SDR remuxes are; a real 2160p SDR file peaked 30% above the 8-bit estimate).
+
+    `placebo` is true when the libplacebo filter is in the chain: it replaces the tone-map term. For a 2160p
+    10-bit file at 2 threads: (90 + 23.7 * (7.6 + 2.4 * 2) + 510) * 1.2 = 1074, under DEFAULT_BUDGET_MB, so a
+    placebo job is admitted alone-ish and never clamped; real peak about 600 + 294 decoded frames.
     """
     ten_bit = f.hdr != "SDR" or f.codec in TEN_BIT_LIKELY or _unknown_size(f)   # unknown: the largest class
     frame = frame_mb(*frame_size(f), ten_bit)
@@ -88,7 +96,7 @@ def estimate_mb(f: MediaFacts, *, kind: str, threads: int) -> int:
     if f.interlaced:
         total += DEINTERLACE_FRAMES * frame
     if (f.hdr in chains.TONEMAPPED or f.hdr == "DV5") and kind != "crop":
-        total += TONEMAP_MB
+        total += PLACEBO_MB if placebo else TONEMAP_MB
     if kind == "clip":
         total += CLIP_MB
     return math.ceil(total * SAFETY)

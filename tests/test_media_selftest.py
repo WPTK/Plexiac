@@ -28,6 +28,9 @@ async def test_usable_when_the_render_succeeds() -> None:
     args, kwargs = runner.calls[0]
     assert "lavfi" in args and "-frames:v" in args and any("libplacebo" in a for a in args)
     assert kwargs["timeout_s"] <= 30                      # a short timeout: this runs at startup
+    at = args.index("-init_hw_device")
+    assert args[at:at + 4] == ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]
+    assert args.index("vulkan=vk") < args.index("-i")     # the filter finds a software device only if the command made it
 
 
 @pytest.mark.parametrize("error", [FFmpegError(1, "no Vulkan device", []), FFmpegError(-1, "timed out", []),
@@ -56,3 +59,34 @@ class TestWithFFmpeg:
 
         await Runner(workers=1).run(["-f", "lavfi", "-i", "color=c=black:s=16x16:d=0.1", "-f", "null", "-"],
                                     weight_mb=10, timeout_s=20, on_start=boom)
+
+
+async def test_the_answer_is_asked_once_and_kept(monkeypatch) -> None:
+    """A machine with no Vulkan device pays for the self-test once, at start; every request after it takes the
+    fallback path with no extra FFmpeg start."""
+    import types
+
+    from plexiac.web import media_wiring
+    runner = Scripted(FFmpegError(1, "no Vulkan device", []))
+    app = types.SimpleNamespace(state=types.SimpleNamespace(media=types.SimpleNamespace(dv5_placebo=False)))
+    monkeypatch.setattr(media_wiring.dataclasses, "replace", lambda obj, **kw: types.SimpleNamespace(**{**vars(obj), **kw}))
+    await media_wiring._probe_vulkan(app, runner)
+    assert app.state.media.dv5_placebo is False and len(runner.calls) == 1
+
+
+def _vulkan_device_present() -> bool:
+    import subprocess
+    if shutil.which("ffmpeg") is None:
+        return False
+    try:
+        done = subprocess.run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-init_hw_device", "vulkan=vk",
+                               "-f", "lavfi", "-i", "nullsrc=s=16x16", "-frames:v", "1", "-f", "null", "-"],
+                              capture_output=True, timeout=30, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return done.returncode == 0
+
+
+@pytest.mark.skipif(not _vulkan_device_present(), reason="no Vulkan device here; the container job runs this one")
+async def test_a_real_vulkan_device_says_usable() -> None:
+    assert await selftest.dv5_placebo_usable(Runner(workers=1)) is True

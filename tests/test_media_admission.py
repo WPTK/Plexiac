@@ -465,3 +465,26 @@ def test_worst_admitted_combination_stays_under_the_gate_limit() -> None:
                     worst_meas = max(worst_meas, sum(meas[k] for k in order))
     assert worst_est <= budget + small
     assert worst_meas <= 0.95 * _gate_limit_mib(), (worst_meas, worst_est)
+
+
+def test_a_placebo_render_is_estimated_from_the_measured_vulkan_peak() -> None:
+    """One 2160p frame through the software Vulkan chain peaked near 600 MB (decode not included, start-up
+    included). Decoder frames come on top: estimate = (BASE 90 + decoded frames of the 2160p 10-bit class at 2
+    threads, 294 + PLACEBO_MB 510) * SAFETY 1.2 = 1074 MB. That fits the 1100 budget, so a placebo job is never
+    clamped and never starved, and the 200 MB small-job reserve beside it still keeps the sum of real peaks
+    (about 600 + 294 + one small job of at most 167 = 1061 MB) under the 2 GB container with the app's own memory."""
+    f = facts_of("2160pHDR")
+    with_placebo = admission.estimate_mb(f, kind="still", threads=2, placebo=True)
+    without = admission.estimate_mb(f, kind="still", threads=2)
+    assert with_placebo == 1074
+    assert with_placebo > without
+    assert with_placebo <= admission.DEFAULT_BUDGET_MB
+    measured_peak_mb, decode_mb = 598, 294
+    assert with_placebo >= (measured_peak_mb + decode_mb) * 1.2 * 0.95
+    small_peak_mb, app_idle_mb = 167, 512
+    assert measured_peak_mb + decode_mb + small_peak_mb + app_idle_mb <= 2048
+
+
+def test_placebo_changes_nothing_for_a_crop_or_for_other_estimates() -> None:
+    f = facts_of("2160pHDR")
+    assert admission.estimate_mb(f, kind="crop", threads=2, placebo=True) == admission.estimate_mb(f, kind="crop", threads=2)

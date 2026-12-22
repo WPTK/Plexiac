@@ -177,11 +177,16 @@ def still_cmd(f, t_ms, out: str, *, height, crop, accurate=True, tonemap="hable"
   `zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap=<curve>:desat=0,zscale=t=bt709:m=bt709:r=tv,format=yuv420p`.
 - **Dolby Vision profile 5 (`DV5`):** when `dv5_placebo` is true, the libplacebo chain
   (`libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:format=yuv420p`, software
-  Vulkan). The caller tries it with a longer timeout and, on any failure, retries with the plain tone-mapping
-  chain and marks the result `approximate_colour`. Whether the software Vulkan path is usable is decided once
-  at startup by `media/selftest.py` (`async def dv5_placebo_usable(runner) -> bool`: a one-frame libplacebo render of
-  a generated source with a short timeout; any failure means False) and stored on the context as `dv5_placebo`.
-  `frames.py` and `clip.py` own the placebo-then-plain retry; a render that took the plain chain is approximate.
+  Vulkan). The filter finds a software device only when the command creates it, so every command that uses the filter
+  (the still, each clip pass and the self-test) carries `-init_hw_device vulkan=vk -filter_hw_device vk`
+  (`chains.VULKAN_DEVICE`, from `chains.device_args`, written after `-threads N` and before the guard's pair and `-i`).
+  The caller tries it with a longer timeout and, on any failure, retries with no tone mapping and marks the result
+  `approximate_colour`; without the device the commands are unchanged. Whether the software Vulkan path is usable is
+  decided once at startup by `media/selftest.py` (`async def dv5_placebo_usable(runner) -> bool`: a one-frame
+  libplacebo render of a generated source with a short timeout; any failure means False) and stored on the context as
+  `dv5_placebo`; the Status page shows which path is in use. A render through the filter is estimated with
+  `admission.PLACEBO_MB` in place of `TONEMAP_MB` (a 2160p frame peaked near 600 MB, so it is admitted nearly alone).
+  `frames.py` and `clip.py` own the retry; a render without the filter is approximate.
 - The functions are pure: same inputs, same argument list. Table-test them.
 
 ## `media/cache.py` : bounded disk cache
