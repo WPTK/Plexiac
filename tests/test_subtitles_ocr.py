@@ -420,6 +420,13 @@ async def test_frames_pair_with_their_showinfo_lines_and_time_is_read_in_microse
         (1_500_000, 2, 2, bytes([1, 2, 3, 4])), (4_294_967_295_000, 2, 2, bytes([5, 6, 7, 8]))]
 
 
+async def test_a_showinfo_line_that_cannot_be_read_is_an_error_and_not_an_endless_wait(monkeypatch):
+    bad = "[Parsed_showinfo_6 @ 0x55d] n: 0 pts: soon pts_time:4.29497 duration: 1 s:2x2 i:P"
+    with pytest.raises(ExtractError, match="showinfo"):
+        async with asyncio.timeout(5):
+            await frames_from(monkeypatch, FakeFfmpeg([bad], bytes([1, 2, 3, 4])))
+
+
 async def test_a_picture_cut_short_or_a_failed_exit_is_an_error_and_the_process_is_stopped(monkeypatch):
     proc = FakeFfmpeg([showinfo(0, "0", 2, 2)], bytes([1, 2]))
     with pytest.raises(ExtractError, match="middle of a picture"):

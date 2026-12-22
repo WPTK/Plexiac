@@ -38,7 +38,10 @@ SMALL_FRAME = 720                # a canvas shorter than this (DVD) is enlarged 
 NO_END_US = 4_000_000 * 1_000_000   # FFmpeg ends the last PGS event at 4294967295000 us: that means "no end"
 FIXED_US = 4_000_000             # the length given to a cue with no end
 GRAPH = ("format=yuva444p,extractplanes=y+a[y][a];[y][a]blend=all_expr=A*B/255,negate,format=gray,showinfo")
-_SHOWINFO = re.compile(r"pts_time:\s*(-?[\d.]+).*?\bs:(\d+)x(\d+)")
+# `pts:` is in the link time base. Sub2video frames carry a 1/1000000 base (whole microseconds), unlike `pts_time:`,
+# which is rounded text ("4.29497e+06") and cannot give microseconds back.
+# shortcut: the base is assumed, not read from the line; check it in the container gate with a real file.
+_SHOWINFO = re.compile(r"\bpts:\s*(-?\d+)\b.*?\bs:(\d+)x(\d+)")
 # A lone pipe where a capital I belongs ("| gotta go", "| can't"): three of the three mistakes measured on a DVD sample.
 _LONE_PIPE = re.compile(r"(?<!\S)\|(?=$|\s|['’])")
 
@@ -80,14 +83,17 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
     tail: deque[str] = deque(maxlen=4)
 
     async def pump() -> None:
-        async for raw in proc.stderr:
-            line = raw.decode(errors="replace")
-            found = _SHOWINFO.search(line) if "Parsed_showinfo" in line else None
-            if found:
-                infos.put_nowait((int(found[1]), int(found[2]), int(found[3])))
-            else:
-                tail.append(line.strip())
-        infos.put_nowait(None)
+        try:
+            async for raw in proc.stderr:
+                line = raw.decode(errors="replace")
+                if "Parsed_showinfo" not in line:
+                    tail.append(line.strip())
+                elif found := _SHOWINFO.search(line):
+                    infos.put_nowait((int(found[1]), int(found[2]), int(found[3])))
+                else:
+                    raise ExtractError(f"could not read a showinfo line: {line.strip()[:120]}")
+        finally:
+            infos.put_nowait(None)   # the consumer always wakes, whatever ended the loop
 
     pumping = asyncio.create_task(pump())
     try:
@@ -98,6 +104,8 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
             except asyncio.IncompleteReadError as exc:
                 raise ExtractError("ffmpeg stopped in the middle of a picture") from exc
             yield Frame(pts, width, height, gray)
+        if pumping.done() and not pumping.cancelled() and (err := pumping.exception()):
+            raise err
         if await proc.wait() != 0:
             raise ExtractError(f"ffmpeg exited with {proc.returncode}: {' '.join(tail)[-300:]}")
     finally:
