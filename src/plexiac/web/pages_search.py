@@ -232,7 +232,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
         view["state"] = "empty"
         return view
     if item_id is not None and q:
-        return _lines_view(request, view, q, item_id, page, size, first, prefix, exact, exact_param)
+        return _lines_view(request, view, q, item_id, page, size, first, prefix, exact, exact_param, stop)
     try:
         res = _search(request, q, prefix, first, size, exact, stop)
     except api.ApiError as e:
@@ -281,7 +281,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
 
 
 def _lines_view(request: Request, view: dict, q: str, item_id: int, page: int, size: int, first: int, prefix: bool,
-                exact: bool, exact_param: bool) -> dict:
+                exact: bool, exact_param: bool, stop: Stop | None = None) -> dict:
     """Every matching line of one title, one cell per line."""
     try:
         item = api.item(request, item_id)
@@ -290,7 +290,8 @@ def _lines_view(request: Request, view: dict, q: str, item_id: int, page: int, s
         return view
     start = (first - 1) * PAGE_SIZE
     try:
-        found = request.app.state.searcher.lines(q, item_id, prefix=prefix, exact=exact, limit=start + size)
+        found = request.app.state.searcher.lines(q, item_id, prefix=prefix, exact=exact, limit=start + size,
+                                                     stop=stop)
     except Exception:
         log.exception("listing the lines failed")
         view.update(state="error", message="The search failed.")
@@ -438,7 +439,9 @@ async def filter_page(request: Request) -> Response:
         filters = {}
     prefix = request.query_params.get("prefix") in ("1", "true")
     exact = exact_param or _quoted(q)
-    counts = await run_in_threadpool(_title_counts, request, q, filters, prefix, exact)
+    cancel = threading.Event()
+    counts = await run_unless_gone(request, cancel, _title_counts, request, q, filters, prefix, exact,
+                                   _stop_for(request, cancel))
     kind = (filters.get("kind") or [""])[0]
     chosen = set(filters.get("title", []))
     others = [(f"f.{k}", v) for k, vs in filters.items() if k not in ("kind", "title") for v in vs]
@@ -454,11 +457,12 @@ async def filter_page(request: Request) -> Response:
     return _vary(render(request, "filter.html", page=True, **ctx))
 
 
-def _title_counts(request: Request, q: str, filters: dict[str, list[str]], prefix: bool, exact: bool) -> dict:
+def _title_counts(request: Request, q: str, filters: dict[str, list[str]], prefix: bool, exact: bool,
+                  stop: Stop | None = None) -> dict:
     try:
         if not request.app.state.search_ready.is_set():
             raise RuntimeError("search is not ready")
-        return request.app.state.searcher.title_counts(q, filters, prefix=prefix, exact=exact)
+        return request.app.state.searcher.title_counts(q, filters, prefix=prefix, exact=exact, stop=stop)
     except Exception:
         log.exception("could not list the titles")
         return {"unit": "lines", "titles": [], "totals": {"all": 0, "movie": 0, "episode": 0}, "failed": True}
