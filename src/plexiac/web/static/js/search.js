@@ -35,6 +35,20 @@ let appendFrom = null;     // how many cells were on the page when "Show more" w
 // it again, keeping this variable as it was; `pageshow` fires for every way a page becomes current (load, reload, cache
 // restore), and whatever entry the person comes back to is settled, so it settles the state each time.
 let settled = true;
+// Did this page open from the start page? The app's own pages send no Referer (Referrer-Policy: no-referrer, which also hides
+// the address of every other history entry from the Navigation API), but the start page asks for same-origin, so a search
+// begun there arrives with it. `loadIndex` is where this page sits in the history; once the person types, a new entry is
+// pushed above it and the page below is a search, not the start page.
+const entryIndex = () => { try { return window.navigation?.currentEntry?.index ?? null; } catch { return null; } };
+const loadIndex = entryIndex();
+const cameFromStart = (() => {
+  try {
+    const from = new URL(document.referrer);
+    const home = new URL($(".bar .home")?.href ?? "/", location.href);
+    return from.origin === home.origin && from.pathname === home.pathname && !from.search;
+  } catch { return false; }
+})();
+
 window.addEventListener("pageshow", () => { settled = true; });
 const kinds = new WeakMap();   // request config -> "typing" | "more" | "settled"
 const cells = () => [...document.querySelectorAll("#wall > .hit")];
@@ -65,7 +79,11 @@ if (field() && results()) {
     if (elt?.matches?.("[data-search-input]") && !elt.value.trim() && !$("#search-form input[name^='f.'], #search-form input[name='item']")) {
       event.preventDefault();
       leaving();
-      location.replace($(".bar .home")?.href ?? "/");
+      // A search that began on the start page has that page directly below it: go back to it, so one more Back press
+      // leaves it (replacing the entry would leave two copies of the start page). Anything else below, or a browser that
+      // cannot say where in the history this entry sits, keeps the old way: the entry is replaced.
+      if (cameFromStart && loadIndex !== null && entryIndex() === loadIndex) history.back();
+      else location.replace($(".bar .home")?.href ?? "/");
       return;
     }
     const target = event.detail.target;

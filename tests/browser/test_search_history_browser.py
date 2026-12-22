@@ -181,6 +181,81 @@ def test_a_settled_search_is_one_entry_and_back_steps_over_searches(page_wide, a
     assert hist(page) == start + 2
 
 
+NO_NAVIGATION_API = "Object.defineProperty(window, 'navigation', { value: undefined, configurable: true });"
+
+
+def search_from_start(page, app_url: str, text: str = "harbor") -> int:
+    """A page before the start page, the start page, then a search by Enter. Returns the history length on the start page."""
+    page.goto(app_url + "/search?q=kidding")
+    page.goto(app_url + "/")
+    start = hist(page)
+    page.locator("#q").click()
+    page.keyboard.type(text, delay=0)
+    page.keyboard.press("Enter")
+    at_query(page, text)                              # the results page is loaded and drawn, not only addressed
+    return start
+
+
+def empty_the_box(page) -> None:
+    page.locator("#q").fill("")
+    page.wait_for_function("() => location.pathname === '/' && document.querySelector('#q').value === ''")
+    page.locator(".start h1").wait_for(state="visible")
+
+
+@pytest.mark.chromium_only("the Navigation API that names the page below is not in the WebKit CI runs")
+def test_emptying_the_box_after_a_search_from_start_needs_one_back(page_wide, app_url):
+    page = page_wide
+    start = search_from_start(page, app_url)
+    assert page.evaluate("typeof window.navigation") == "object", "the engine in use has the Navigation API"
+    empty_the_box(page)
+    assert hist(page) == start + 1, "the start page is the entry below; going back to it is not a new entry"
+    page.go_back()
+    at_query(page, "kidding")                            # one press of Back leaves the start page for the page before it
+
+
+def test_without_the_navigation_api_emptying_the_box_keeps_today_s_two_presses(page_wide, app_url):
+    """WebKit has no Navigation API in the CI version, so the page cannot read the entry below: it replaces the entry,
+    as before. The API is hidden here so the same answer is proven under Chromium too."""
+    page = page_wide
+    page.add_init_script(NO_NAVIGATION_API)
+    search_from_start(page, app_url)
+    assert page.evaluate("typeof window.navigation") == "undefined"
+    empty_the_box(page)
+    page.go_back()
+    page.wait_for_function("() => location.pathname === '/' && !location.search")      # still the start page: it is below twice
+    page.locator(".start h1").wait_for(state="visible")
+    page.go_back()
+    at_query(page, "kidding")
+
+
+@pytest.mark.chromium_only("the Navigation API tells the page whether it was typed on since it opened")
+def test_emptying_the_box_after_typing_more_replaces_the_entry_as_before(page_wide, app_url):
+    """Once the person has typed on the results page a new entry sits above the first one: the page below is a search,
+    not the start page, so it must not be walked back to."""
+    page = page_wide
+    start = search_from_start(page, app_url)
+    page.locator("#q").fill("")
+    page.keyboard.type("glove", delay=20)
+    at_query(page, "glove")
+    assert hist(page) == start + 2
+    empty_the_box(page)
+    assert hist(page) == start + 2, "the typed entry was replaced by the start page"
+    page.go_back()
+    at_query(page, "harbor")
+
+
+def test_emptying_the_box_on_a_results_page_with_no_start_below_lands_on_start(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=kidding")
+    page.goto(app_url + "/search?q=harbor")           # a bookmarked or shared results page: what is below is another search
+    at_query(page, "harbor")
+    start = hist(page)
+    empty_the_box(page)
+    assert hist(page) == start, "the entry was replaced, none added"
+    page.go_back()
+    at_query(page, "kidding")
+
+
 def test_a_new_search_with_the_same_count_is_still_announced(page_wide, app_url):
     """"the" and "THE" are two searches (two addresses) with the same words on the screen; the second answer must reach
     the live region too."""
