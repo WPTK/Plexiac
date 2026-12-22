@@ -38,6 +38,11 @@ dist/
 build/
 *.egg-info/
 
+# Test and nightly output
+.hypothesis/
+soak-out/
+fuzz-out/
+
 # Other toolchains
 node_modules/
 target/
