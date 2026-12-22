@@ -42,6 +42,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - CI audits the Python dependencies and scans the built image for known vulnerabilities, and fails on a high or
   critical finding that has a fix. An accepted finding needs a reason and a last day.
 - Adding a search to history no longer makes a throwaway copy of the whole page.
+- The browser tests wait for the page to change before they read it, everywhere: 43 places read too early once the
+  files ran side by side. A console error now names the request that failed.
 
 ## 2026.12.21.0135ec44d2ba (2026-12-21)
 

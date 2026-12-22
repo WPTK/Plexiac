@@ -358,6 +358,34 @@ def test_the_caption_becomes_the_words_of_the_lines_inside_unless_the_person_typ
 
 # --- Make GIF ---------------------------------------------------------------------------------------------------------------
 
+def hold_clip(page):
+    """Hold every /api/clip request until the returned function is called, so the page stays in its 'making' state while the
+    test reads it. A request that reaches the handler after the release goes straight on."""
+    held: list = []
+    state = {"open": False}
+
+    def handler(route) -> None:
+        if state["open"]:
+            route.continue_()
+        else:
+            held.append(route)
+
+    page.route("**/api/clip", handler)
+
+    def release() -> None:
+        state["open"] = True
+        for route in held:
+            with contextlib.suppress(Exception):
+                route.continue_()
+        held.clear()
+    return release
+
+
+def wait_for_made_image(page) -> None:
+    """The made GIF is on screen: a blob image that has loaded."""
+    page.wait_for_function("() => { const i = document.getElementById('made'); return i.src.startsWith('blob:') && i.complete && i.naturalWidth > 1; }")
+
+
 def make_and_wait(page) -> None:
     page.locator("#make-gif").click()
     expect(page.locator("#kind")).to_be_visible(timeout=MADE)
@@ -369,6 +397,7 @@ def test_make_gif_sends_one_request_shows_progress_and_then_plays_the_gif_in_a_l
     page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
     page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
     wait_for_picture(page)
+    release = hold_clip(page)                                        # the page stays in 'making' while it is read
     with page.expect_request(lambda r: r.url.endswith("/api/clip") and r.method == "POST") as request:
         page.locator("#make-gif").click()
     body = json.loads(request.value.post_data)
@@ -382,8 +411,11 @@ def test_make_gif_sends_one_request_shows_progress_and_then_plays_the_gif_in_a_l
     assert bar.get_attribute("value") is None and bar.evaluate("el => el.position") == -1, "no number: the server does not say how far it is"
     assert page.locator("#cancel-gif").inner_text() == "Cancel"
     assert page.locator(".btn.main:visible").count() == 0, "while it is made the only buttons are Cancel"
+    release()
+    page.unroute("**/api/clip")
     expect(page.locator("#kind")).to_be_visible(timeout=MADE)
     assert page.locator("#kind").inner_text() == "GIF"
+    wait_for_made_image(page)
     made = page.locator("#made")
     assert made.get_attribute("src").startswith("blob:") and made.evaluate("el => el.naturalWidth") > 1
     assert page.locator("#made-video").is_hidden()
@@ -705,10 +737,13 @@ def test_the_counts_hold_in_gif_mode_before_during_and_after(browser, scratch_ap
 
         look("idle")
         assert page.locator(".make p:visible").count() == 0
+        release = hold_clip(page)
         page.locator("#make-gif").click()
         expect(page.locator("#cancel-gif")).to_be_visible()
-        if page.locator("#kind").is_hidden():
-            assert page.locator(".btn.main:visible").count() == 0, "while it is made the only button is Cancel"
+        assert page.locator("#kind").is_hidden()
+        assert page.locator(".btn.main:visible").count() == 0, "while it is made the only button is Cancel"
+        release()
+        page.unroute("**/api/clip")
         expect(page.locator("#kind")).to_be_visible(timeout=MADE)
         look("made")
     finally:
@@ -810,7 +845,8 @@ def test_the_limits_answer_arriving_late_leaves_a_gif_being_made_alone(page_wide
     clips: list = []
     page.route("**/api/clip", lambda route: clips.append(route))
     open_gif(page, app_url, t=2000)
-    page.locator("#make-gif").click()
+    with page.expect_request(lambda r: r.url.endswith("/api/clip")):
+        page.locator("#make-gif").click()
     expect(page.locator("#cancel-gif")).to_be_visible()
     assert held, "the limits request is still out"
     with page.expect_response("**/api/media/limits"):
