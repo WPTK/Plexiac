@@ -8,7 +8,7 @@ import { cancel, fetchBlob } from "./net.js";
 
 const DEBOUNCE_MS = 150;
 
-export function createPicture({ img, fail, retry, figure, href, onChange }) {
+export function createPicture({ img, fail, retry, figure, href, onChange, onMissing }) {
   let latest = 0;                    // number of the newest request
   let failed = 0;                    // number of the request that failed last, so a click can ask again
   let shown = 0;                     // number of the request whose picture is on screen
@@ -26,7 +26,9 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
 
   async function run(number, request) {
     try {
-      const result = await fetchBlob(href(request.path), { method: "POST", body: request.body, key: "render" });
+      let missing = "";
+      const result = await fetchBlob(href(request.path), { method: "POST", body: request.body, key: "render",
+        onResponse: (r) => { missing = decodeURIComponent(r.headers.get("X-Plexiac-Caption-Missing") ?? ""); } });
       if (number !== latest) return;                       // a newer request exists: its answer is the one that counts
       const url = URL.createObjectURL(result);
       img.src = url;
@@ -36,6 +38,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
       objectUrl = url;
       blob = result;
       shown = number;
+      onMissing?.(missing);                                // the characters no font draws, or ""
       if (fail.contains(document.activeElement)) document.getElementById("caption")?.focus({ preventScroll: true });
       fail.hidden = true;
       onChange?.(blob);

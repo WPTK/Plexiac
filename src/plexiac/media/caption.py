@@ -14,6 +14,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont, features
 
 from plexiac.assets import font_chain, font_path
+from plexiac.media import userfonts
 from plexiac.media.imagesafe import load_rgb
 from plexiac.models import CaptionBox, CaptionStyle
 
@@ -28,7 +29,8 @@ RAQM = features.check("raqm")   # joining and direction need it; without it a ri
 
 @lru_cache(maxsize=64)
 def _font(name: str, size: int) -> ImageFont.FreeTypeFont:
-    return ImageFont.truetype(str(font_path(name)), size)
+    path = userfonts.path_of(name) if name.startswith(userfonts.PREFIX) else font_path(name)
+    return ImageFont.truetype(str(path), size)
 
 
 @lru_cache(maxsize=4096)
@@ -44,6 +46,26 @@ def _has_glyph(name: str, ch: str) -> bool:
     return ink(ch) != ink("￿")
 
 
+_generation = -1
+_owner: list[str] = []
+
+
+def _refresh() -> None:
+    """Read the owner's font folder state (one `stat`); the caches forget faces when the folder was read again.
+    Called once per render, never per character."""
+    global _generation, _owner
+    generation, _owner = userfonts.faces()
+    if generation != _generation:
+        _generation = generation
+        _font.cache_clear()
+        _has_glyph.cache_clear()
+
+
+def _chain(primary: str) -> list[str]:
+    """The bundled faces, then the owner's."""
+    return [*font_chain(primary), *_owner]
+
+
 def _attaches(ch: str) -> bool:
     """Zero-width joiners and variation selectors have no shape of their own: they follow the previous character."""
     return ch in "\u200c\u200d" or "\ufe00" <= ch <= "\ufe0f"
@@ -51,7 +73,7 @@ def _attaches(ch: str) -> bool:
 
 def _runs(text: str, primary: str, size: int) -> list[Run]:
     """Split text into runs, each drawn with the first face in the chain that has its characters."""
-    chain = font_chain(primary)
+    chain = _chain(primary)
     runs: list[Run] = []
     for ch in text:
         if runs and _attaches(ch):
@@ -145,16 +167,37 @@ def _width(runs: list[VisualRun]) -> float:
     return sum(_run_width(font, s, rtl) for font, s, rtl in runs)
 
 
+def _is_wide(ch: str) -> bool:
+    """A character that may start a line on its own: a CJK ideograph, kana or Hangul syllable (not punctuation)."""
+    return unicodedata.east_asian_width(ch) in ("W", "F") and not unicodedata.category(ch).startswith("P")
+
+
+def _pieces(paragraph: str) -> list[tuple[str, str]]:
+    """(separator, piece) pairs: words split at spaces, and also around every wide character, which has no spaces
+    to wrap on. shortcut: no kinsoku beyond keeping punctuation with the character before it, upgrade when a real
+    caption starts a line with a closing bracket."""
+    out: list[tuple[str, str]] = []
+    for word in paragraph.split():
+        sep, start = (" " if out else ""), 0
+        for i in range(1, len(word)):
+            if _is_wide(word[i]) or (_is_wide(word[i - 1]) and not unicodedata.category(word[i]).startswith("P")):
+                out.append((sep, word[start:i]))
+                sep, start = "", i
+        out.append((sep, word[start:]))
+    return out
+
+
 def _wrap(text: str, primary: str, size: int, limit: float, rtl: bool = False) -> list[str]:
-    """Greedy wrap on spaces; a word wider than the limit stays on its own line (the caller then shrinks)."""
+    """Greedy wrap on spaces and between wide characters; a piece wider than the limit stays on its own line (the
+    caller then shrinks)."""
     lines: list[str] = []
     for paragraph in text.split("\n"):
         current = ""
-        for word in paragraph.split():
-            trial = f"{current} {word}" if current else word
+        for sep, piece in _pieces(paragraph):
+            trial = f"{current}{sep}{piece}" if current else piece
             if current and _width(_visual(trial, primary, size, rtl)) > limit:
                 lines.append(current)
-                current = word
+                current = piece
             else:
                 current = trial
         lines.append(current)
@@ -204,8 +247,26 @@ def _draw_box(draw: ImageDraw.ImageDraw, size: tuple[int, int], box: CaptionBox,
             x += font.getlength(shaped, **kw)
 
 
+MISSING_MAX = 20
+
+
+def missing(text: str, style: CaptionStyle) -> str:
+    """The distinct characters of `text` that no face in the chain draws, in order of appearance (at most 20)."""
+    _refresh()
+    chain = _chain(style.font)
+    text = text.upper() if style.uppercase else text
+    found: dict[str, None] = {}
+    for ch in text:
+        if ch.isspace() or _attaches(ch) or unicodedata.category(ch) in ("Cc", "Cf") or ch in found:
+            continue
+        if not any(_has_glyph(name, ch) for name in chain):
+            found[ch] = None
+    return "".join(found)[:MISSING_MAX]
+
+
 def caption_layer(size: tuple[int, int], boxes: list[CaptionBox], style: CaptionStyle) -> Image.Image:
     """A transparent RGBA image of `size` with every box drawn on it."""
+    _refresh()
     layer = Image.new("RGBA", size, (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
     for box in boxes:

@@ -412,6 +412,22 @@ counts your saved gallery.
 **Fix.** The buttons turn into **Save** on plain HTTP. For Copy and Share, use an HTTPS front
 ([step 6](#6-reaching-it-from-a-phone)).
 
+### 9. A caption in Chinese, Japanese or Korean shows boxes, or the editor says "No font draws"
+
+**Cause.** Plexiac ships fonts for Latin, Cyrillic, Greek, Arabic, Hebrew and (as plain outlines) emoji. It does not
+ship Chinese, Japanese or Korean fonts, because each one is 10 to 18 MB and the three differ.
+**Fix.** Put a font file in a folder named `fonts` inside the data folder (next to `plexiac.db`). Any free font that
+covers the script works, for example one of the Noto Sans CJK families. Rules:
+
+- Only `.ttf`, `.otf` and `.ttc` files directly in `fonts` are used: no sub-folders, no links, at most 8 files, each
+  at most 64 MB. A file that cannot be loaded is skipped, and the log says which one (`docker compose logs`).
+- Fonts are tried in file-name order, after the built-in ones. The first font that has a character draws it.
+- A font added, removed or renamed is picked up within a moment, with no restart. A font replaced under the same
+  name is picked up after the next add or rename of any file in the folder, or a restart.
+- Lines of Chinese, Japanese and Korean wrap between characters. There are no line-break rules for punctuation, so a
+  closing bracket can start a line. Emoji are drawn as plain outlines in the caption colour, and a flag or family
+  shows as its parts.
+
 ## 10. Share links (optional)
 
 A share link gives someone a GIF or video from **Saved** without letting them near Plexiac. With nothing

@@ -248,6 +248,16 @@ def test_a_busy_answer_is_retried_and_the_picture_still_arrives(page_wide, app_u
     forgive(page, 429)
 
 
+def test_the_editor_names_the_characters_no_font_draws_and_clears_the_note_when_they_go(page_wide, app_url):
+    open_editor(page_wide, app_url)
+    note = page_wide.locator("#caption-missing")
+    expect(note).to_have_text("")
+    page_wide.locator("#caption").fill("ok 漢")
+    expect(note).to_contain_text("漢")
+    page_wide.locator("#caption").fill("ok")
+    expect(note).to_have_text("")
+
+
 def test_the_caption_is_the_line_with_speaker_dashes_removed_and_an_empty_box_means_none(page_wide, app_url):
     page = page_wide
     open_editor(page, app_url, t=5000)

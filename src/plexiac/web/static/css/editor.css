@@ -121,6 +121,7 @@
     gap: var(--space-3); padding: var(--space-4); background: var(--shade); color: var(--burn); text-align: center; }
   figure.pic .fail[hidden] { display: none; }
   .make .err { color: var(--text); }
+  .make .err:empty { display: none; }
   .script .gap button { color: var(--muted); }
   .script .gap span { font-size: var(--fs-1); }
   .script li { scroll-margin-block: calc(var(--space-7) + 34dvh) var(--space-4); }

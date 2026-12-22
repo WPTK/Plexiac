@@ -92,6 +92,9 @@ const picture = createPicture({
   img, figure: img.closest("figure"), fail: document.getElementById("pic-fail"),
   retry: document.getElementById("pic-retry"), href,
   onChange: () => send.changed(),
+  onMissing: (chars) => {
+    document.getElementById("caption-missing").textContent = chars ? `No font draws: ${chars}. Add a font file to the fonts folder.` : "";
+  },
 });
 document.getElementById("pic-retry").addEventListener("click", () => picture.retry());
 const stripRender = createRenderer({ href, key: "strip-render", onChange: () => send.changed() });
