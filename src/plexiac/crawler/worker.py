@@ -19,8 +19,10 @@ from typing import Any
 
 from plexiac import settings
 from plexiac.config import Config
+from plexiac.crawler.readers import HEAVY, LANE_SETTING, READERS, ReadOpts
 from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
+from plexiac.models import READER_LANES, READER_STATE
 
 log = logging.getLogger(__name__)
 
@@ -44,10 +46,29 @@ def extract_limit_s(readrate: float | None, duration_ms: int) -> float:
     return max(EXTRACT_TIMEOUT_S, length_s / readrate * 1.25 + 60)
 
 
+def lane_limit_s(lane: str, readrate: float | None, duration_ms: int) -> float:
+    """Time one job of a lane may take: the one limit the read itself and the stale sweep both use. The plain lanes keep
+    `extract_limit_s`. Picture recognition adds an hour to it (one process per batch of pictures after the read), a
+    caption read decodes the whole video (up to three times its length) and speech takes up to six times the length
+    of the title, or three hours when that is less.
+    shortcut: the multiples are estimates, not measured on a real library; lower them once each reader has run on one."""
+    base = extract_limit_s(readrate, duration_ms)
+    length_s = duration_ms / 1000 if duration_ms > 0 else UNKNOWN_LENGTH_S
+    if lane == "ocr":
+        return base + 3600.0
+    if lane == "captions":
+        return max(base, 3 * length_s)
+    if lane == "speech":
+        return max(3 * 3600.0, 6 * length_s)
+    return base
+
+
 # A job 'running' longer than this, and not ours, is put back to pending. A job's own limit can be longer (see
 # _requeue_stale): a title read at the slowest rate is slow and healthy.
 STALE_RUNNING_S = extract_limit_s(SLOWEST_RATE, 0) + 600.0
-LANES = ("api", "embedded")
+# The order lanes are claimed in: the small downloads, then subtitles inside the file, then the slow readers, which
+# therefore run only when nothing else is waiting.
+LANES = ("api", "embedded", *READER_LANES)
 # The jobs the crawler may count and work on: the item is still in Plex and its library is switched on. A library
 # switched off keeps its jobs, so nothing is lost if it is switched on again, but none of it is fetched or read.
 WORKABLE = ("FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
@@ -56,6 +77,8 @@ WAITING = WORKABLE + "WHERE j.state IN ('pending', 'running') "     # not yet re
 REASONS = {"": "Reading at full speed.", "plex": "Reading slowly while Plex is playing.",
            "machine": "Reading slowly while the machine is busy.", "blind": "Reading slowly while Plex is out of sight."}
 EMBEDDED_OFF = "Reading subtitles inside video files is switched off."
+EMPTY_READ = {"ocr": "Read the pictures and found no text.", "captions": "Read the captions and found no text.",
+              "speech": "Listened and found no speech."}
 
 
 from plexiac.plex.connection import PlexNotConfigured  # noqa: E402,F401  (stays importable from here)
@@ -150,7 +173,9 @@ class Crawler:
             self._done.popleft()
         con = self._con or self._con_factory()
         try:
-            embedded_on = settings.get(con, "embedded_lane_enabled")
+            s = settings.all(con)
+            embedded_on = s["embedded_lane_enabled"]
+            readers = {lane: self._reader_on(lane, s) for lane in READER_LANES}
             lanes = {lane: {"pending": 0, "running": 0, "done": 0, "failed": 0} for lane in LANES}
             for lane, state, n in con.execute("SELECT j.lane, j.state, COUNT(*) " + WORKABLE + "GROUP BY j.lane, j.state"):
                 lanes[lane][state] = n
@@ -160,7 +185,7 @@ class Crawler:
         current = next(iter(self._active.items()), None)
         return {"state": self._state, "reason": self._reason, "why": self._why,
                 "current": {"item_id": current[0], "title": current[1]} if current else None,
-                "lanes": lanes, "embedded_lane_enabled": embedded_on,
+                "lanes": lanes, "readers": readers, "embedded_lane_enabled": embedded_on,
                 "embedded_lane_note": None if embedded_on else EMBEDDED_OFF,
                 "errors": self._errors, "items_per_minute": round(len(self._done) * 60 / RATE_WINDOW_S, 1)}
 
@@ -212,21 +237,29 @@ class Crawler:
         await self._poll_sessions(s)
         await self._sweep_stale()
         decision = self._decision(s)
-        lanes = [lane for lane, ok in (("api", decision.api), ("embedded", s["embedded_lane_enabled"])) if ok]
-        n = decision.files
+        lanes = [lane for lane in LANES if (decision.api if lane == "api" else self._lane_on(lane, s))]
         jobs: list[Claim] = []
         for lane in lanes:
             waiting = {i for i, t in list(self._retry_at.items()) if t > time.monotonic()}
-            jobs = await self._off_loop(self._claim, lane, n, waiting)
+            jobs = await self._off_loop(self._claim, lane, 1 if lane in HEAVY else decision.files, waiting)
             if jobs:
                 break
         if not jobs:
-            await self._idle(con, decision)
+            await self._idle(con, decision, [lane for lane in READER_LANES if not self._reader_on(lane, s)])
             return
         self._announce(decision)
         await self._run_jobs(con, jobs, decision, decision.readrate, s)
         if self._since_vocab >= VOCAB_EVERY:
             await self._refresh_vocab()
+
+    @staticmethod
+    def _reader_on(lane: str, s: dict[str, Any]) -> bool:
+        """An optional reader works when its switch is on and this version has the reader."""
+        return bool(s[LANE_SETTING[lane]]) and lane in READERS
+
+    @staticmethod
+    def _lane_on(lane: str, s: dict[str, Any]) -> bool:
+        return Crawler._reader_on(lane, s) if lane in HEAVY else bool(s[LANE_SETTING[lane]])
 
     def _decision(self, s: dict[str, Any]) -> Decision:
         """The verdict of the last poll, with the numbers of the pace chosen now."""
@@ -286,8 +319,11 @@ class Crawler:
         self._why = decision.why
         self._set("running" if decision.action == "full" else "slowed", REASONS[decision.why])
 
-    async def _idle(self, con: sqlite3.Connection, decision: Decision) -> None:
-        if con.execute("SELECT 1 " + WAITING + "AND j.state = 'pending' LIMIT 1").fetchone() is None:
+    async def _idle(self, con: sqlite3.Connection, decision: Decision, switched_off: list[str]) -> None:
+        """Nothing was claimed. Jobs of an optional reader that is switched off wait without end, so they do not count
+        as work: a finished library says so."""
+        skip = "AND j.lane NOT IN (" + ", ".join("?" * len(switched_off)) + ") " if switched_off else ""
+        if con.execute("SELECT 1 " + WAITING + "AND j.state = 'pending' " + skip + "LIMIT 1", switched_off).fetchone() is None:
             await self._refresh_vocab()
             self._set("idle", "Nothing is waiting to be indexed.")
         else:
@@ -361,11 +397,12 @@ class Crawler:
     def _requeue_stale(con: sqlite3.Connection, mine: frozenset[int]) -> int:
         now = time.time()
         cutoff = int(now - (EXTRACT_TIMEOUT_S + 600.0))     # the shortest limit any title has; its own limit decides below
-        rows = con.execute("SELECT j.item_id, j.updated_at, i.duration_ms FROM job j JOIN item i ON i.id = j.item_id "
+        rows = con.execute("SELECT j.item_id, j.updated_at, i.duration_ms, j.lane FROM job j JOIN item i ON i.id = j.item_id "
                            "WHERE j.state = 'running' AND j.updated_at < ?", (cutoff,)).fetchall()
-        # a long title read at the slowest rate legitimately takes longer than the floor: it gets its own limit
+        # a long title read at the slowest rate legitimately takes longer than the floor: it gets its own limit, which
+        # depends on the lane (no lane's limit is below the floor, so the cutoff above never hides a stale job)
         stale = [r[0] for r in rows if r[0] not in mine
-                 and now - r[1] > extract_limit_s(SLOWEST_RATE, r[2] or 0) + 600.0]
+                 and now - r[1] > lane_limit_s(r[3], SLOWEST_RATE, r[2] or 0) + 600.0]
         if not stale:
             return 0          # the usual case: no write lock is taken
         with transaction(con):
@@ -468,6 +505,12 @@ class Crawler:
                 self._deps.index_item(con, engine, item_id, cues, gap_ms=gap_ms)
                 if cues:
                     con.execute("UPDATE item SET sub_state = 'indexed', sub_source = ? WHERE id = ?", (source, item_id))
+                elif claim.lane in HEAVY:
+                    # No text came out of a title that has no other way to be read: it keeps the state it had (so a
+                    # picture or caption label stays), says why, and its job is done so it is not read again.
+                    state = READER_STATE[claim.lane]
+                    self._set_outcome(con, item_id, state, EMPTY_READ[claim.lane])
+                    con.execute("UPDATE item SET sub_state = ?, sub_source = NULL WHERE id = ?", (state, item_id))
                 else:
                     self._set_outcome(con, item_id, "none", "The subtitle track had no usable lines.")
                     con.execute("UPDATE item SET sub_state = 'none', sub_source = NULL WHERE id = ?", (item_id,))
@@ -493,6 +536,7 @@ class Crawler:
             data = await self._client.subtitle_bytes(track["key"])
             source = "sidecar" if track.get("external") else "plex"
         else:
+            reader = READERS[lane]           # a lane without a reader is never claimed (see _lane_on)
             media = json.loads(row["media"])
             mappings = [tuple(m) for m in s["path_mappings"]]
             locations = json.loads(row["locations"] or "[]")
@@ -500,10 +544,11 @@ class Crawler:
             if path is None:
                 from plexiac.plex.sync import path_failure_reason
                 raise RuntimeError(path_failure_reason(self._cfg, mappings, locations))
-            data = await self._deps.extract_embedded(path, track["index"], readrate=readrate,
-                                                     timeout_s=extract_limit_s(readrate, row["duration_ms"] or 0))
-            source = "embedded"
-        codec = "srt" if lane == "embedded" else track.get("codec")   # extraction always converts to SRT
+            threads = 2 if lane in HEAVY and self._decision(s).action == "full" else 1
+            data = await reader(self._deps, path, track, ReadOpts(
+                readrate, lane_limit_s(lane, readrate, row["duration_ms"] or 0), threads))
+            source = lane
+        codec = track.get("codec") if lane == "api" else "srt"        # every other reader hands back SRT
         return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source
 
     @staticmethod
