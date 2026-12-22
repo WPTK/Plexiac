@@ -259,7 +259,13 @@ def test_every_route_is_walked_or_listed(world):
 
 
 def test_nothing_left_the_machine(world, outside):
-    """Runs after the walks: no connection was tried to an address that is not loopback."""
+    """Runs after the walks: no connection was tried to an address that is not loopback.
+
+    Limits: run alone it passes trivially, because the `world` fixture builds nothing then (the test names it so the walks
+    run first). The guard wraps `socket.socket.connect` only, so a transport that skips it (asyncio's `sock_connect`, a
+    bare name lookup) is not counted; the uploader is covered because the app reads its transport from
+    `app.state.links_transport`, which the walks replace.
+    """
     assert outside.tried == []
 
 
