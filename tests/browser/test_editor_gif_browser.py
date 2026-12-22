@@ -955,7 +955,9 @@ def test_a_pending_length_is_dropped_when_the_mode_is_left(page_wide, app_url):
     page.clock.install()
     page.evaluate(WATCH_LIVE)
     page.locator("#gif-end").focus()
+    before = length_ms(page)
     page.keyboard.press("ArrowRight")                              # starts the settle timer
+    assert length_ms(page) != before, "the key moved the end, so the settle timer was armed"
     page.locator("[data-modes] [data-mode=meme]").click()
     expect(page.locator("[data-modes] [data-mode=meme]")).to_have_attribute("aria-current", "true")
     page.clock.run_for(2000)
