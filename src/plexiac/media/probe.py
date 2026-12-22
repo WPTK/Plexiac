@@ -10,7 +10,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from plexiac.media import admission, knobs
+from plexiac.media import admission, chains, knobs
 from plexiac.media.context import MediaContext
 from plexiac.media.flight import together
 from plexiac.media.runner import FFmpegError, Runner
@@ -156,8 +156,8 @@ async def _sample(runner: Runner, f: MediaFacts, index: int) -> tuple[float, tup
     (`-noaccurate_seek`: a long keyframe interval cannot leave a position without one), or None when the frame has no
     usable rectangle or time. A failed run raises: a sample that did not run is not a vote for "no bars"."""
     start = f.duration_ms * (index + 1) / (CROP_SAMPLES + 1) / 1000
-    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), "-threads", str(CROP_THREADS), "-i", f.path, "-an", "-sn", "-dn",
-            "-frames:v", "1", "-vf", CROP_FILTER, "-f", "null", "-"]
+    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), *chains.input_threads(CROP_THREADS), "-i", f.path, "-an", "-sn", "-dn",
+            "-frames:v", "1", "-vf", CROP_FILTER, *chains.output_threads(CROP_THREADS), "-f", "null", "-"]
     out = await runner.run(args, weight_mb=admission.estimate_mb(f, kind="crop", threads=CROP_THREADS), timeout_s=20,
                            key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
     text = out.decode("utf-8", "replace")

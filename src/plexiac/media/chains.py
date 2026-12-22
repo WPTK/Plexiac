@@ -68,6 +68,18 @@ def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonema
     return ",".join(parts)
 
 
+def input_threads(n: int) -> list[str]:
+    """The decoder thread count of the next `-i`. Order of one input's options, for every builder:
+    [seek options] -threads N [reserved: hardware-decoding options] [the guard's whitelist pair] -i file."""
+    return ["-threads", str(n)]
+
+
+def output_threads(n: int) -> list[str]:
+    """Encoder and filter thread counts of one output, written just before its name: one number per process, so a
+    render uses the same few threads on a small machine and a large one."""
+    return ["-threads", str(n), "-filter_threads", str(n), "-filter_complex_threads", str(n)]
+
+
 def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: str | None, accurate: bool = True,
               tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
               no_tonemap: bool = False) -> list[str]:
@@ -75,8 +87,8 @@ def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: s
     before, after = seek_args(f, t_ms, accurate=accurate)
     vf = video_filters(f, height=height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                        no_tonemap=no_tonemap)
-    return [*before, "-threads", str(threads), "-i", f.path, *after,
+    return [*before, *input_threads(threads), "-i", f.path, *after,
             "-map", "0:v:0", "-an", "-sn", "-dn",
             "-vf", vf + ",scale=out_range=pc",      # JPEG is full range; newer encoders refuse limited range
             "-fps_mode", "passthrough",             # else a keyframe seek makes FFmpeg pad the timeline with copies
-            "-frames:v", "1", "-q:v", "3", "-update", "1", "-y", out]
+            "-frames:v", "1", "-q:v", "3", "-update", "1", *output_threads(threads), "-y", out]

@@ -25,7 +25,7 @@ DEFAULTS: dict[str, Any] = {
     "embedded_lane_enabled": True,     # false: the crawler never reads subtitles inside video files (needs FFmpeg runs)
     # media
     "ffmpeg_workers": 3,               # FFmpeg processes allowed to run at once
-    "ffmpeg_threads": 4,               # decoder threads per process
+    "ffmpeg_threads": 4,               # threads per FFmpeg process (decode, filter, encode)
     "still_timeout_s": 20,
     "clip_timeout_s": 120,
     "cache_cap_mb": 5000,              # frames and renders; saved history is not counted
