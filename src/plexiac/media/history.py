@@ -70,8 +70,9 @@ def _remove_row(con: sqlite3.Connection, row: sqlite3.Row) -> str | None:
 def _make_room(con: sqlite3.Connection, size: int) -> list[sqlite3.Row]:
     """Delete the rows of the oldest entries until `size` more bytes fit under the cap; the rows are returned so the
     caller can remove their files once the transaction has committed. A linked entry's object name goes onto the
-    deletion list in the same transaction (see `_remove_row`). `save` has already refused a file larger than the
-    whole cap, so removing every entry always makes room."""
+    deletion list in the same transaction (see `_remove_row`). `save` only asks for what fits under the cap on its own
+    (a file larger than the whole cap is refused, and a thumbnail that would not fit with its file is dropped), so
+    removing every entry always makes room."""
     used = usage(con)
     over = used["bytes"] + size - used["cap"]
     victims: list[sqlite3.Row] = []
@@ -98,7 +99,8 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
          data: bytes | Path, mime: str, thumb: bytes | Path | None = None, reuse: bool = False) -> int:
     """Store a result and its thumbnail; returns the new id. When the gallery would pass its cap
     the oldest entries are removed first (rows and files), never the one being written. A single file larger than the
-    whole cap is refused with a ValueError before anything is removed. With `reuse`, an entry already holding the same
+    whole cap is refused with a ValueError before anything is removed; a file that fits alone but not with its
+    thumbnail is saved without the thumbnail, so one save never empties the gallery and still ends over the cap. With `reuse`, an entry already holding the same
     piece (see `find_same`) is returned instead of a copy; the check runs inside the write transaction, so two
     identical saves arriving together store one.
 
@@ -127,6 +129,9 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
             shutil.copyfile(data, pending)
         has_thumb = _thumbnail(data if thumb is None else thumb, pending_thumb)
         thumb_bytes = pending_thumb.stat().st_size if has_thumb else 0
+        if has_thumb and size + thumb_bytes > cap:      # the page draws a piece with no thumbnail as its description
+            pending_thumb.unlink(missing_ok=True)
+            has_thumb, thumb_bytes = False, 0
         with db.transaction(con):
             if reuse and (same := find_same(con, kind=kind, item_id=item_id, params=params)) is not None:
                 pending.unlink(missing_ok=True)
