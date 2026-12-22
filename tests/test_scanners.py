@@ -55,6 +55,16 @@ def test_the_test_job_runs_the_dependency_audit() -> None:
 
 # ---- image scan ------------------------------------------------------------------------------------------------------
 
+def test_the_shipped_image_carries_no_package_installer() -> None:
+    """The first image scan found five serious findings, all in libraries bundled inside pip. The app never installs
+    anything at run time, so pip is removed from the shipped stage, and the image job proves it is gone."""
+    shipped = (ROOT / "Dockerfile").read_text(encoding="utf-8").rsplit("\nFROM ", 1)[1]
+    assert "python -m pip uninstall -y pip" in shipped
+    assert shipped.index("pip uninstall") < shipped.index("COPY --from=build")      # the app's own packages come after
+    job = re.search(r"^  image:\n(.*?)(?=^  \w[\w-]*:\n|\Z)", CI, flags=re.M | re.S).group(1)
+    assert re.search(r"if docker run --rm --entrypoint python plexiac:ci -m pip --version; then\n[^\n]*exit 1", job)
+
+
 def _trivy_entries() -> list[dict[str, str]]:
     """The entries of .trivyignore.yaml, read with a small line reader (no YAML package among the dependencies)."""
     out: list[dict[str, str]] = []

@@ -127,6 +127,11 @@ jobs:
           docker build --build-arg PLEXIAC_VERSION="$(sh scripts/hashver.sh)" -t plexiac:ci .
           docker run --rm --entrypoint python plexiac:ci -c "from plexiac import db, version; db.self_test(); print('plexiac', version())"
           docker run --rm --entrypoint ffmpeg plexiac:ci -hide_banner -filters | grep -E " (zscale|tonemap|bwdif|palettegen|paletteuse|libplacebo) "
+      - name: The image carries no package installer
+        run: |
+          if docker run --rm --entrypoint python plexiac:ci -m pip --version; then
+            echo "::error::pip is in the image. The app installs nothing at run time; see the Dockerfile."; exit 1
+          fi
       - name: Scan the image for known vulnerabilities (the full list, kept as an artifact)
         run: |
           mkdir -p scan-out "$RUNNER_TEMP/trivy"
