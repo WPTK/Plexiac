@@ -41,7 +41,7 @@ def test_engine_and_locator_follow_the_rule_on_random_corpora(monkeypatch, read_
             expected = {i for i, tokens in enumerate(docs, 1) if reference(tokens, words, distance)}
             got = {int(i) for i in engine.match_near(words, distance)[0]}
             everything = list(range(1, len(docs) + 1))
-            located = set(everything) - locator.items_without_near_window(con, everything, words, distance)
+            located = set(everything) - locator.items_without_near_window(con, everything, words, distance)[0]
             cases += 1
             matched += bool(expected)
             if got != expected or located != expected:

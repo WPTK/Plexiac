@@ -11,6 +11,7 @@ import numpy as np
 from .. import textnorm
 from ..models import CueText, Occurrence
 from . import timing
+from .engine import Stop, was_interrupted
 
 
 class _Transcript:
@@ -113,13 +114,27 @@ def _near_windows(norm: str, words: list[str], distance: int) -> Iterator[tuple[
             left += 1
 
 
-def items_without_near_window(con: sqlite3.Connection, item_ids: list[int], words: list[str],
-                              distance: int) -> set[int]:
-    """Of `item_ids`, those whose stored transcript has no gap-free near window, read in one query. An item with no
-    transcript row is not returned."""
-    rows = con.execute("SELECT item_id, norm FROM transcript WHERE item_id IN (SELECT value FROM json_each(?))",
-                       (json.dumps(item_ids),))
-    return {r[0] for r in rows if next(_near_windows(r[1], words, distance), None) is None}
+def items_without_near_window(con: sqlite3.Connection, item_ids: list[int], words: list[str], distance: int,
+                              stop: Stop | None = None) -> tuple[set[int], set[int]]:
+    """Of `item_ids`, those whose stored transcript has no gap-free near window, read in one query, and those not
+    read because `stop` expired first: (dropped, unread). An item with no transcript row is not dropped. The stop is
+    asked before every transcript, and a statement it interrupts ends the read the same way."""
+    dropped: set[int] = set()
+    seen: set[int] = set()
+    try:
+        rows = con.execute("SELECT item_id, norm FROM transcript WHERE item_id IN (SELECT value FROM json_each(?))",
+                           (json.dumps(item_ids),))
+        for item_id, norm in rows:
+            if stop is not None and stop.expired():
+                return dropped, set(item_ids) - seen
+            seen.add(item_id)
+            if next(_near_windows(norm, words, distance), None) is None:
+                dropped.add(item_id)
+    except sqlite3.OperationalError as e:
+        if not was_interrupted(e):
+            raise
+        return dropped, set(item_ids) - seen
+    return dropped, set()
 
 
 def locate_near(con: sqlite3.Connection, item_id: int, words: list[str], distance: int,
