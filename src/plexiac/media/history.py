@@ -19,6 +19,10 @@ from plexiac.media.imagesafe import load_rgb
 
 EXTENSIONS = {"image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "image/gif": "gif", "video/mp4": "mp4"}
 THUMB_SIZE = (320, 320)
+# What each thumbnail counts toward the saved limit. A thumbnail is a JPEG of at most 320 x 320 at quality 80: a real one is 5 to 25 KB and
+# a frame of pure noise, the worst case, is about 40 KB at 16:9, so this is a safe overestimate.
+# shortcut: a fixed allowance per thumbnail instead of its stored size; replace it with a stored size if thumbnails ever vary widely.
+THUMB_ALLOWANCE = 48 * 1024
 
 
 def _inside(cfg: Config, rel: str) -> Path:
@@ -44,8 +48,9 @@ MAX_SHARE_BYTES = 100 * 1024 * 1024        # a file larger than this is not uplo
 
 
 def usage(con: sqlite3.Connection) -> dict:
-    """What the gallery holds and the cap in bytes: {bytes, entries, cap}."""
-    count, size = con.execute("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM saved").fetchone()
+    """What the gallery holds and the cap in bytes: {bytes, entries, cap}. Each thumbnail counts as THUMB_ALLOWANCE."""
+    count, size = con.execute("SELECT COUNT(*), COALESCE(SUM(bytes + CASE WHEN thumb_path IS NOT NULL THEN ? ELSE 0 END), 0) "
+                              "FROM saved", (THUMB_ALLOWANCE,)).fetchone()
     return {"bytes": size, "entries": count, "cap": int(knobs.get(con, "saved_cap_mb")) * 1024 * 1024}
 
 
@@ -78,7 +83,7 @@ def _make_room(con: sqlite3.Connection, size: int) -> list[sqlite3.Row]:
         return victims
     for row in con.execute("SELECT id, path, thumb_path, bytes, link_name, link_target, mime FROM saved ORDER BY id ASC").fetchall():
         victims.append(row)
-        over -= row["bytes"]
+        over -= row["bytes"] + (THUMB_ALLOWANCE if row["thumb_path"] else 0)
         if over <= 0:
             break
     for row in victims:
@@ -130,7 +135,7 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
                 pending.unlink(missing_ok=True)
                 pending_thumb.unlink(missing_ok=True)
                 return same["id"]
-            pruned = _make_room(con, size)
+            pruned = _make_room(con, size + (THUMB_ALLOWANCE if has_thumb else 0))
             saved_id = con.execute(
                 "INSERT INTO saved(kind, item_id, title, params, path, mime, bytes, created_at) "
                 "VALUES (?, ?, ?, ?, '', ?, ?, ?)",
