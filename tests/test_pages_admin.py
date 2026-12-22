@@ -338,6 +338,13 @@ async def test_status_opens_with_one_sentence_a_bar_and_the_reasons_as_links(sit
     assert 'hx-trigger="every 5s"' in html
 
 
+async def test_current_names_the_plain_title_and_the_reader_title_when_both_are_running(site):
+    assert "<dd>Harbor Lights</dd>" in (await site.get("/status")).text
+    site.app.state.crawler.status_value = {**site.app.state.crawler.status_value, "also_reading": "Silent Reel"}
+    html = (await site.get("/status")).text
+    assert "<dd>Harbor Lights and Silent Reel</dd>" in html
+
+
 async def test_the_refresh_carries_the_reasons_so_they_follow_the_sentence(site):
     con = site.app.state.con
     lib = add_library(con)

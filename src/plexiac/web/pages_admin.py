@@ -584,7 +584,14 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
             "cache": cache, "saved": saved, "encoder": encoder,
             "failed": [{**f, **_title_line(f)} for f in failed],
             "error_count": int(crawler.get("errors") or 0),
-            "rate": crawler.get("items_per_minute"), "current": (crawler.get("current") or {}).get("title")}
+            "rate": crawler.get("items_per_minute"), "current": _current_line(crawler)}
+
+
+def _current_line(crawler: dict) -> str | None:
+    """What is being read now. A plain job and a slow reader job can run together: both are named, so the line is true."""
+    title = (crawler.get("current") or {}).get("title")
+    also = crawler.get("also_reading")
+    return f"{title} and {also}" if title and also else title
 
 
 @router.get("/status", response_class=HTMLResponse)
