@@ -428,6 +428,79 @@ def test_the_sheet_keeps_the_typed_words_not_yet_searched(page_wide, wall_app_ur
     page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidding'")
 
 
+def test_a_picture_keeps_its_address_while_it_is_on_the_page_and_gives_it_back_when_it_has_left(page_wide, wall_app_url):
+    """Open or Save from the browser's own menu reads the picture's address again, so it must work for as long as the
+    picture is shown; and the address must not outlive the picture, or a long session keeps every picture it ever drew."""
+    page = page_wide
+    tiny_frames(page)
+    page.goto(wall_app_url + "/search?q=you")
+    wait_wall(page)
+    blobs_shown(page)
+    # read each address again the way the browser's own Open and Save do: as a picture (the page's policy forbids fetch)
+    reads = """(urls) => Promise.all(urls.map((u) => new Promise((done) => {
+      const again = new Image();
+      again.onload = () => done(true);
+      again.onerror = () => done(false);
+      again.src = u;
+    })))"""
+    shown = page.locator("#wall img[src^='blob:']").evaluate_all("(imgs) => imgs.filter((i) => i.complete).map((i) => i.src)")
+    assert shown, "no picture was drawn"
+    assert all(page.evaluate(reads, shown)), "a picture on the page has an address that no longer works"
+    page.locator("#q").fill("kidding")
+    page.wait_for_function("(old) => ![...document.querySelectorAll('#wall img')].some((i) => old.includes(i.src))", arg=shown)
+    assert not any(page.evaluate(reads, shown)), "the address of a picture that left the page still works"
+    problems = page.guard.problems           # each read of a withdrawn address is a failed load in the console: expected here
+    assert problems and all("Failed to load resource" in text for text in problems), problems
+    problems.clear()
+
+
+def test_adding_a_search_to_history_makes_no_copy_of_the_page(page_wide, wall_app_url):
+    """htmx copies the whole page when it adds an entry to history, unless the page says it keeps none. A copy holds a
+    copy of every picture, and each one is read again from its address: wasted work, and a failed load in the console
+    whenever the address has just been given back."""
+    page = page_wide
+    tiny_frames(page)
+    page.add_init_script("""
+      window.__copies = 0;
+      const plain = Node.prototype.cloneNode;
+      Node.prototype.cloneNode = function (deep) {
+        if (this === document.body) window.__copies += 1;
+        return plain.call(this, deep);
+      };
+    """)
+    page.goto(wall_app_url + "/search?q=you")
+    wait_wall(page)
+    blobs_shown(page)
+    entries = page.evaluate("history.length")
+    page.locator("#q").fill("kidding")
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidding'")
+    wait_wall(page)
+    assert page.evaluate("history.length") == entries + 1, "the typed search was not added to history, so nothing was tried"
+    assert page.evaluate("window.__copies") == 0
+
+
+def test_leaving_the_page_while_a_typed_search_is_still_on_its_way_reports_no_failed_request(page_wide, wall_app_url):
+    """Show in the sheet loads a new page. A typed search that has not been answered yet is ended by that, and some
+    browsers then report it to the page as a request that failed: the page must end it itself first, so that its own
+    "Could not reach the server." answer never runs for a request the person walked away from. The fixture fails the
+    test on any console error, which is how a failed request shows."""
+    page = page_wide
+    tiny_frames(page)
+    page.goto(wall_app_url + "/search?q=you")
+    wait_wall(page)
+    held = []
+    page.route(re.compile(r"/search\?.*prefix=1"), held.append)          # the typed search is never answered
+    with page.expect_request(lambda r: "/search?" in r.url and "prefix=1" in r.url):
+        page.locator("#q").fill("kidding")
+    _, sheet = open_sheet(page)
+    page.wait_for_function("() => document.querySelectorAll('#filter-sheet .picks li').length > 0")
+    with page.expect_navigation():
+        sheet.locator("[data-show]").click()
+    wait_wall(page)
+    assert held and page.locator("#q").input_value() == "kidding"
+    assert page.locator("#results [role=alert]").count() == 0
+
+
 # ---- without script ------------------------------------------------------------------------------------------------
 
 @pytest.fixture
