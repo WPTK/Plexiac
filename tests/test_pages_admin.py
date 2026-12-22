@@ -877,7 +877,7 @@ async def test_status_offers_read_all_again_and_the_question_says_what_stays(sit
     assert 'id="btn-rebuild"' in html and "Read all again" in html
     asked = clean(await site.get("/status/rebuild"))
     page_ok(asked)
-    assert "Search finds nothing until reading catches up." in asked and "Saved pieces and settings stay." in asked
+    assert "Search finds nothing until reading catches up." in asked and "Saved and settings stay." in asked
     assert 'action="/status/rebuild"' in asked and 'href="/status"' in asked       # Cancel goes back
 
 
