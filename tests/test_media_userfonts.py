@@ -285,3 +285,32 @@ def test_a_font_removed_while_a_render_is_under_way_falls_back_to_the_built_in_f
     monkeypatch.setattr(caption, "_refresh", lambda: None)
     assert layer(CJK).tobytes() == boxes_layer(len(CJK)).tobytes()
     assert caption.missing(CJK, STYLE) == "".join(dict.fromkeys(CJK))
+
+
+def test_a_crowd_of_fonts_warns_once_for_the_scan_and_other_files_are_not_counted(
+        data_dir: Path, caplog: pytest.LogCaptureFixture) -> None:
+    for i in range(10):
+        put(data_dir, f"f{i}.ttf", "中")
+    (data_dir / "fonts" / "zz-README").write_text("x")
+    (data_dir / "fonts" / "zz-notes.txt").write_text("x")
+    with caplog.at_level(logging.WARNING, logger="plexiac.fonts"):
+        assert len(userfonts.faces()[1]) == userfonts.MAX_FILES
+    messages = [r.getMessage() for r in caplog.records]
+    assert len(messages) == 1 and "more than 8 fonts" in messages[0], messages
+    assert "f8" not in messages[0] and "README" not in messages[0]
+
+
+def test_other_files_never_start_the_crowd_warning(data_dir: Path, caplog: pytest.LogCaptureFixture) -> None:
+    for i in range(8):
+        put(data_dir, f"f{i}.ttf", "中")
+    (data_dir / "fonts" / "zz-README").write_text("x")
+    with caplog.at_level(logging.WARNING, logger="plexiac.fonts"):
+        assert len(userfonts.faces()[1]) == 8
+    assert caplog.records == []
+
+
+def test_a_hostile_file_name_is_escaped_in_the_log(data_dir: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.WARNING, logger="plexiac.fonts"):
+        assert userfonts._loads(data_dir / "bad\x1b[2Jname.ttf") is False    # the name alone is enough; no file needed
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "bad" in log and "\x1b" not in log

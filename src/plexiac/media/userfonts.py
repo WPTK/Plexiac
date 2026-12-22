@@ -43,7 +43,7 @@ def _loads(path: Path) -> bool:
         font.getlength("a")
         return True
     except Exception as error:     # a broken or hostile file can fail in many ways; none may reach the caption
-        log.warning("font %s skipped: %s", path.name, type(error).__name__)
+        log.warning("font %a skipped: %s", path.name, type(error).__name__)
         return False
 
 
@@ -54,9 +54,6 @@ def _scan(folder: Path) -> dict[str, Path]:
     except OSError:
         return found
     for name in names:
-        if len(found) >= MAX_FILES:
-            log.warning("font %s skipped: more than %d fonts", name, MAX_FILES)
-            continue
         path = folder / name
         if path.suffix.lower() not in SUFFIXES:
             continue
@@ -66,8 +63,11 @@ def _scan(folder: Path) -> dict[str, Path]:
             continue
         if not stat.S_ISREG(info.st_mode):
             continue
+        if len(found) >= MAX_FILES:      # a font file, and one too many: say so once for the scan and read no more
+            log.warning("more than %d fonts in the folder: the rest are skipped", MAX_FILES)
+            break
         if info.st_size > MAX_BYTES:
-            log.warning("font %s skipped: larger than %d MB", name, MAX_BYTES // (1024 * 1024))
+            log.warning("font %a skipped: larger than %d MB", name, MAX_BYTES // (1024 * 1024))
             continue
         if _loads(path):
             found[PREFIX + name] = path
