@@ -3,12 +3,12 @@
 
     python scripts/fuzz_parse.py [--seconds 300] [--seed N] [--max-inputs N] [--timeout 2] [--memory-mib 200] [--out DIR]
 
-Mutated copies of small synthetic subtitle files (SRT, WebVTT, ASS, MicroDVD, TTML) go into `parse` with every format hint.
+Mutated copies of small synthetic subtitle files (SRT, WebVTT, ASS, MicroDVD, TTML, bracketed-time MPL2) go into `parse` with every format hint.
 The contract: `decode` never raises, and `parse` returns cues or raises ValueError ("unrecognised subtitle format"); anything
 else is a failure, and so is a call over --timeout seconds or a call that allocates more than --memory-mib at its peak
 (tracemalloc, on inputs that take 0.05 s or more). A failing input is saved to --out with its seed and reason, the seed is printed, and the exit code is 1.
-Before fuzzing, the self-test replays the inputs that once broke the readers (random bytes with a TTML hint among them); a
-reader that fails it stops the run.
+Before fuzzing, the self-test checks that the reader came from this checkout's src and replays the inputs that once broke the
+readers (random bytes with a TTML hint among them); a reader that fails it stops the run.
 
 Standard library plus the app itself. The per-input time limit runs the call in a worker thread and waits on it, so it works
 on Windows (no signal.alarm). A call that hangs cannot be killed: it is reported and the run stops. See docs/qa/nightly.md.
@@ -28,11 +28,13 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
-try:
-    from plexiac.subtitles.parse import _FORMATS, decode, parse
-except ImportError:      # run from a checkout without an install
-    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
-    from plexiac.subtitles.parse import _FORMATS, decode, parse
+# The checkout's own src goes first, so an editable install of some other tree (or an old installed copy) can never be
+# the code under test; the self-test checks where the reader really came from.
+SRC = Path(__file__).resolve().parents[1] / "src"
+if SRC.is_dir():
+    sys.path.insert(0, str(SRC))
+from plexiac.subtitles import parse as _parse_module  # noqa: E402
+from plexiac.subtitles.parse import _FORMATS, decode, parse  # noqa: E402
 
 # What `parse` documents: cues, or ValueError. Nothing else may come out.
 DOCUMENTED = (ValueError,)
@@ -170,6 +172,9 @@ def check_one(parse_fn: Any, data: bytes, hint: str | None, strip_sdh: bool, tim
 def self_test() -> list[str]:
     """Problems found replaying the inputs that once broke a reader; empty when all are handled."""
     problems = []
+    where = Path(_parse_module.__file__).resolve()
+    if SRC.resolve() not in where.parents:
+        problems.append(f"the reader under test is {where}, not the one in this checkout ({SRC}); run from the checkout with its src first on the path")
     for data, hint in regression_inputs():
         why = check_one(parse, data, hint, False, 5.0, memory_mib=1e9)
         if why:

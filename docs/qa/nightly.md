@@ -54,7 +54,7 @@ peak. The time limit uses a worker thread, not `signal.alarm`, so it works on Wi
 it is reported and the run stops. Memory is measured with `tracemalloc` on a second run of any input that took 0.05 s or more
 (tracing slows a call several times over and would blame slow inputs for being slow).
 
-Before fuzzing, a self-test replays the inputs that once broke a reader, among them random bytes with a TTML hint, which let
+The script puts the checkout's own `src` first on the path, so it never fuzzes an installed or editable copy of another tree. Before fuzzing, a self-test first checks that the reader it imported lives under that `src`, then replays the inputs that once broke a reader, among them random bytes with a TTML hint, which let
 the XML reader's own error out. If any of them fails again the run stops with exit code 1.
 
 A failing input is saved as `fail-SEED-N.bin` with a `.json` beside it (seed, hint, reason). Replay it with

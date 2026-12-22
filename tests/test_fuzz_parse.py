@@ -98,3 +98,15 @@ def test_a_call_that_allocates_too_much_fails_and_a_fast_one_is_not_traced():
         return [len(block)]
     assert "allocated" in fuzz_parse.check_one(hungry, b"x", None, False, 2.0, memory_mib=20)
     assert fuzz_parse.check_one(hungry, b"x", None, False, 2.0, memory_mib=200) is None
+
+
+def test_the_self_test_fails_when_the_reader_is_not_from_this_checkout(monkeypatch, tmp_path):
+    assert fuzz_parse.SRC.is_dir() and fuzz_parse.self_test() == []
+    monkeypatch.setattr(fuzz_parse, "SRC", tmp_path)          # as if the reader had come from another tree
+    problems = fuzz_parse.self_test()
+    assert problems and "not the one in this checkout" in problems[0]
+
+
+def test_the_reader_under_test_lives_under_the_checkout():
+    from plexiac.subtitles import parse as mod
+    assert fuzz_parse.SRC.resolve() in Path(mod.__file__).resolve().parents
