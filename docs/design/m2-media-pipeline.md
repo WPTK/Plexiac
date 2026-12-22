@@ -336,7 +336,7 @@ running requests and the self-test and waits for their FFmpeg processes to exit.
 `media/paths.py` (`resolve`): the `file` key of the item's media JSON, translated by the path mappings, which must stay
 inside the media root or a mapped folder.
 
-Errors are JSON `{"error": "<plain sentence>"}` and never contain a path or a command line: 404 no such item or the
+Errors are JSON `{"error": "<plain sentence>", "code": "<short code>"}` (the codes are listed in `src/plexiac/web/errors.py`) and never contain a path or a command line: 404 no such item or the
 file is missing, 409 the file is outside the folders Plexiac may read, 422 validation (names the field, for example
 `The value for 'boxes.0.text' is not valid: ...`), 429 busy (`Retry-After: 2`), 502 FFmpeg failed, 504 timeout, 499 the
 client went away. Every route that can start FFmpeg watches `request.is_disconnected()` and sets the cancel event, so
