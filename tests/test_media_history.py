@@ -152,22 +152,12 @@ def _save_small(con, cfg, title: str) -> int:
                         mime="image/jpeg")
 
 
-def test_usage_counts_one_allowance_for_each_thumbnail(con, cfg) -> None:
+def test_usage_counts_each_thumbnail_at_its_stored_size(con, cfg) -> None:
     with_thumb = _save_small(con, cfg, "a")
     history.save(con, cfg, kind="clip", title="b", item_id=None, params={}, data=b"\0" * 1000, mime="video/mp4")   # no thumbnail
-    files = sum(p.stat().st_size for p in cfg.saved_dir.iterdir() if not p.name.endswith(".thumb.jpg"))
+    files = sum(p.stat().st_size for p in cfg.saved_dir.iterdir())                  # the files and the thumbnail, as they lie on disk
     assert history.get(con, cfg, with_thumb)[0]["thumb_path"]
-    assert history.usage(con)["bytes"] == files + history.THUMB_ALLOWANCE
-    thumb = next(p for p in cfg.saved_dir.iterdir() if p.name.endswith(".thumb.jpg"))
-    assert thumb.stat().st_size <= history.THUMB_ALLOWANCE
-
-
-def test_the_allowance_covers_a_noise_thumbnail_of_a_wide_frame(tmp_path) -> None:
-    import os
-    noise = Image.frombytes("RGB", (1280, 720), os.urandom(1280 * 720 * 3))
-    out = tmp_path / "t.jpg"
-    assert history._thumbnail(_jpeg_of(noise), out)
-    assert out.stat().st_size <= history.THUMB_ALLOWANCE
+    assert history.usage(con)["bytes"] == files
 
 
 def _jpeg_of(image: Image.Image) -> bytes:
@@ -176,31 +166,28 @@ def _jpeg_of(image: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def test_the_cap_counts_thumbnails(con, cfg, monkeypatch) -> None:
-    """Three tiny pieces whose files are nowhere near the cap, but whose thumbnails together would pass it."""
+def test_the_cap_counts_thumbnails(con, cfg) -> None:
+    """Pieces whose files are small but whose thumbnails, with them, would pass the cap."""
     from plexiac import settings
     settings.set(con, "saved_cap_mb", 50)
-    monkeypatch.setattr(history, "THUMB_ALLOWANCE", 20 * 1024 * 1024)
     first = _save_small(con, cfg, "1")
-    second = _save_small(con, cfg, "2")
-    assert [e["id"] for e in history.listing(con)] == [second, first]              # 2 x 20 MB still fits under 50 MB
-    third = _save_small(con, cfg, "3")                                               # 3 x 20 MB does not: the oldest goes
-    assert [e["id"] for e in history.listing(con)] == [third, second]
-    assert not any(p.name.startswith(f"{first}.") for p in cfg.saved_dir.iterdir())
+    thumb = history.usage(con)["bytes"] - con.execute("SELECT SUM(bytes) FROM saved").fetchone()[0]
+    assert thumb > 0
+    con.execute("UPDATE saved SET bytes = ? WHERE id = ?", (50 * 1024 * 1024 - thumb - 10, first))   # full to within 10 bytes
+    second = _save_small(con, cfg, "2")                                              # the file alone would fit; with its thumbnail it does not
+    assert [e["id"] for e in history.listing(con)] == [second]
 
 
-def test_an_install_pushed_over_its_limit_by_the_count_loses_nothing_until_the_next_save(con, cfg, monkeypatch) -> None:
-    """On the first start after the change the count rises. Nothing reads that as a reason to delete: pieces go only
-    when a new one is saved and does not fit, oldest first and only as many as that save needs."""
+def test_pieces_saved_before_thumbnails_were_counted_still_count_as_before(con, cfg) -> None:
+    """On upgrade nothing is deleted that today's limit keeps: old pieces carry no thumbnail size, so a store that
+    fit under the old count still fits, and a new save removes pieces only as the old count would."""
     from plexiac import settings
     settings.set(con, "saved_cap_mb", 50)
-    monkeypatch.setattr(history, "THUMB_ALLOWANCE", 0)                              # the count as it was before
-    ids = [_save_small(con, cfg, str(i)) for i in range(3)]
-    monkeypatch.setattr(history, "THUMB_ALLOWANCE", 20 * 1024 * 1024)               # the count after the upgrade: 60 MB of 50
-    used = history.usage(con)
-    assert used["bytes"] > used["cap"], "the store now reads as over its limit"
-    assert [e["id"] for e in history.listing(con)] == ids[::-1]                     # reading deletes nothing
-    assert len(list(cfg.saved_dir.iterdir())) == 6                                  # no file went either
-    newest = _save_small(con, cfg, "4")
-    # making room for one more piece needs the count under the cap again: 3 old + 1 new = 80 MB, so 2 must go (to 40 MB), the two oldest
-    assert [e["id"] for e in history.listing(con)] == [newest, ids[2]]
+    each = int(16.6 * 1024 * 1024)                                                   # three of these: 49.8 MB of 50, under the old count
+    for i in range(3):
+        con.execute("INSERT INTO saved(kind, title, params, path, thumb_path, mime, bytes, created_at) "
+                    "VALUES ('meme', ?, '{}', ?, ?, 'image/jpeg', ?, 0)", (str(i), f"{i + 1}.jpg", f"{i + 1}.thumb.jpg", each))
+    assert history.usage(con)["bytes"] == 3 * each
+    newest = _save_small(con, cfg, "new")                                            # a few KB: fits under the old count
+    assert next(e["id"] for e in history.listing(con)) == newest
+    assert len(history.listing(con)) == 4                                            # nothing removed

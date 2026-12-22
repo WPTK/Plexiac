@@ -158,7 +158,13 @@ CREATE TABLE link_deletes(
 );
 """
 
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]
+SCHEMA_V4 = """
+-- The size of a saved piece's thumbnail, counted toward the saved limit with the piece. 0 for a piece saved before
+-- thumbnails were counted: the limit keeps what it kept, and nothing is removed because of the upgrade.
+ALTER TABLE saved ADD COLUMN thumb_bytes INTEGER NOT NULL DEFAULT 0;
+"""
+
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]
 
 
 class UnsupportedSqlite(RuntimeError):
