@@ -277,6 +277,7 @@ const options = createOptions({
     touch();
     draw();
   },
+  onCrop() { draw({ now: true }); },
   onShift(delta) {
     script.shift(delta);
     if (state.captionAuto && state.mode !== "gif") {

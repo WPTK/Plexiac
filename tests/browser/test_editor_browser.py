@@ -108,8 +108,8 @@ def test_one_name_and_one_word_per_action_in_the_options_sheet(page_phone, app_u
     expect(sheet).to_be_visible()
     words = sheet.inner_text()
     assert not BANNED.search(words), words
-    assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "Earlier", "On time", "Later"]
-    assert page.locator("#options .opt:not([hidden]) button").count() == 8
+    assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "Earlier", "On time", "Later", "Detect again", "Never crop"]
+    assert page.locator("#options .opt:not([hidden]) button").count() == 10
     assert sheet.locator("details, [aria-expanded]").count() == 0, "nothing opens inside the sheet"
     assert "File" not in words, "the File row is for GIF mode only"
 
@@ -126,7 +126,7 @@ def test_sheet_buttons_and_script_rows_are_44_px_at_phone_width(page_phone, app_
     page.locator("[data-open-sheet=options]").click()
     expect(page.locator("#options")).to_be_visible()
     buttons = page.locator("#options button:visible")
-    assert buttons.count() == 9
+    assert buttons.count() == 11
     for el in buttons.all():
         box = el.bounding_box()
         assert box["height"] >= 44 and box["width"] >= 44, ("sheet button", el.inner_text(), box)
@@ -820,3 +820,16 @@ def test_the_missing_characters_note_is_cleared_when_a_render_fails(page_wide, a
     expect(note).to_have_text("")
     page_wide.unroute("**/api/meme")
     forgive(page_wide, 502)
+
+
+def test_never_crop_changes_the_status_and_asks_for_the_picture_again(page_phone, app_url):
+    page = page_phone
+    open_editor(page, app_url)
+    page.locator("[data-open-sheet=options]").click()
+    sheet = page.locator("#options")
+    expect(sheet).to_be_visible()
+    asked = []
+    page.on("request", lambda r: asked.append(r.url) if r.url.endswith("/api/meme") else None)
+    sheet.locator("[data-crop=never]").click()
+    expect(sheet.locator("#bars")).to_have_text("Not cropped")
+    assert asked, "the picture is asked for again"

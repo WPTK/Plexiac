@@ -108,6 +108,11 @@
       <button class="btn quiet" type="button" data-shift="0">On time</button>
       <button class="btn" type="button" data-shift="250">Later</button>
     </div></div>
+  <div class="opt"><span id="opt-bars">Black bars<output class="shift" id="bars" hidden></output></span>
+    <div class="timing" role="group" aria-labelledby="opt-bars">
+      <button class="btn" type="button" data-crop="detect">Detect again</button>
+      <button class="btn" type="button" data-crop="never">Never crop</button>
+    </div></div>
   <p class="err" id="timing-error" role="status" hidden></p>
 </dialog>
 {% endblock %}

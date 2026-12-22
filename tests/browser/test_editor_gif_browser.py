@@ -646,7 +646,7 @@ def test_options_in_gif_mode_has_one_file_row_and_the_file_choice_is_remembered(
     expect(sheet).to_be_visible()
     words = sheet.inner_text()
     assert not BANNED.search(words), words
-    assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "GIF", "Video with sound", "Earlier", "On time", "Later"]
+    assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "GIF", "Video with sound", "Earlier", "On time", "Later", "Detect again", "Never crop"]
     assert "WebP" not in words and sheet.locator("details, [aria-expanded]").count() == 0
     for el in sheet.locator("button:visible").all():
         box = el.bounding_box()

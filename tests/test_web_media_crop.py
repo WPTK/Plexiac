@@ -10,7 +10,6 @@ import time
 from pathlib import Path
 
 import httpx
-import psutil
 import pytest
 from PIL import Image
 
@@ -72,10 +71,9 @@ async def test_never_crop_returns_an_uncropped_frame_and_survives_a_restart(tmp_
             assert _stored(app, item) == ""
             assert _aspect(await client.post("/api/meme", json=meme)) == pytest.approx(4 / 3, abs=0.01)
     again = _app(tmp_path, bars_dir)
-    async with again.router.lifespan_context(again):
-        async with _client(again) as client:
-            assert (await client.get(f"/api/items/{item}/crop")).json()["state"] == "uncropped"
-            assert _aspect(await client.post("/api/meme", json=meme)) == pytest.approx(4 / 3, abs=0.01)
+    async with again.router.lifespan_context(again), _client(again) as client:
+        assert (await client.get(f"/api/items/{item}/crop")).json()["state"] == "uncropped"
+        assert _aspect(await client.post("/api/meme", json=meme)) == pytest.approx(4 / 3, abs=0.01)
 
 
 async def test_detect_again_replaces_the_stored_answer(tmp_path, bars_dir):
@@ -101,14 +99,13 @@ async def test_the_state_is_off_when_auto_crop_is_off(tmp_path, bars_dir):
 
 async def test_the_crop_routes_check_their_input(tmp_path, bars_dir):
     app = _app(tmp_path, bars_dir)
-    async with app.router.lifespan_context(app):
-        async with _client(app) as client:
-            r = await client.put("/api/items/1/crop", json={"mode": "sometimes"})
-            assert r.status_code == 422 and "mode" in r.json()["error"]
-            assert (await client.get("/api/items/9999/crop")).status_code == 404
-            assert (await client.put("/api/items/9999/crop", json={"mode": "never"})).status_code == 404
-            r = await client.put("/api/items/99999999999999999999/crop", json={"mode": "never"})
-            assert r.status_code in (404, 422)
+    async with app.router.lifespan_context(app), _client(app) as client:
+        r = await client.put("/api/items/1/crop", json={"mode": "sometimes"})
+        assert r.status_code == 422 and "mode" in r.json()["error"]
+        assert (await client.get("/api/items/9999/crop")).status_code == 404
+        assert (await client.put("/api/items/9999/crop", json={"mode": "never"})).status_code == 404
+        r = await client.put("/api/items/99999999999999999999/crop", json={"mode": "never"})
+        assert r.status_code in (404, 422)
 
 
 async def test_a_client_that_leaves_stops_detect_again(tmp_path, bars_dir):
