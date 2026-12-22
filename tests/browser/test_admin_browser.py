@@ -439,6 +439,29 @@ def test_pin_page_shows_the_code_and_keeps_one_main_button(page_phone, app_url):
     assert link.get_attribute("href") == "https://plex.tv/link" and link.get_attribute("target") == "_blank"
 
 
+def test_a_malformed_address_gets_the_apps_sentence(page_phone, app_url):
+    """The form is sent, and the answer is the app's sentence beside the field, not the browser's own bubble."""
+    page = page_phone
+    page.goto(app_url + "/setup/connect", wait_until="domcontentloaded")
+    page.locator("summary").click()
+    page.locator("#m-url").fill("not an address")
+    page.locator("#m-token").fill("token")
+    with page.expect_navigation():
+        page.locator("form[action$='/setup/connect/manual'] button[type=submit]").click()
+    expect(page.locator("#m-url-err")).to_be_visible()
+    expect(page.locator("#m-url")).to_have_attribute("aria-invalid", "true")
+    assert page.locator("#m-url-err").inner_text().strip() != "Error:"
+
+
+def test_a_malformed_web_address_gets_the_apps_sentence(page_phone, scratch_app_url):
+    page = page_phone
+    page.goto(scratch_app_url + "/settings/web", wait_until="domcontentloaded")
+    page.locator("#l-public_url").fill("not an address")
+    with page.expect_navigation():
+        page.locator("button.btn.main").click()
+    expect(page.locator("#l-public_url-err")).to_be_visible()
+
+
 def test_every_admin_page_is_in_the_page_list():
     assert set(ADMIN_PAGES) <= {c.name for c in PAGES}
 

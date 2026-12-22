@@ -10,7 +10,7 @@
 {% block main %}
 <div class="plain">
   {% if saved %}<p class="note" id="web-saved" role="status" data-announce="Saved.">Saved.</p>{% endif %}
-  <form class="form" method="post" action="{{ url('/settings/web') }}">
+  <form class="form" method="post" action="{{ url('/settings/web') }}" novalidate>
     <label class="field"><span>Extra names</span>
       <input id="w-hosts" name="hosts" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="plexiac.example, .example.org" value="{{ values.hosts }}"{% if errors.hosts %} aria-invalid="true" aria-describedby="w-hosts-err"{% endif %}></label>
     {% if errors.hosts %}<p class="problem" id="w-hosts-err"><span class="vh">Error: </span>{{ errors.hosts }}</p>{% endif %}
