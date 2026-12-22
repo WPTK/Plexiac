@@ -883,7 +883,6 @@ class Gate:
             with self._warm_lock:
                 self._warm_used -= 1
             return None
-        dur = item.get("duration_ms")
         later = [m for m in (item.get("moments") or []) if self._t({**item, "t_ms": m}) not in tried]
         t = next((c for c in (*(self._t({**item, "t_ms": m}) for m in later),
                               *(self._t({**item, "t_ms": tried[0] + d}) for d in (1000, 5000, 30000)),
