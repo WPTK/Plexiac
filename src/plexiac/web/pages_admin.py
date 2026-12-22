@@ -409,7 +409,7 @@ async def setup_start(request: Request) -> Response:
 
 @router.post("/setup/start")
 async def setup_start_go(request: Request) -> Response:
-    request.app.state.crawler.resume()
+    await api.crawler_resume(request)
     try:
         await api.start_sync(request)
     except ApiError as e:

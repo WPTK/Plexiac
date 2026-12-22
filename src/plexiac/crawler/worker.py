@@ -28,6 +28,7 @@ MAX_RETRIES = 2              # a failed job is tried again twice, then marked fa
 VOCAB_EVERY = 200            # refresh the typo vocabulary after this many newly indexed items
 RATE_WINDOW_S = 300
 PAUSED_BY_USER = "Paused from the status page."
+WAITING_FOR_START = "Waiting for you to press Start reading in setup."
 EXTRACT_TIMEOUT_S = 1800.0
 UNKNOWN_LENGTH_S = 4 * 3600.0     # a title of unknown length is given the time a four hour title needs
 SLOWEST_RATE = min(r for p in PACES.values() for r in p.readrate if r is not None)
@@ -108,6 +109,7 @@ class Crawler:
         self._con: sqlite3.Connection | None = None
         self._client: Any = None
         self._manual_pause = False
+        self._pause_reason = PAUSED_BY_USER
         self._pause_event = asyncio.Event()      # set by pause(), so a running batch notices at once
         self._sessions: list[dict] = []
         self._load: float | None = None
@@ -129,15 +131,16 @@ class Crawler:
 
     # -- control -------------------------------------------------------------------------------------------------
 
-    def pause(self) -> None:
+    def pause(self, reason: str = PAUSED_BY_USER) -> None:
         self._manual_pause = True
+        self._pause_reason = reason
         self._pause_event.set()
-        self._set("paused", PAUSED_BY_USER)             # status() is read straight after; the next tick would be late
+        self._set("paused", reason)             # status() is read straight after; the next tick would be late
 
     def resume(self) -> None:
         self._manual_pause = False
         self._pause_event.clear()
-        if self._reason == PAUSED_BY_USER:
+        if self._reason == self._pause_reason:
             self._set("starting", "")
 
     def status(self) -> dict[str, Any]:
@@ -195,7 +198,7 @@ class Crawler:
     async def _tick(self, con: sqlite3.Connection) -> None:
         s = settings.all(con)
         if self._manual_pause:
-            self._set("paused", PAUSED_BY_USER)
+            self._set("paused", self._pause_reason)
             return await asyncio.sleep(self._tick_s)
         if not s["crawler_enabled"]:
             self._set("paused", "The crawler is turned off in the settings.")

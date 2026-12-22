@@ -269,8 +269,8 @@ Check: open the HTTPS address on the phone. The **Settings** and the picture pag
 
 ## 7. What the first crawl does
 
-The *crawl* is Plexiac reading the subtitles of every title in your enabled libraries. It happens in the background,
-in order:
+The *crawl* is Plexiac reading the subtitles of every title in your enabled libraries. It happens in the background, in order. A new install waits until you press **Start reading** in setup (or **Resume**
+on the Status page), so nothing is read while you are still choosing libraries and folders. The order:
 
 1. **Subtitles Plex already holds first.** Plex stores subtitle files that sit next to a video and tracks it has
    downloaded. Plexiac fetches these from Plex's own interface. This is the fast part, and you can search

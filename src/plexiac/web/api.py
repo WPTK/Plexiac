@@ -145,6 +145,8 @@ async def crawler_pause(request: Request) -> dict:
 
 @router.post("/api/crawler/resume")
 async def crawler_resume(request: Request) -> dict:
+    with transaction(_con(request)):
+        settings.mark_reading_started(_con(request))
     request.app.state.crawler.resume()
     return request.app.state.crawler.status()
 

@@ -16,9 +16,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from plexiac import db, sysinfo
+from plexiac import db, settings, sysinfo
 from plexiac.config import Config
-from plexiac.crawler.worker import Crawler, Deps, default_client_factory, open_connection
+from plexiac.crawler.worker import WAITING_FOR_START, Crawler, Deps, default_client_factory, open_connection
 from plexiac.web import errors, pages_admin, pages_make, pages_network, pages_saved, pages_search
 from plexiac.web.api import ApiError, router
 from plexiac.web.api_media import router as media_router
@@ -98,6 +98,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             app.state.media_ready = True
             # 6. the crawler
             app.state.crawler = crawler or Crawler(cfg, con_factory, client_factory, deps=Deps.default())
+            if not settings.reading_started(app.state.con):       # a fresh install reads only once the person says so
+                app.state.crawler.pause(WAITING_FOR_START)
             crawler_task = asyncio.create_task(app.state.crawler.run())
             yield
         finally:

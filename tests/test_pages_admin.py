@@ -44,6 +44,7 @@ class FakeCrawlerStatus:
         self.status_value = {"state": "running", "reason": "Reading at full speed.",
                              "current": {"item_id": 1, "title": "Harbor Lights"}, "items_per_minute": 4.5, "errors": 0}
         self.calls = []
+        self.held = None
 
     async def run(self):
         import asyncio
@@ -52,9 +53,13 @@ class FakeCrawlerStatus:
     def status(self):
         return self.status_value
 
-    def pause(self):
-        self.calls.append("pause")
-        self.status_value = {**self.status_value, "state": "paused", "reason": "Paused from the status page."}
+    def pause(self, reason=None):
+        if reason is None:
+            self.calls.append("pause")      # a person's pause; the server's own hold (a reason) is kept apart
+        else:
+            self.held = reason
+        reason = reason or "Paused from the status page."
+        self.status_value = {**self.status_value, "state": "paused", "reason": reason}
 
     def resume(self):
         self.calls.append("resume")
@@ -190,9 +195,11 @@ async def test_whole_wizard_with_posts_only(site):
     html = clean(r)
     page_ok(html)
     assert "Harbor Films" in html and "Start reading" in html and "5 of 5" in html
+    assert c.crawler.held == "Waiting for you to press Start reading in setup." and "resume" not in c.crawler.calls
+    assert not settings.reading_started(c.app.state.con)
     r = await c.post("/setup/start")
     assert r.status_code == 303 and r.headers["location"].startswith("/status")
-    assert "resume" in c.crawler.calls
+    assert "resume" in c.crawler.calls and settings.reading_started(c.app.state.con)
 
 
 async def test_wrong_token_is_explained_beside_the_field_and_never_echoed(site):
