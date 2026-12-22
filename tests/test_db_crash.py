@@ -9,7 +9,7 @@ import sqlite3
 
 import pytest
 
-from db_writer import Child, problems, seed
+from db_writer import Child, after_a_kill, problems, seed
 from plexiac import db
 from plexiac.index import maintenance
 from test_db_upgrade import _build, _shape
@@ -46,10 +46,10 @@ def test_a_crash_mid_migration_leaves_the_old_version_and_it_migrates_again(tmp_
         assert child.finish() == 9, child.err
         raw = sqlite3.connect(path)
         try:
-            assert raw.execute("PRAGMA user_version").fetchone()[0] == version, f"cut {cut}: the upgrade was not all or nothing"
+            assert after_a_kill(lambda raw=raw: raw.execute("PRAGMA user_version").fetchone()[0]) == version, f"cut {cut}: the upgrade was not all or nothing"
         finally:
             raw.close()
-        con = db.open_database(path)
+        con = after_a_kill(lambda path=path: db.open_database(path))
         try:
             assert con.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
             assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
@@ -60,7 +60,7 @@ def test_a_crash_mid_migration_leaves_the_old_version_and_it_migrates_again(tmp_
 
 
 def _open_after_crash(path) -> sqlite3.Connection:
-    con = db.open_database(path)       # recovers the write-ahead log, as a restart does
+    con = after_a_kill(lambda: db.open_database(path))       # recovers the write-ahead log, as a restart does
     assert problems(con) == []
     return con
 

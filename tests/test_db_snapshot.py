@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import urllib.request
 
-from db_writer import GAP_MS, Child, cues_for, problems, seed
+from db_writer import GAP_MS, Child, after_a_kill, cues_for, problems, seed
 from plexiac import db
 from plexiac.index import store
 from plexiac.index.sqlite_engine import SqliteTextIndex
@@ -40,9 +40,9 @@ def test_a_snapshot_taken_while_the_crawler_writes_restores_to_a_working_instanc
     assert wal.exists() and wal.stat().st_size > 0, "the point is a log that has not been checkpointed"
     for name in ("plexiac.db", "plexiac.db-wal", "plexiac.db-shm"):
         if (live / name).exists():
-            shutil.copy2(live / name, data / name)
+            after_a_kill(lambda name=name: shutil.copy2(live / name, data / name))
 
-    copy = db.open_database(data / "plexiac.db")
+    copy = after_a_kill(lambda: db.open_database(data / "plexiac.db"))
     try:
         assert problems(copy) == []
         indexed = _indexed(copy)

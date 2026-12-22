@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 from plexiac import db
@@ -77,6 +79,27 @@ def problems(con) -> list[str]:
     if docs - known:
         out.append(f"search documents with no item: {sorted(docs - known)[:5]}")
     return out
+
+
+def after_a_kill(step, *, seconds: float = 15.0):
+    """Run `step()`, trying again while Windows still holds the locks of a process that was just killed.
+
+    A killed process's byte-range locks on the database and its shared-memory file are let go a moment after the
+    process has ended; until then a read of the `-shm` file fails with "locked a portion of the file" and SQLite
+    answers "disk I/O error" instead of "busy". The loop ends the moment the locks are gone and never runs on Linux.
+    shortcut: a bounded poll, because Windows offers nothing to wait on; drop it if the tests only ever run on Linux."""
+    deadline = time.monotonic() + seconds
+    while True:
+        try:
+            return step()
+        except PermissionError:
+            pass
+        except sqlite3.OperationalError as e:
+            if (e.sqlite_errorcode or 0) & 0xFF != sqlite3.SQLITE_IOERR:
+                raise
+        if time.monotonic() > deadline:
+            return step()
+        time.sleep(0.05)
 
 
 class Child:
