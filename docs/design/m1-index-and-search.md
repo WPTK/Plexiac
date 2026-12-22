@@ -101,8 +101,8 @@ def refresh_vocab(con, engine: TextIndex) -> int                   # rebuild the
   look like it. Every candidate is decided, all inside one savepoint, so the result never depends on how many there
   are or which ones a filter keeps.
   `match_near` returns `(ids, scores)` for every match; there is no cap and no lower-bound flag.
-- `term_docs(term)`: the number of items containing the term (0 when absent), from the same `fts5vocab` table.
-- `has_term`, `terms`: through an `fts5vocab` table (`row` type). Exclude `textnorm.GAP`.
+- `term_docs(term)`: the number of items containing the term (0 when absent). Read from the stored `vocab` table, so a count is as fresh as the last vocabulary refresh (at most 200 items behind while the crawler runs, current when a pass ends) and can lag after items are removed; a word the table lacks is asked of the `fts5vocab` table instead. The count only decides rare or known, never which items match.
+- `has_term`, `has_prefix`: the stored `vocab` table first, then the `fts5vocab` table (`row` type) for words newer than the last refresh. `terms`: the `fts5vocab` table only, since it feeds the refresh. Exclude `textnorm.GAP`.
 
 ### `index/facets.py` : `ItemFacets`
 
