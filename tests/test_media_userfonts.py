@@ -275,6 +275,11 @@ def test_pieces_keep_a_mark_or_selector_with_the_character_before() -> None:
     assert caption._pieces("\u231a\ufe0f\u4e2d") == [("", "\u231a\ufe0f"), ("", "\u4e2d")]
 
 
+def test_pieces_keep_a_skin_tone_with_the_emoji_before() -> None:
+    wave = "\U0001F44B\U0001F3FD"                              # a waving hand and its skin tone: one picture
+    assert caption._pieces(wave + wave) == [("", wave), ("", wave)]
+
+
 def test_a_font_removed_while_a_render_is_under_way_falls_back_to_the_built_in_fonts(
         data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     path = put(data_dir, "a.ttf")

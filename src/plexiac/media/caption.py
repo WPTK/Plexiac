@@ -174,9 +174,13 @@ def _is_wide(ch: str) -> bool:
     return unicodedata.east_asian_width(ch) in ("W", "F") and not unicodedata.category(ch).startswith("P")
 
 
+_SKIN_TONES = ("\U0001F3FB", "\U0001F3FF")     # the five emoji skin tones: each colours the emoji before it
+
+
 def _joins(before: str, ch: str) -> bool:
-    """True when `ch` belongs to `before`: a mark, joiner or variation selector after it, or anything after a joiner."""
-    return before == "‍" or _attaches(ch) or unicodedata.category(ch).startswith("M")
+    """True when `ch` belongs to `before`: a mark, joiner, variation selector or skin tone after it, or anything
+    after a joiner."""
+    return before == "‍" or _attaches(ch) or unicodedata.category(ch).startswith("M") or _SKIN_TONES[0] <= ch <= _SKIN_TONES[1]
 
 
 def _pieces(paragraph: str) -> list[tuple[str, str]]:
