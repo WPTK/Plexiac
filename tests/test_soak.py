@@ -6,6 +6,7 @@ import random
 import re
 import sys
 import threading
+import types
 import time
 from pathlib import Path
 
@@ -29,7 +30,7 @@ def points(rss_mib=lambda m: 100.0, fds=lambda m: 40, n=None, oom=0, peak_gib=0.
     for i in range(n):
         minute = i * STEP_S / 60
         out.append({"ts": 1000.0 + i * STEP_S, "app_kb": int(rss_mib(minute) * MIB_KB), "cur": int(0.5 * 2**30),
-                    "peak": int(peak_gib * 2**30), "oom_kill": oom, "fds": fds(minute), "ffn": 0})
+                    "peak": int(peak_gib * 2**30), "oom_kill": oom, "fds": fds(minute), "ffn": 0, "sampler_alive": True})
     return out
 
 
@@ -94,6 +95,38 @@ def test_a_sampler_that_stops_part_way_fails_even_with_a_leak_in_the_app():
     assert not soak.passed(rows)
     assert not by["samples"]["ok"] and "no new line" in by["samples"]["detail"]
     assert not by["sampler_alive"]["ok"] and "exited by point 13 of 40" in by["sampler_alive"]["detail"]
+
+
+def test_the_probe_records_the_samplers_state_and_the_open_file_count(monkeypatch):
+    """Probe reads Sampler.alive() and the app's last line; a rename of either must fail here, not in a nightly run."""
+    class FakeSampler:
+        def __init__(self, container):
+            self.container, self.samples, self.live = container, [{"ts": 5.0, "app_kb": 7}], True
+        def alive(self):
+            return self.live
+        def stop(self):
+            self.live = False
+
+    monkeypatch.setattr(soak.gate, "Sampler", FakeSampler)
+    monkeypatch.setattr(soak.gate, "in_container", lambda c, cmd, timeout=None: types.SimpleNamespace(returncode=0, stdout=b"41"))
+    probe = soak.Probe("c")
+    assert probe() == {"ts": 5.0, "app_kb": 7, "fds": 41, "sampler_alive": True}
+    probe.stop()
+    assert probe()["sampler_alive"] is False
+
+
+def test_the_sampler_row_needs_a_reading_at_every_point():
+    """A point that carries no sampler_alive value is a probe that could not read it: the row fails and says so."""
+    def row(pts):
+        return next(r for r in soak.verdict(pts, OK_REQUESTS, healthy=True) if r["name"] == "sampler_alive")
+    pts = points()
+    assert row(pts)["ok"]
+    gap = [{k: v for k, v in p.items() if k != "sampler_alive"} if i == 5 else p for i, p in enumerate(pts)]
+    assert not row(gap)["ok"] and "the sampler's state was not read at point 6 of 40" in row(gap)["detail"]
+    assert not row([{k: v for k, v in p.items() if k != "sampler_alive"} for p in pts])["ok"]
+    assert not row([{**p, "sampler_alive": None} for p in pts])["ok"]
+    dead = [{**p, "sampler_alive": False} if i == 7 else p for i, p in enumerate(pts)]
+    assert not row(dead)["ok"] and "exited by point 8 of 40" in row(dead)["detail"]
 
 
 def test_a_sampler_that_hangs_without_exiting_fails_on_its_repeated_lines():

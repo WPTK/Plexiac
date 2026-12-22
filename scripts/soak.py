@@ -99,9 +99,15 @@ def verdict(samples: list[dict[str, Any]], requests: list[dict[str, Any]], *, he
         detail += f"; the sampler gave no new line for {longest_run} points in a row, so it stalled or stopped"
     row("samples", enough and not stalled, detail)
     dead = next((i for i, s in enumerate(samples) if s.get("sampler_alive") is False), None)
-    row("sampler_alive", dead is None and bool(samples),
-        "no point was read" if not samples else ("alive at every point" if dead is None
-                                                  else f"the sampler process had exited by point {dead + 1} of {len(samples)}"))
+    unread = next((i for i, s in enumerate(samples) if s.get("sampler_alive") is None), None)      # a missing key reads as None
+    if not samples:
+        row("sampler_alive", False, "no point was read")
+    elif dead is not None:
+        row("sampler_alive", False, f"the sampler process had exited by point {dead + 1} of {len(samples)}")
+    elif unread is not None:
+        row("sampler_alive", False, f"the sampler's state was not read at point {unread + 1} of {len(samples)}")
+    else:
+        row("sampler_alive", True, "alive at every point")
     row("requests", bool(requests), f"{len(requests)} requests")
     bad = [r for r in requests if r["status"] is None or r["status"] >= 500]
     row("no_5xx", not bad, f"{len(bad)} of {len(requests)} answered 5xx or dropped" + (f", first {bad[0]['path']}" if bad else ""))
