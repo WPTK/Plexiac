@@ -38,7 +38,7 @@ def _reads(con, fn):
 
 
 def test_candidates_that_cannot_straddle_a_gap_are_kept_without_reading_them(con, corpus):
-    (ids, _), reads, ms = _reads(con, lambda: corpus.match_near(["the", "you"], 12))
+    (ids, _, _), reads, ms = _reads(con, lambda: corpus.match_near(["the", "you"], 12))
     print(f"near: {reads} transcript queries, {ms:.0f} ms, {len(ids)} items kept")
     assert len(ids) == N_ITEMS and reads == 0
 
@@ -73,7 +73,7 @@ def test_spread_words_next_to_a_scene_gap_are_settled_without_reading_transcript
     n = 1500
     _three_word_items(con, n, "alpha one two beta three four gamma", "later words here", pause_ms={1: 20_000})
     counting = _Counting(con)
-    ids, _ = SqliteTextIndex(counting).match_near(["alpha", "beta", "gamma"], 12)
+    ids, _, _ = SqliteTextIndex(counting).match_near(["alpha", "beta", "gamma"], 12)
     print(f"near: {counting.fts} FTS5 statements, {counting.transcripts} transcripts read")
     assert len(ids) == n
     assert counting.transcripts <= sqlite_engine.READ_BATCH
@@ -86,7 +86,7 @@ def test_words_that_meet_only_across_a_gap_cost_every_step_then_one_read_each(co
     n = sqlite_engine.READ_BATCH + 100
     _three_word_items(con, n, "alpha beta", "gamma", pause_ms={1: 20_000})
     counting = _Counting(con)
-    ids, _ = SqliteTextIndex(counting).match_near(["alpha", "beta", "gamma"], 12)
+    ids, _, _ = SqliteTextIndex(counting).match_near(["alpha", "beta", "gamma"], 12)
     print(f"near: {counting.fts} FTS5 statements, {counting.transcripts} transcripts read")
     assert ids.tolist() == []
     assert counting.fts == 2 + len(sqlite_engine.SLACK_ORDER)    # the candidates, then every step; none settles any
@@ -151,3 +151,22 @@ def test_near_facet_counts_equal_the_results_after_ticking_them(con, libraries):
     for genre, count in dict(small.facets["genre"]).items():
         assert s.search("banana dog", {"library": ["Small"], "genre": [genre]}).total_items == count
     assert dict(small.facets["genre"]) == {"Comedy": 1, "Drama": 1}
+
+
+def test_one_submitted_phrase_runs_the_near_fallback_once(con):
+    """The view retries a search that found nothing with other flags (the last word as a stem, then no corrections). The
+    near fallback does not depend on any of them, so the phrase is matched near once, not once per retry."""
+    engine = SqliteTextIndex(con)
+    lib = add_library(con)
+    for i in range(3):
+        index(con, engine, add_item(con, lib, f"Item {i}"), say("alpha one two beta"))
+    con.commit()
+    searcher = Searcher(con, engine)
+    near_runs: list[str] = []
+    con.set_trace_callback(lambda s: near_runs.append(s) if "NEAR(" in s and "ORDER BY bm25" in s else None)
+    submitted = searcher.search("alpha beta", {})
+    retried = searcher.search("alpha beta", {}, prefix=True)
+    exact = searcher.search("alpha beta", {}, exact=True)
+    con.set_trace_callback(None)
+    assert [r.mode for r in (submitted, retried, exact)] == ["near", "near", "near"]
+    assert len(near_runs) == 1, near_runs

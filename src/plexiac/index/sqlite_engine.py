@@ -4,11 +4,13 @@ from __future__ import annotations
 import math
 import sqlite3
 from collections.abc import Iterator
+from contextlib import contextmanager
 
 import numpy as np
 
 from .. import textnorm
 from . import locator
+from .engine import Stop, was_interrupted
 
 # FTS5's built-in bm25() constants. They cannot be changed, which is why ranking is redone in search.py.
 FTS_K1 = 1.2
@@ -21,6 +23,9 @@ FTS_B = 0.75
 # re-measuring. A near query runs at most 2 + len(SLACK_ORDER) FTS5 statements.
 SLACK_ORDER = (4, 2, 0, 7)
 READ_BATCH = 500
+# A Stop is asked every this many SQLite virtual machine steps while a statement runs: often enough to end one within
+# a few milliseconds, rare enough that the Python callback costs nothing measurable.
+STOP_CHECK_STEPS = 1000
 
 
 def _varint(buf: bytes, pos: int = 0) -> tuple[int, int]:
@@ -104,7 +109,22 @@ class SqliteTextIndex:
         tf = s * k / np.maximum(FTS_K1 + 1 - s, 1e-9)
         return ids, np.maximum(1, np.rint(tf)).astype(np.int32)
 
-    def match_near(self, words: list[str], distance: int) -> tuple[np.ndarray, np.ndarray]:
+    @contextmanager
+    def _watching(self, stop: Stop | None) -> Iterator[None]:
+        """Abandon any statement run inside the block once `stop` expires (it then raises "interrupted"). The check
+        runs on the calling thread between SQLite steps, so nothing can reach a later statement, as a timer calling
+        `interrupt()` from another thread could."""
+        if stop is None:
+            yield
+            return
+        self.con.set_progress_handler(stop.expired, STOP_CHECK_STEPS)
+        try:
+            yield
+        finally:
+            self.con.set_progress_handler(None, 0)
+
+    def match_near(self, words: list[str], distance: int, stop: Stop | None = None
+                   ) -> tuple[np.ndarray, np.ndarray, bool]:
         """Items where every distinct word occurs inside one scene, in a stretch of at most `distance` + 2 tokens.
 
         That is FTS5's own NEAR(p1 ... pm, distance) rule: one position per phrase within a span whose largest minus
@@ -112,29 +132,50 @@ class SqliteTextIndex:
         candidates are NEAR(words, distance). FTS5 counts the scene-gap token like any other token, so a candidate may
         match only across a gap; see `_settle` for how candidates are decided. Every candidate is decided, so the
         result never depends on how many there are or which ones a filter keeps.
+
+        When `stop` expires first, the answer holds the candidates already decided as matches and leaves out those not
+        yet decided: a subset of the full answer, with `complete` False. A statement running at that moment is
+        abandoned (the connection stays usable; checked inside a SAVEPOINT in WAL mode).
         """
         wanted = list(dict.fromkeys(words))
         near = max(0, int(distance))
         phrases = " ".join(f'"{w}"' for w in wanted)
         query = f"NEAR({phrases}, {near})" if len(wanted) > 1 else phrases
+        rows: list = []
+        left_out: set[int] = set()      # candidates not known to match: decided against, or not decided in time
+        complete = True
         # One read snapshot for every statement below, as in match_phrase.
         self.con.execute("SAVEPOINT match_near")
         try:
-            rows = self.con.execute("SELECT rowid, bm25(doc) FROM doc WHERE doc MATCH ? ORDER BY bm25(doc)",
-                                    (query,)).fetchall()
-            if len(wanted) > 1 and rows:
-                doubtful = self._settle({r[0] for r in rows}, phrases, len(wanted), near)
-                if doubtful:
-                    dropped = locator.items_without_near_window(self.con, sorted(doubtful), wanted, near)
-                    rows = [r for r in rows if r[0] not in dropped]
+            with self._watching(stop):
+                if stop is not None and stop.expired():
+                    complete = False
+                else:
+                    try:
+                        rows = self.con.execute("SELECT rowid, bm25(doc) FROM doc WHERE doc MATCH ? ORDER BY bm25(doc)",
+                                                (query,)).fetchall()
+                    except sqlite3.OperationalError as e:
+                        if not was_interrupted(e):
+                            raise
+                        complete = False
+                    if len(wanted) > 1 and rows:
+                        left_out, stopped = self._settle({r[0] for r in rows}, phrases, len(wanted), near, stop)
+                        complete = not stopped
+                        if left_out and complete:
+                            dropped, unread = locator.items_without_near_window(self.con, sorted(left_out), wanted,
+                                                                                near, stop)
+                            left_out, complete = dropped | unread, not unread
         finally:
             self.con.execute("RELEASE match_near")
+        rows = [r for r in rows if r[0] not in left_out]
         ids = np.fromiter((r[0] for r in rows), np.int64, len(rows))
         scores = np.fromiter((-r[1] for r in rows), np.float32, len(rows))
-        return ids, scores
+        return ids, scores, complete
 
-    def _settle(self, candidates: set[int], phrases: str, m: int, distance: int) -> set[int]:
-        """The candidates FTS5 cannot settle, to be decided by reading their transcripts.
+    def _settle(self, candidates: set[int], phrases: str, m: int, distance: int,
+                stop: Stop | None = None) -> tuple[set[int], bool]:
+        """The candidates FTS5 cannot settle, to be decided by reading their transcripts, and whether `stop` ended
+        the settling early (then the set holds every candidate not yet settled as a match).
 
         A clump of the words within k that holds a gap is also a clump of the words and a GAP within k, so a candidate
         in NEAR(words, k) and not in NEAR(words GAP, k), for any k up to `distance`, has a gap-free match. k is tried
@@ -147,13 +188,20 @@ class SqliteTextIndex:
         for k in (distance, *(m - 2 + e for e in SLACK_ORDER if m - 2 + e < distance)):
             if len(doubtful) <= READ_BATCH:
                 break
-            if k == distance:      # every candidate is in NEAR(words, k) already: one statement, for the gap
-                doubtful &= self._ids(f"NEAR({phrases} {gap}, {k})")
-            elif k == m - 2:       # the words side by side leave no room for a gap: one statement, no gap test
-                doubtful -= self._ids(f"NEAR({phrases}, {k})")
-            else:
-                doubtful -= self._ids(f"NEAR({phrases}, {k}) NOT NEAR({phrases} {gap}, {k})")
-        return doubtful
+            if stop is not None and stop.expired():
+                return doubtful, True
+            try:
+                if k == distance:      # every candidate is in NEAR(words, k) already: one statement, for the gap
+                    doubtful &= self._ids(f"NEAR({phrases} {gap}, {k})")
+                elif k == m - 2:       # the words side by side leave no room for a gap: one statement, no gap test
+                    doubtful -= self._ids(f"NEAR({phrases}, {k})")
+                else:
+                    doubtful -= self._ids(f"NEAR({phrases}, {k}) NOT NEAR({phrases} {gap}, {k})")
+            except sqlite3.OperationalError as e:
+                if not was_interrupted(e):
+                    raise
+                return doubtful, True
+        return doubtful, False
 
     def _ids(self, query: str) -> set[int]:
         return {r[0] for r in self.con.execute("SELECT rowid FROM doc WHERE doc MATCH ?", (query,))}

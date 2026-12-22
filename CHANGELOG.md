@@ -10,12 +10,18 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 - Error answers from the API now carry a short code next to the sentence, so a tool can tell a missing file from a
   missing title without reading the words.
+- A search for words close together stops when you type the next letter or leave the page. When it runs out of
+  time, the results, the filter sheet and a title's lines say "Some results may be missing", and `/api/search`
+  reports the answer as incomplete.
+- The most common words in the library search faster the first time they are typed.
 
 ### Changed
 
 - Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
   vocabulary.
 - Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
+- A search for words close together has a time budget: half a second while you type, two seconds once submitted.
+- Thumbnails of 1080p or smaller video no longer wait behind two large 2160p renders.
 - Reading subtitles from Matroska and transport-stream video files is faster on slow storage: the file is fed to
   FFmpeg in large pieces instead of FFmpeg's own small reads.
 
@@ -24,6 +30,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 - A full data folder now says "The data folder is full" instead of a confusing error.
 - Two Plexiac processes starting together on an older database no longer fail on the upgrade.
 - A result picture that left the page just as it arrived no longer logs a failed load in Safari.
+- A search that found nothing no longer runs the close-together match up to three times.
 - The demo library's generated videos hold the same pictures on every build. Their colours were picked at random,
   and one video could come out as a single flat colour.
 - Leaving the results while a search was still loading (Show in the filter, or a tap on a result) no longer runs the
@@ -48,6 +55,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - Adding a search to history no longer makes a throwaway copy of the whole page.
 - The browser tests wait for the page to change before they read it, everywhere: 43 places read too early once the
   files ran side by side. A console error now names the request that failed.
+- The container gate times twelve 1080p thumbnails requested while two 2160p GIFs render, with a 5 s median budget,
+  and fails unless every one answered while both renders were still running.
 
 ## 2026.12.21.0135ec44d2ba (2026-12-21)
 

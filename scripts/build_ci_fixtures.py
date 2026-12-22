@@ -98,6 +98,8 @@ def commands(out: Path, srt: Path, ass: Path) -> dict[str, list[str]]:
                         "-vf", hdr_tags.format(trc="arib-std-b67") + ",format=yuv420p10le", *BITEXACT, "-c:v", "libx265", "-preset",
                         "ultrafast", "-crf", "32", "-pix_fmt", "yuv420p10le", "-x265-params", _hdr_x265("arib-std-b67"), "-an",
                         str(out / "uhd_hlg.mkv")],
+        "hd_sdr.mkv": [*base, "-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=24:d=3", "-vf", "format=yuv420p", *BITEXACT, "-c:v", "libx264",
+                       "-preset", "veryfast", "-crf", "30", "-an", str(out / "hd_sdr.mkv")],
         # 60 progressive pictures a second woven into 30 interlaced frames: every frame holds two moments, so motion combs
         "interlaced_mpeg2.ts": [*base, "-f", "lavfi", "-i", "testsrc2=s=720x480:r=60000/1001:d=3",
                                 "-vf", "interlace=scan=tff,setsar=8/9,format=yuv420p", *BITEXACT, "-c:v", "mpeg2video", "-b:v", "3000k",
@@ -119,6 +121,7 @@ TAGS = {
     "long_letterbox.mkv": ["long", "letterbox", "scenes", "low-res", "h264"],
     "uhd_hdr10.mkv": ["4k", "hdr10", "hevc", "main10"],
     "uhd_hlg.mkv": ["4k", "hlg", "hevc", "main10"],
+    "hd_sdr.mkv": ["1080p", "sdr", "h264", "small-job"],
     "interlaced_mpeg2.ts": ["interlaced", "mpeg2", "transport-stream", "480i"],
     "anamorphic.mkv": ["anamorphic", "non-square-pixels"],
     "vfr.mp4": ["variable-frame-rate"],
