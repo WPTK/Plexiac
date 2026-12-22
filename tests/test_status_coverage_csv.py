@@ -128,3 +128,16 @@ async def test_a_large_list_is_read_in_pieces(site, monkeypatch):
     monkeypatch.setattr(pages_admin, "export_chunk", counting)
     assert len(parse(await site.get("/status/coverage.csv?state=none"))) == 1201
     assert sizes == [500, 500, 200]
+
+
+async def test_the_list_is_not_reachable_through_the_share_link_host(site):
+    """A share link names the bucket's public address. That name is not one the app answers to, so the list, which
+    needs the same host check as every page, is refused there; and no answer lets another site read it."""
+    from plexiac import settings
+    con = site.app.state.con
+    add_item(con, add_library(con), "Weekend", lane=None, state="none", file=mf(site, "a.mkv"))
+    settings.set(con, "links_public_url", "https://links.example")
+    r = await site.get("/status/coverage.csv?state=none", headers={"host": "links.example"})
+    assert r.status_code == 421 and b"Weekend" not in r.content
+    ok = await site.get("/status/coverage.csv?state=none", headers={"Sec-Fetch-Site": "cross-site"})
+    assert not any(h.lower().startswith("access-control-") for h in ok.headers)
