@@ -123,7 +123,8 @@ app footer. `scripts/hashver.sh` prints it.
 
 ## Releasing
 
-A release is a tag pushed to `main`'s head. The `release` workflow (`.github/workflows/release.yml`) does the rest:
+A release is a tag on `main`'s head, published by starting the `release` workflow
+(`.github/workflows/release.yml`) by hand from `main`. Pushing the tag starts nothing. The workflow does the rest:
 it refuses a tag that is not exactly what `scripts/hashver.sh` prints for that commit, builds the image, runs the same
 checks as CI's container job, pushes `ghcr.io/wptk/plexiac:<version>` and `:latest`, and creates the GitHub release.
 Nothing is ever tagged by hand-typing a version.
@@ -139,13 +140,21 @@ empty `## Unreleased` (`scripts/changelog.py cut`). A section with no bullet poi
 ```
 git switch main && git pull --ff-only
 V=$(sh scripts/hashver.sh)                       # the version of this exact commit, for example 2026.12.20.0123456789ab
-git tag "$V" && git push origin "$V"             # starts the release workflow; wait for it to finish
+git tag "$V" && git push origin "$V"             # the tag alone publishes nothing
+gh workflow run release.yml --ref main -f tag="$V"   # start the release from main; wait for it to finish
 git switch -c "docs/changelog-$V"                # after the release exists:
 python scripts/changelog.py cut CHANGELOG.md "$V" "$(echo "$V" | cut -c1-10 | tr . -)"
 git commit -am "docs: record release $V in the changelog" && git push -u origin HEAD   # open a pull request
 ```
 
-If the workflow fails, fix the cause and run it again from the Actions page ("Run workflow", giving the same tag). A
+**Only from main.** The release job runs in the repository environment `release`, which accepts only runs started
+from `main`. A run started from another branch is refused before its first step, so a commit that is not on `main`
+cannot publish by changing the workflow file. The environment and its branch rule are repository settings
+(Settings, Environments, `release`, deployment branches: `main` only); if they are ever removed, put them back before
+the next release.
+
+If the workflow fails, fix the cause and run it again the same way (or from the Actions page: "Run workflow", branch
+`main`, the same tag). A
 version that is already in the registry is never built or pushed again, so a second run cannot change an image people
 have pinned. Only the latest release moves the `latest` image tag, and only while the tagged commit is still the head
 of `main`.
