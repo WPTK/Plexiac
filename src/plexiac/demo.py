@@ -109,8 +109,10 @@ FILMS = [
 ]
 
 # How each generated file differs. The first two stay plain so a two-item demo is simple.
-SOURCES = ["testsrc2=s=640x360:r=15", "gradients=s=640x360:r=15:speed=0.04", "sierpinski=s=640x360:r=15",
-           "cellauto=s=640x360:r=15:rule=110:scroll=1"]
+# Every source names its seed, and the gradient its colours too: left to FFmpeg they are picked at random on each
+# build, and two random colours of one brightness make a flat picture.
+SOURCES = ["testsrc2=s=640x360:r=15", "gradients=s=640x360:r=15:speed=0.04:c0=0x10243f:c1=0xf2c14e:seed=7",
+           "sierpinski=s=640x360:r=15:seed=7", "cellauto=s=640x360:r=15:rule=110:scroll=1:seed=7"]
 VARIANTS = {2: "interlaced", 3: "hdr10", 4: "anamorphic"}
 
 
