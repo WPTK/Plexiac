@@ -27,6 +27,8 @@
   h1, h2, h3, p, ul, ol, figure, dl, dd { margin: 0; }
   button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
   button { cursor: pointer; }
+  /* a fast second tap on an arrow or a button presses it again; it does not zoom the page (pan and pinch stay) */
+  a, button, summary, label, .chip, .step { touch-action: manipulation; }
   button:disabled { cursor: not-allowed; }
   [hidden] { display: none !important; }
   svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
@@ -183,7 +185,8 @@
     .seg button { border: 1px solid transparent; }
     .seg button[aria-pressed="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -3px; }
     .btn:disabled, .btn[aria-disabled="true"] { border-color: GrayText; color: GrayText; }
-    .tabs button[aria-pressed="true"] { text-decoration: underline 3px; text-underline-offset: 8px; }
+    .tabs button { border: 1px solid ButtonText; }
+    .tabs button[aria-pressed="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -3px; }
     .sheet { border: 1px solid CanvasText; }
   }
 }
