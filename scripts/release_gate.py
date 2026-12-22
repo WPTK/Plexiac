@@ -27,6 +27,8 @@ PASS, FAIL, NOT_RUN = "pass", "fail", "NOT RUN"
 # shortcut: the check-run status words are those the GitHub API returns today; an unknown word counts as not finished.
 FINISHED = "completed"
 GATE_SCHEMA = 1
+# Both engines are required; an engine with no result files is a part that did not run.
+ENGINES = ("chromium", "webkit")
 
 
 def load_script(name: str, path: Path):
@@ -126,12 +128,16 @@ def browser_row(folder: Path | None, flows: tuple, sizes: tuple) -> dict[str, st
         return not_run(gate, "the folder holds no results")
     total = len(flows) * len(sizes)
     parts, bad = [], False
+    absent = [e for e in ENGINES if e not in results]
     for engine, rows in sorted(results.items()):
         passed = sum(1 for f, _ in flows for s in sizes if rows.get((f, s)) == "pass")
         missing = sum(1 for f, _ in flows for s in sizes if (f, s) not in rows)
         parts.append(f"{engine} {passed} of {total}" + (f" ({missing} without a result)" if missing else ""))
         bad |= passed != total
-    return row(gate, FAIL if bad else PASS, "; ".join(parts))
+    parts += [f"{e} has no results" for e in absent]
+    if bad:
+        return row(gate, FAIL, "; ".join(parts))
+    return row(gate, NOT_RUN if absent else PASS, "; ".join(parts))
 
 
 def gate_metrics_row(path: Path | None) -> dict[str, str]:
@@ -147,6 +153,9 @@ def gate_metrics_row(path: Path | None) -> dict[str, str]:
     unmeasured = [b for b in budgets if b.get("value") is None]
     failed = [b for b in budgets if b.get("passed") is not True] + [c for c in checks if c.get("passed") is not True]
     detail = f"{len(budgets) - len(unmeasured)} of {len(budgets)} budgets measured, {len(checks)} checks"
+    digest = data.get("image_digest")
+    if isinstance(digest, str) and digest:
+        detail += f", image {digest.removeprefix('sha256:')[:12]}"
     if unmeasured or failed or data.get("passed") is not True:
         return row(gate, FAIL, detail + f", {len(failed)} not passed")
     return row(gate, PASS, detail)
@@ -257,6 +266,32 @@ def gh_check_runs(sha: str, run: Callable[..., subprocess.CompletedProcess] = su
         return None
 
 
+def ci_yml_at(sha: str) -> str:
+    """The workflow file as it was at the commit being gated, not as the checkout has it."""
+    done = subprocess.run(["git", "show", f"{sha}:.github/workflows/ci.yml"], capture_output=True, text=True,
+                          encoding="utf-8", cwd=ROOT)
+    if done.returncode != 0:
+        raise SystemExit(f"the commit has no .github/workflows/ci.yml: {sha[:12]}")
+    return done.stdout
+
+
+def commit_time(sha: str) -> int:
+    done = subprocess.run(["git", "show", "-s", "--format=%ct", sha], capture_output=True, text=True, cwd=ROOT)
+    return int(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip().isdigit() else 0
+
+
+def stale_inputs(files: dict[str, Path | None], since: int) -> list[str]:
+    """Names of the given input files last written before the commit was made (they cannot describe it)."""
+    out = []
+    for name, path in files.items():
+        try:
+            if path is not None and path.stat().st_mtime < since:
+                out.append(name)
+        except OSError:
+            pass
+    return out
+
+
 def resolve(commit: str) -> str:
     done = subprocess.run(["git", "rev-parse", "--verify", commit + "^{commit}"], capture_output=True, text=True, cwd=ROOT)
     if done.returncode != 0:
@@ -276,7 +311,11 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     sha = resolve(args.commit)
     catalog = load_script("flow_catalog_for_gate", ROOT / "tests" / "browser" / "flow_catalog.py")
-    text, word = build(sha, (ROOT / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"), gh_check_runs(sha),
+    for name in stale_inputs({"browser report": args.browser_report, "gate metrics": args.gate_metrics,
+                              "dependency report": args.dependency_report, "image report": args.image_report,
+                              "scorecard": args.scorecard}, commit_time(sha)):
+        print(f"warning: the {name} is older than the commit, so it may describe another build", file=sys.stderr)
+    text, word = build(sha, ci_yml_at(sha), gh_check_runs(sha),
                        catalog.FLOWS, catalog.SIZES, browser_report=args.browser_report, gate_metrics=args.gate_metrics,
                        dependency_report=args.dependency_report, image_report=args.image_report, scorecard=args.scorecard)
     args.out.parent.mkdir(parents=True, exist_ok=True)

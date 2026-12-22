@@ -202,6 +202,8 @@ def test_exit_code_is_zero_only_when_every_row_passes(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "resolve", lambda c: SHA)
     monkeypatch.setattr(gate, "gh_check_runs", lambda sha: runs())
     monkeypatch.setattr(gate, "required_jobs", lambda text: JOBS)
+    monkeypatch.setattr(gate, "ci_yml_at", lambda sha: CI)
+    monkeypatch.setattr(gate, "commit_time", lambda sha: 0)
     out = tmp_path / "out" / "RELEASE_GATE.md"
     full = ["--browser-report", str(browser_folder(tmp_path)), "--gate-metrics", str(metrics(tmp_path)),
             "--dependency-report", str(write(tmp_path, "a.json", {"dependencies": []})),
@@ -222,3 +224,41 @@ def test_gh_is_called_per_use_with_no_token_stored(monkeypatch):
     assert gate.gh_check_runs(SHA, run=fake)[0]["name"] == "a"
     assert seen[0][:3] == ["gh", "api", "--paginate"] and "token" not in " ".join(seen[0]).lower()
     assert gate.gh_check_runs(SHA, run=lambda c, **k: subprocess.CompletedProcess(c, 1, stdout="", stderr="x")) is None
+
+
+def test_a_missing_engine_is_not_a_pass(tmp_path):
+    folder = tmp_path / "chromium-only"
+    folder.mkdir()
+    for flow, _ in catalog.FLOWS:
+        for size in catalog.SIZES:
+            (folder / f"{flow}-{size}-chromium.json").write_text(
+                json.dumps({"engine": "chromium", "flow": flow, "size": size, "status": "pass"}))
+    r = gate.browser_row(folder, catalog.FLOWS, catalog.SIZES)
+    assert r["status"] != gate.PASS and "webkit" in r["detail"]
+
+
+def test_required_jobs_are_read_from_the_commit_not_the_checkout(monkeypatch):
+    calls = []
+
+    def fake(cmd, **kw):
+        calls.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0, stdout=CI, stderr="")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake)
+    assert gate.ci_yml_at(SHA) == CI
+    assert calls[0][:2] == ["git", "show"] and calls[0][2] == f"{SHA}:.github/workflows/ci.yml"
+
+
+def test_the_metrics_row_names_the_image_digest(tmp_path):
+    r = gate.gate_metrics_row(metrics(tmp_path, image_digest="sha256:abc123def4567890"))
+    assert "abc123def456" in r["detail"]
+
+
+def test_stale_input_files_are_named(tmp_path):
+    old = tmp_path / "old.json"
+    old.write_text("{}")
+    import os
+    os.utime(old, (1000, 1000))
+    fresh = tmp_path / "fresh.json"
+    fresh.write_text("{}")
+    assert gate.stale_inputs({"gate metrics": old, "audit": fresh, "none": None}, 2000) == ["gate metrics"]
