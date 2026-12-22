@@ -114,7 +114,7 @@ You rarely need this. When titles are added or changed in Plex, press **Sync lib
 Plexiac reads only what is new or changed.
 
 If search itself seems broken, rebuild the index. This throws away everything Plexiac read from subtitles and reads
-every title again. Your Plex sign-in, settings, everything in Saved and presets stay, and so do each title's timing
+every title again. Everything in Settings, Saved and Options stays, and so do your Plex sign-in, each title's timing
 nudge and each library's on/off switch. Search finds nothing until reading catches up, which takes hours on a big
 library. **Status** has a **Read all again** button for it, or from the command line:
 

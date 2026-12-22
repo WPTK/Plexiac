@@ -6,7 +6,7 @@
 <form class="plain" method="post" action="{{ url('/status/rebuild') }}" aria-labelledby="rebuild-q">
   <h2 id="rebuild-q">Read every title again?</h2>
   <p>Search finds nothing until reading catches up.</p>
-  <p>Saved and settings stay.</p>
+  <p>Everything in Saved, Options and Settings stays.</p>
   <div class="acts"><a class="btn" href="{{ url('/status') }}">Cancel</a><button class="btn" id="btn-rebuild-yes" type="submit">Read all again</button></div>
 </form>
 {% endblock %}
