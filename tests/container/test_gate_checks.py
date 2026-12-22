@@ -454,3 +454,67 @@ def test_sigterm_and_sigint_unwind_through_the_cleanup(gate, monkeypatch, tmp_pa
     for h in seen.values():
         with pytest.raises(SystemExit):                  # SystemExit passes `except Exception`, so `finally` blocks run
             h(signal.SIGTERM, None)
+
+
+# ---- the small-job step: twelve thumbnails behind two large renders ------------------------------------------------------
+
+def test_small_behind_large_records_the_median_and_prints_it(make_gate, monkeypatch, capsys):
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=2)])
+    slow = threading.Event()
+
+    def get(path, **kw):
+        assert "/api/frame?item=4&" in path and "h=180" in path and "accurate=false" in path
+        return 200, {}, b"x", 0.5
+
+    def post(path, body, **kw):
+        slow.wait(2)                                            # the renders outlast the thumbnails
+        return 200, {}, b"x", 3.0
+
+    monkeypatch.setattr(g, "get", get)
+    monkeypatch.setattr(g, "post", post)
+    threading.Timer(0.5, slow.set).start()
+    g.small_behind_large()
+    assert g.m["thumb_wait_behind_4k_median"] == 0.5
+    assert g.c["small_behind_large_ran"]["ok"] is True
+    err = capsys.readouterr().err
+    assert "median 0.50 s over 12 requests" in err and "budget 5 s" in err
+
+
+def test_small_behind_large_fails_when_the_renders_never_overlapped(make_gate, monkeypatch):
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=1)])
+    monkeypatch.setattr(g, "get", lambda path, **kw: (200, {}, b"x", 0.1))
+    monkeypatch.setattr(g, "post", lambda path, body, **kw: (200, {}, b"x", 1.0))
+    with pytest.raises(RuntimeError):
+        g.small_behind_large()
+    assert g.c["small_behind_large_ran"]["ok"] is False
+    assert "thumb_wait_behind_4k_median" not in g.m
+
+
+def test_small_behind_large_fails_when_some_thumbnails_answered_after_the_renders_ended(make_gate, monkeypatch):
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=2)])
+    lock = threading.Lock()
+    calls = []
+
+    def get(path, **kw):
+        with lock:
+            calls.append(path)
+            late = len(calls) > 7
+        if late:
+            time.sleep(1.0)                                     # answered once the renders have drained
+        return 200, {}, b"x", 0.5
+
+    def post(path, body, **kw):
+        time.sleep(0.4)
+        return 200, {}, b"x", 3.0
+
+    monkeypatch.setattr(g, "get", get)
+    monkeypatch.setattr(g, "post", post)
+    g.small_behind_large()
+    assert g.c["small_behind_large_ran"]["ok"] is False
+    assert "only 7 of 12" in g.c["small_behind_large_ran"]["detail"]

@@ -38,6 +38,11 @@ def test_every_fixture_has_a_command_and_tags(fixtures, tmp_path):
     assert "color_trc=arib-std-b67" in " ".join(cmds["uhd_hlg.mkv"])
 
 
+def test_the_small_job_fixture_is_1080p_h264(fixtures, tmp_path):
+    cmd = " ".join(fixtures.commands(tmp_path, tmp_path / "s.srt", tmp_path / "s.ass")["hd_sdr.mkv"])
+    assert "s=1920x1080" in cmd and "libx264" in cmd and "format=yuv420p" in cmd and "-an" in cmd
+
+
 def test_palettes_are_distinct_and_in_range(fixtures):
     for n in (7, 12):
         pal = fixtures.palette(n)

@@ -47,6 +47,7 @@ and frame counter; no fonts are installed). The cache key is a hash of the scrip
 | `long_letterbox.mkv` | 25 minutes, 256x144 at 5 fps, real black bars, H.264, under 2 MB. A new strong colour every 2 minutes (flat chroma, so the colour alone says which scene a picture came from). Catches work that reads to the end of a long file, slow first thumbnails (bar detection), and a palette or still taken from the wrong place. |
 | `uhd_hdr10.mkv` | 3 s of 3840x2160 HEVC Main10 tagged HDR10 (PQ, BT.2020, mastering data). The memory-heavy case: tone mapping on 4K. |
 | `uhd_hlg.mkv` | The same in HLG, a different tone-map path. |
+| `hd_sdr.mkv` | 3 s of 1920x1080 H.264 8-bit. The small job: twelve of its thumbnails are requested while two 2160p renders run. |
 | `interlaced_mpeg2.ts` | 480i MPEG-2 in a transport stream, top field first, field-coded, with motion that combs. Exercises the interlaced seek and deinterlace path. |
 | `anamorphic.mkv` | 720x480 with sample aspect 32:27 (display 16:9). Wrong aspect handling shows at once. |
 | `vfr.mp4` | Genuinely variable frame rate (irregular gaps between frames). Wrong frame counts show. |
@@ -67,6 +68,7 @@ budget means "the measured value must be at most the limit".
 | Cold thumbnail p95 / the very first thumbnail, long | 0.5 s / 0.5 s |
 | Cold thumbnail p95 / the very first thumbnail, 4K | 0.75 s / 1.6 s |
 | Cached thumbnail p95 | 50 ms |
+| Median of 12 1080p thumbnails requested while two 2160p HDR GIFs render | 5 s |
 | Cold accurate still, long / 4K | 0.5 s / 1.5 s |
 | 4 s clip from minute 20: GIF / WebP / MP4 | 0.8 s / 0.5 s / 0.5 s |
 | Minute 20 over minute 1 (minute 1 floored at 0.5 s), each format | 1.5x |
@@ -86,6 +88,14 @@ start-up cost never lands on the minute-20 time.
 The time budgets were calibrated on 2026-12-20 from four runs (two on a 4-core Linux box, two on the CI runner): each
 is about twice the slowest value seen, with a floor of 0.5 s (50 ms for the cached figure) for figures too small to
 measure steadily. The three memory budgets had less than 2x slack and were left as they were.
+
+The "thumbnails behind two renders" step starts two GIF renders of the HDR fixture, waits until two FFmpeg processes run,
+then requests twelve 1080p thumbnails at once. It prints its median and request count to the gate's log
+(`gate: thumbnails behind 2 2160p renders: median ... s over 12 requests`) and fails the gate over the budget. It also
+fails (check `small_behind_large_ran`) unless all twelve answered while both renders still ran, since a thumbnail answered after
+the renders drained waited behind nothing. The limit is provisional: it is the figure the issue asks for, not yet
+calibrated on the runner. The memory budgets above are unchanged and apply to this step too: small jobs may use a reserve
+above the admission budget, and the FFmpeg RSS sum is where that shows.
 
 p95 is nearest-rank: with 20 samples it is the 19th value, so the single slowest one is not in it. That is why the very
 first thumbnail of an item has its own budget.

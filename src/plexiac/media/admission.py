@@ -7,7 +7,11 @@ It is admitted when the estimate fits in what is free and fewer than `max_jobs` 
 2. A later job may start ahead of the head only when it fits now and the head has been passed fewer than `MAX_PASSES`
    times. After that nothing passes until the head runs, so a large job cannot starve: only completions happen, so the
    free memory only grows, and it fits at the latest when nothing else is running.
-3. A job larger than the whole budget is clamped to the budget: it waits until nothing else runs and then runs alone.
+3. A small job (an estimate of `SMALL_JOB_MB` or less: a probe, a thumbnail of 1080p H.264 or smaller) may also use a reserve of
+   that size above the budget, so it never waits behind large renders for memory they could not have used. Large
+   jobs see exactly the budget; a small job takes nothing from them. The reserve is off while a job holds the whole
+   budget, so nothing ever runs beside it.
+4. A job larger than the whole budget is clamped to the budget: it waits until nothing else runs and then runs alone: nothing, small jobs included, starts beside it.
    It is never rejected for its size.
 """
 from __future__ import annotations
@@ -21,7 +25,13 @@ from plexiac.media import chains
 from plexiac.models import MediaFacts
 
 MAX_PASSES = 3
-DEFAULT_BUDGET_MB = 1100          # sum of the estimates; they run about 1.3x the measured memory, the gate allows 1 GiB
+DEFAULT_BUDGET_MB = 1100          # sum of the estimates of large jobs; they run about 1.3x the measured memory
+SMALL_JOB_MB = 200                # a job this small may use this much more than the budget: a 1080p H.264 still or
+                                  # clip (estimates 170, 200), 480p, a probe. Measured, not estimated: the gate caps the
+                                  # FFmpeg processes at 1024 MiB together. Two 2160p SDR GIF passes at 2 threads (the
+                                  # largest measured case, 416 MB each) take 832; an estimate of 200 is 1.2x (SAFETY) a
+                                  # measured peak of at most 167, so the sum is at most 999, under 1024. 1080p HEVC and
+                                  # HDR (estimates about 230 to 300) are over 200 and get no reserve
 
 # --- the estimate ------------------------------------------------------------------------------------------------
 
@@ -104,6 +114,7 @@ class Admission:
         self.max_jobs = max_jobs
         self.used_mb = 0
         self.running = 0
+        self.whole_budget = 0              # running jobs holding the whole budget (every oversize job is clamped to it)
         self.peak_mb = 0
         self._line: deque[_Waiter] = deque()
 
@@ -111,12 +122,14 @@ class Admission:
         return len(self._line)
 
     def _fits(self, w: _Waiter) -> bool:
-        return self.running < self.max_jobs and self.used_mb + w.weight <= self.budget_mb
+        reserve = SMALL_JOB_MB if w.weight <= SMALL_JOB_MB and not self.whole_budget else 0
+        return self.running < self.max_jobs and self.used_mb + w.weight <= self.budget_mb + reserve
 
     def _grant(self, w: _Waiter) -> None:
         w.granted = True
         self.used_mb += w.weight
         self.running += 1
+        self.whole_budget += w.weight >= self.budget_mb
         self.peak_mb = max(self.peak_mb, self.used_mb)
         w.wake.set()
 
@@ -174,4 +187,5 @@ class Admission:
     def release(self, weight_mb: int) -> None:
         self.used_mb -= weight_mb
         self.running -= 1
+        self.whole_budget -= weight_mb >= self.budget_mb
         self._pump()
