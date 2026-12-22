@@ -158,7 +158,74 @@ CREATE TABLE link_deletes(
 );
 """
 
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]
+SCHEMA_V4 = """
+-- Three more ways to get a title's text (picture subtitles, closed captions, speech): the source of an item's text and
+-- the lane of a job each gain three names. SQLite cannot change a CHECK, so the two tables are made again and their rows
+-- copied with the same ids (the search document of an item has the item's id as its rowid, so ids must not change).
+-- Nothing refers to either table by a foreign key.
+DROP INDEX item_library;
+DROP INDEX item_sub_state;
+ALTER TABLE item RENAME TO item_v3;
+CREATE TABLE item(
+    id INTEGER PRIMARY KEY,                   -- also the rowid of this item's search document
+    rating_key TEXT NOT NULL UNIQUE,
+    library_id INTEGER NOT NULL REFERENCES library(id),
+    kind TEXT NOT NULL CHECK (kind IN ('movie', 'episode')),
+    title TEXT NOT NULL,
+    show_title TEXT,
+    season INTEGER,
+    episode INTEGER,
+    year INTEGER,
+    air_date TEXT,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
+    added_at INTEGER,
+    plex_updated_at INTEGER,
+    last_viewed_at INTEGER,
+    watched INTEGER NOT NULL DEFAULT 0,
+    facets TEXT NOT NULL DEFAULT '{}',        -- JSON: genre, actor, director, collection (lists), studio (string)
+    resolution TEXT,
+    hdr TEXT NOT NULL DEFAULT 'SDR',          -- SDR | HDR | Dolby Vision
+    media TEXT NOT NULL DEFAULT '{}',         -- JSON: chosen file and its video and subtitle stream facts
+    sub_state TEXT NOT NULL DEFAULT 'pending'
+        CHECK (sub_state IN ('pending', 'indexed', 'none', 'bitmap', 'captions', 'foreign', 'failed')),
+    sub_source TEXT CHECK (sub_source IN ('sidecar', 'plex', 'embedded', 'ocr', 'captions', 'speech')),
+    sub_detail TEXT,                          -- JSON: the chosen track and why, or the failure reason
+    sub_fingerprint TEXT,                     -- changes when the file or the chosen track changes
+    sub_offset_ms INTEGER NOT NULL DEFAULT 0, -- user timing nudge
+    n_cues INTEGER NOT NULL DEFAULT 0,
+    n_tokens INTEGER NOT NULL DEFAULT 0,
+    indexed_at INTEGER,
+    gone INTEGER NOT NULL DEFAULT 0           -- no longer in Plex; removed from search, row kept until purge
+);
+INSERT INTO item(id, rating_key, library_id, kind, title, show_title, season, episode, year, air_date, duration_ms,
+                 added_at, plex_updated_at, last_viewed_at, watched, facets, resolution, hdr, media, sub_state,
+                 sub_source, sub_detail, sub_fingerprint, sub_offset_ms, n_cues, n_tokens, indexed_at, gone)
+    SELECT id, rating_key, library_id, kind, title, show_title, season, episode, year, air_date, duration_ms,
+           added_at, plex_updated_at, last_viewed_at, watched, facets, resolution, hdr, media, sub_state,
+           sub_source, sub_detail, sub_fingerprint, sub_offset_ms, n_cues, n_tokens, indexed_at, gone
+    FROM item_v3;
+DROP TABLE item_v3;
+CREATE INDEX item_library ON item(library_id);
+CREATE INDEX item_sub_state ON item(sub_state);
+
+DROP INDEX job_pick;
+ALTER TABLE job RENAME TO job_v3;
+CREATE TABLE job(
+    item_id INTEGER PRIMARY KEY,
+    lane TEXT NOT NULL CHECK (lane IN ('api', 'embedded', 'ocr', 'captions', 'speech')),
+    state TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending', 'running', 'done', 'failed')),
+    priority INTEGER NOT NULL DEFAULT 0,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT,
+    updated_at INTEGER NOT NULL
+);
+INSERT INTO job(item_id, lane, state, priority, attempts, last_error, updated_at)
+    SELECT item_id, lane, state, priority, attempts, last_error, updated_at FROM job_v3;
+DROP TABLE job_v3;
+CREATE INDEX job_pick ON job(state, lane, priority DESC);
+"""
+
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]
 
 # Every table belongs to exactly one class (tests/test_index_rebuild.py checks that against the live schema, so a
 # migration that adds a table must add it here).

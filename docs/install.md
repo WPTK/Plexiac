@@ -293,8 +293,18 @@ Control it under **Settings, Reading subtitles**:
 
 On the **Status** page, **Pause** stops reading until you press **Resume**, whatever the settings say.
 
-Subtitles that are *pictures* (the kind DVDs and Blu-rays use) cannot be searched. They are counted and listed on the
-Status page and are never read. See troubleshooting problem 4.
+Subtitles that are *pictures* (the kind DVDs and Blu-rays use) cannot be searched until they are read. They are counted
+and listed on the Status page, and are read only if you switch on a way to read them below. See troubleshooting
+problem 4.
+
+**Settings, More ways to read** has three switches for titles that have no usable subtitle track: *Picture subtitles*,
+*Closed captions* and *Speech*. All three are off, and each says in one sentence what it costs: it is slow, it uses the
+processor of this machine, and the text it makes can contain mistakes (speech is approximate). Nothing leaves the machine
+and nothing is downloaded while Plexiac runs. When a switch is on, its titles are read one at a time and only after the
+plain subtitles above are done. A title takes minutes to hours to read, and one title is read at a time: the plain
+subtitles of titles added in the meantime are still read beside it. The number of titles waiting for each way is shown
+next to its switch, and nowhere else: Status keeps counting a title in its own state until text exists. A switch is greyed
+out, with the words "Not in this version yet.", for a way this version of Plexiac does not have.
 
 ## 8. The Status page
 
@@ -380,11 +390,13 @@ now**. Also check that the library has its switch turned on under Settings, Libr
 
 ### 4. No results because the subtitles are images
 
-**Cause.** DVD and Blu-ray subtitles are stored as pictures, not text. Pictures cannot be searched without text
-recognition, which Plexiac does not do.
+**Cause.** DVD and Blu-ray subtitles are stored as pictures, not text. Pictures cannot be searched until they are read,
+and reading them is switched off until you turn it on.
 
-**Fix.** On **Status**, the state *Picture subtitles only* counts them. Add text subtitles for those titles (an `.srt`
-file next to the video, or one downloaded through Plex), then **Sync now**.
+**Fix.** On **Status**, the state *Picture subtitles only* counts them. Either add text subtitles for those titles (an
+`.srt` file next to the video, or one downloaded through Plex), then **Sync now**, or switch on *Picture subtitles* under
+**Settings, More ways to read**. All three switches there are off by default, and each is greyed out until this version
+of Plexiac can read that way. A switch that is on reads one title at a time, slowly, after the plain subtitles are done.
 
 ### 5. The container is unhealthy, restarting, or will not start
 

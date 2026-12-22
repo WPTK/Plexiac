@@ -804,7 +804,7 @@ def test_the_migration_adds_one_nullable_unique_column(con):
     cols = {r["name"]: r for r in con.execute("PRAGMA table_info(saved)")}
     assert cols["link_name"]["notnull"] == 0
     assert con.execute("SELECT COUNT(*) FROM sqlite_master WHERE name = 'saved_link_name' AND sql LIKE '%UNIQUE%'").fetchone()[0] == 1
-    assert db.MIGRATIONS[-1] == db.SCHEMA_V3
+    assert db.MIGRATIONS[2] == db.SCHEMA_V3
 
 
 # --- the route ----------------------------------------------------------------------------------------------------

@@ -338,6 +338,13 @@ async def test_status_opens_with_one_sentence_a_bar_and_the_reasons_as_links(sit
     assert 'hx-trigger="every 5s"' in html
 
 
+async def test_current_names_the_plain_title_and_the_reader_title_when_both_are_running(site):
+    assert "<dd>Harbor Lights</dd>" in (await site.get("/status")).text
+    site.app.state.crawler.status_value = {**site.app.state.crawler.status_value, "also_reading": "Silent Reel"}
+    html = (await site.get("/status")).text
+    assert "<dd>Harbor Lights and Silent Reel</dd>" in html
+
+
 async def test_the_refresh_carries_the_reasons_so_they_follow_the_sentence(site):
     con = site.app.state.con
     lib = add_library(con)
@@ -511,11 +518,11 @@ async def test_settings_holds_six_things_each_with_its_current_value(site):
     connection.save(con, "http://192.0.2.10:32400", SERVER, {"name": "My Server", "version": "1.2.3"})
     html = clean(await site.get("/settings"))
     page_ok(html)
-    for name in ("Plex", "Libraries", "Reading subtitles", "Storage", "Look", "Web address"):
+    for name in ("Plex", "Libraries", "Reading subtitles", "More ways to read", "Storage", "Look", "Web address"):
         assert f">{name}</h2>" in html
-    assert html.count("<h2") == 6
+    assert html.count("<h2") == 7
     assert "My Server" in html and ">Change</button>" in html
-    assert html.count('role="switch"') == 2 and html.count(" checked") == 2
+    assert html.count('role="switch"') == 2 + 3 and html.count(" checked") == 2       # two libraries; the three readers are off
     assert re.search(r'id="pace-normal"[^>]*aria-pressed="true"', html)
     assert re.search(r'id="size-5000"[^>]*aria-pressed="true"', html) and 'id="size-other"' not in html   # the default is the first choice
     assert re.search(r"<p[^>]*>When Saved is full, the oldest pieces are removed\.</p>", html)
@@ -535,7 +542,7 @@ async def test_every_control_on_settings_and_status_has_a_name(site):
     add_job_item(con, add_library(con, "Harbor Films"), "A", lane=None, state="pending")
     settings_html = (await site.get("/settings")).text
     assert re.search(r'<label for="slib-\d+"><span>Harbor Films</span>', settings_html)
-    assert settings_html.count('role="switch"') == settings_html.count('<label for="slib-')
+    assert settings_html.count('role="switch"') == settings_html.count('<label for="slib-') + settings_html.count('<label for="rd-')
     status_html = (await site.get("/status")).text
     assert re.search(r'<label class="field"><span class="vh">Find a title</span>\s*<input[^>]*id="find-q"', status_html)
     assert '<progress max=' in status_html and 'aria-label="Searchable"' in status_html
@@ -770,7 +777,7 @@ async def test_libraries_switch_when_changed(site):
     con = site.app.state.con
     a, b = add_library(con), add_library(con, "Second Shift", "show")
     page = (await site.get("/settings")).text
-    assert "Harbor Films" in page and page.count('role="switch"') == 2 and 'hx-trigger="change"' in page
+    assert "Harbor Films" in page and page.count('<label for="slib-') == 2 and 'hx-trigger="change"' in page
     assert "<noscript>" in page          # the form saves by itself with script, and has a button without it
     r = await site.post("/settings/libraries", data={f"lib_{b}": "1"})
     assert r.status_code == 303
@@ -946,3 +953,57 @@ async def test_read_all_again_resets_the_index_for_real(site):
 async def test_read_all_again_refuses_another_site(site):
     r = await site.post("/status/rebuild", headers={"origin": "http://evil.example"})
     assert r.status_code == 403 and not site.app.state.rebuild["running"]
+
+
+# ---- the optional readers ----------------------------------------------------------------------------------------
+
+def _readers_html(html: str) -> str:
+    start = html.index('id="sec-readers"')
+    return html[start:html.index("</section>", start)]
+
+
+async def test_readers_section_has_three_switches_off_and_disabled_while_this_version_has_no_reader(site):
+    html = clean(await site.get("/settings"))
+    page_ok(html)
+    section = _readers_html(html)
+    assert section.count('role="switch"') == 3 and section.count(" checked") == 0 and section.count(" disabled") == 3
+    for label in ("Picture subtitles", "Closed captions", "Speech"):
+        assert f"<span>{label}</span>" in section
+    assert section.count("Not in this version yet.") == 3
+    for lane in ("ocr", "captions", "speech"):          # each switch is named by its label and described by its sentence
+        assert re.search(rf'<label for="rd-{lane}">.*?id="rd-{lane}"[^>]*aria-describedby="rd-{lane}-d"', section)
+        assert f'<p id="rd-{lane}-d"' in section
+    assert "wrong" in section and "mistakes" in section and "approximate" in section      # each names its mistakes
+
+
+async def test_a_reader_this_version_has_can_be_switched_on_and_the_waiting_count_shows_only_here(site, monkeypatch):
+    from plexiac.crawler import readers
+    monkeypatch.setitem(readers.READERS, "ocr", readers.read_embedded)
+    con = site.app.state.con
+    lib = add_library(con, "Harbor Films")
+    for n in range(3):
+        add_job_item(con, lib, f"Pictures {n}", lane="ocr", state="bitmap")
+    add_job_item(con, lib, "Spoken", lane="speech", state="none")
+    section = _readers_html(clean(await site.get("/settings")))
+    assert re.search(r'id="rd-ocr"[^>]*aria-describedby="rd-ocr-d">', section) and 'id="rd-ocr"' in section
+    assert not re.search(r'id="rd-ocr"[^>]*disabled', section) and re.search(r'id="rd-captions"[^>]*disabled', section)
+    assert "3 titles waiting" in section and "1 title waiting" in section
+    r = await site.post("/settings/readers", data={"ocr": "1"}, headers={"hx-request": "true"})
+    assert r.status_code == 200 and "Choices saved." in r.text and "problem" not in r.text
+    assert settings.get(con, "read_pictures") is True and settings.get(con, "read_captions") is False
+    assert re.search(r'id="rd-ocr"[^>]*checked', _readers_html(r.text))
+    status = clean(await site.get("/status"))                 # a finished library is not made to look unfinished
+    assert "title waiting" not in status and "titles waiting" not in status and "Not read yet" not in status
+
+
+async def test_switching_off_needs_no_reader_and_a_forged_switch_on_is_refused_plainly(site):
+    con = site.app.state.con
+    r = await site.post("/settings/readers", data={"ocr": "1", "speech": "1"}, headers={"hx-request": "true"})
+    assert r.status_code == 200 and 'role="alert"' in r.text and "This version cannot read titles this way yet." in r.text
+    assert settings.get(con, "read_pictures") is False and settings.get(con, "read_speech") is False
+    ok = await site.post("/settings/readers", data={}, headers={"hx-request": "true"})
+    assert ok.status_code == 200 and "Choices saved." in ok.text
+    api = await site.put("/api/settings", json={"read_captions": True})
+    assert api.status_code == 422 and api.json()["code"] == "invalid_value"
+    assert (await site.put("/api/settings", json={"read_captions": False})).status_code == 200
+    assert (await site.put("/api/settings", json={"read_captions": "yes"})).status_code in (400, 422)

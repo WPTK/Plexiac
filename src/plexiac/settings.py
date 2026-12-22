@@ -6,6 +6,8 @@ import json
 import sqlite3
 from typing import Any
 
+from plexiac.models import READER_SETTING
+
 DEFAULTS: dict[str, Any] = {
     # indexing
     "scene_gap_ms": 6000,              # a silence longer than this separates scenes; phrases cannot match across it
@@ -23,6 +25,11 @@ DEFAULTS: dict[str, Any] = {
     "reading_pace": "normal",          # gentle | normal | fast: the table in crawler/throttle.py has the numbers
     "sessions_poll_s": 20,
     "embedded_lane_enabled": True,     # false: the crawler never reads subtitles inside video files (needs FFmpeg runs)
+    # more ways to get text for a title with no usable subtitle track; each runs on this machine, takes a long time and
+    # is off until switched on (crawler/readers.py says which of them this version has)
+    "read_pictures": False,            # subtitles that are pictures (Blu-ray and DVD), read with text recognition
+    "read_captions": False,            # closed captions carried inside the video
+    "read_speech": False,              # titles with no subtitles at all, written out from the sound
     # media
     "ffmpeg_workers": 3,               # FFmpeg processes allowed to run at once
     "ffmpeg_threads": 4,               # threads per FFmpeg process (decode, filter, encode)
@@ -47,6 +54,7 @@ DEFAULTS: dict[str, Any] = {
     "links_secret": "",                # write-only: never shown, never returned, never logged
     "links_public_url": "",            # the address that serves the bucket, https only, no path
 }
+READER_SWITCHES = frozenset(READER_SETTING.values())
 LINK_KEYS = ("links_endpoint", "links_bucket", "links_key_id", "links_secret", "links_public_url")
 SECRET_KEYS = frozenset({"links_secret"})
 NETWORK_KEYS = ("allowed_hosts", "trusted_proxies", "root_path")
@@ -149,6 +157,10 @@ def validate(name: str, value: Any) -> Any:
                 isinstance(v, int | float) and not isinstance(v, bool) and low <= v <= high for v in value.values()):
             raise ValueError(f"clip_max_s needs a number of seconds from {low} to {high} for each of "
                              f"{', '.join(CLIP_FORMATS)}.")
+    if name in READER_SWITCHES and value:
+        from plexiac.crawler.readers import readers_available
+        if next(lane for lane, key in READER_SETTING.items() if key == name) not in readers_available():
+            raise ValueError("This version cannot read titles this way yet.")
     if name == "path_mappings":
         ok = isinstance(value, list) and builtins.all(
             isinstance(m, list | tuple) and len(m) == 2 and builtins.all(isinstance(x, str) and x.strip() for x in m)

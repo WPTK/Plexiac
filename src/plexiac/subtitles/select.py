@@ -10,6 +10,8 @@ TEXT_CODECS = frozenset({"srt", "subrip", "ass", "ssa", "mov_text", "webvtt", "v
 BITMAP_CODECS = frozenset({"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvdsub", "dvb_subtitle",
                            "dvbsub", "xsub"})
 CAPTION_CODECS = frozenset({"eia_608", "eia_708"})
+# The picture formats the picture reader can render. The others (DVB, XSUB) stay "images that cannot be read".
+READABLE_BITMAP_CODECS = frozenset({"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvdsub"})
 
 _ENGLISH = re.compile(r"en(g|[-_].*)?", re.IGNORECASE)
 _NOT_DIALOGUE = re.compile(r"\b(commentary|commentaries|signs|songs)\b", re.IGNORECASE)
@@ -49,12 +51,17 @@ def choose_track(tracks: list[SubtitleTrack], has_closed_captions: bool, prefer_
         return TrackChoice("embedded", best, f"Using the {label}{kind} {best.codec} track inside the video file.")
 
     english = [t for t in dialogue if _is_english(t) or t.language is None]
-    if any(t.codec.lower() in BITMAP_CODECS for t in english):
-        return TrackChoice("bitmap", None, "The only English subtitles are images, which cannot be searched yet.")
+    pictures = [t for t in english if t.codec.lower() in BITMAP_CODECS]
+    if pictures:
+        # Only a track tagged English, or not tagged at all, is ever handed to the picture reader, which knows English only.
+        readable = [t for t in pictures if t.codec.lower() in READABLE_BITMAP_CODECS and t.index is not None]
+        best = min(readable, key=lambda t: not _is_english(t), default=None)
+        return TrackChoice("bitmap", best, "The only English subtitles are images, which cannot be searched yet.",
+                           "ocr" if best else None)
     if has_closed_captions or any(t.codec.lower() in CAPTION_CODECS for t in dialogue):
-        return TrackChoice("captions", None, "The only subtitles are closed captions inside the video stream.")
+        return TrackChoice("captions", None, "The only subtitles are closed captions inside the video stream.", "captions")
     if any(t.language is not None and not _is_english(t) for t in dialogue):
         return TrackChoice("foreign", None, "Subtitles exist only in other languages.")
     if tracks:
         return TrackChoice("none", None, "The only subtitle tracks are forced, commentary, signs or songs.")
-    return TrackChoice("none", None, "The file has no subtitle tracks.")
+    return TrackChoice("none", None, "The file has no subtitle tracks.", "speech")

@@ -16,6 +16,7 @@ FROZEN = {
     1: "917f2d7099b12d515421dab4d5993d80e53ab7b8a1183478e30a0b16e6aa2823",
     2: "3c8a93bed7bb97914a4a2c394dfa01e6e18f6928b7c3ebd78166865053e42523",
     3: "3f32e37659df5fe9d58b831dc373302306940905abcac0aa3de7f0f173236af2",
+    4: "bc2f65b779e10e62cd4b7a6a8d8330f4acf016e3d8a6f1bd68a3b8a72736d579",
 }
 
 
@@ -41,9 +42,20 @@ def _fill(con: sqlite3.Connection, version: int) -> dict[str, list]:
     con.execute("INSERT INTO meta VALUES ('setting:crawl_paused', 'true')")
     con.execute("INSERT INTO library(id, plex_key, title, kind, enabled) VALUES (1, 'k1', 'Demo movies', 'movie', 1)")
     con.execute("INSERT INTO item(id, library_id, rating_key, kind, title, year) VALUES (7, 1, 'rk7', 'movie', 'Demo', 1999)")
+    # a second and third item in other states, each with a job: the two tables the newest step makes again
+    con.execute("INSERT INTO item(id, library_id, rating_key, kind, title, sub_state, sub_source, sub_detail, sub_fingerprint) "
+                "VALUES (8, 1, 'rk8', 'movie', 'Embedded', 'indexed', 'embedded', '{\"track\": {\"index\": 2}}', 'fp8')")
+    con.execute("INSERT INTO item(id, library_id, rating_key, kind, title, sub_state, gone) "
+                "VALUES (12, 1, 'rk12', 'movie', 'Pictures', 'bitmap', 1)")
+    con.execute("INSERT INTO job(item_id, lane, state, priority, attempts, last_error, updated_at) "
+                "VALUES (8, 'embedded', 'done', 3, 1, NULL, 9)")
+    con.execute("INSERT INTO job(item_id, lane, state, priority, attempts, last_error, updated_at) "
+                "VALUES (7, 'api', 'failed', 0, 3, 'it broke', 10)")
+    con.execute("INSERT INTO vocab(term, docs) VALUES ('hello', 1)")
     con.execute("INSERT INTO cue(item_id, seq, start_ms, end_ms, text) VALUES (7, 0, 1000, 2000, 'hello there')")
     con.execute("INSERT INTO transcript(item_id, norm, starts, seqs) VALUES (7, ' hello there ', x'01000000', x'00000000')")
     con.execute("INSERT INTO doc(rowid, t) VALUES (7, 'hello there')")
+    con.execute("INSERT INTO doc(rowid, t) VALUES (8, 'second film words')")
     con.execute("INSERT INTO preset(name, query, filters, created_at) VALUES ('p', 'hello', '{}', 5)")
     if version >= 2:
         con.execute("INSERT INTO saved(kind, item_id, title, params, path, mime, bytes, created_at) "
@@ -51,7 +63,7 @@ def _fill(con: sqlite3.Connection, version: int) -> dict[str, list]:
     if version >= 3:
         con.execute("UPDATE saved SET link_name = 'AbC.jpg', link_target = 'bucket'")
         con.execute("INSERT INTO link_deletes(object_key, target, queued_at) VALUES ('x.jpg', 'bucket', NULL)")
-    tables = ["meta", "library", "item", "cue", "transcript", "preset"]
+    tables = ["meta", "library", "item", "cue", "transcript", "preset", "job", "vocab"]
     tables += ["saved"] * (version >= 2) + ["link_deletes"] * (version >= 3)
     return {t: [tuple(r) for r in con.execute(f"SELECT * FROM {t} ORDER BY 1")] for t in tables}
 
@@ -72,6 +84,10 @@ def test_every_earlier_version_migrates_with_data(tmp_path, version):
         assert upgraded.execute("PRAGMA integrity_check").fetchall()[0][0] == "ok"
         assert upgraded.execute("PRAGMA foreign_key_check").fetchall() == []
         assert _shape(upgraded) == _shape(fresh)
+        # the search document of every item still has the item's id as its rowid
+        assert [r[0] for r in upgraded.execute("SELECT id FROM doc_docsize ORDER BY id")] == [7, 8]
+        assert {r[0] for r in upgraded.execute("SELECT id FROM doc_docsize")} <= {r[0] for r in upgraded.execute("SELECT id FROM item")}
+        assert [r[0] for r in upgraded.execute("SELECT rowid FROM doc WHERE doc MATCH 'second'")] == [8]
     finally:
         upgraded.close()
         fresh.close()
@@ -125,3 +141,104 @@ def test_two_processes_starting_together_both_succeed(tmp_path):
     finally:
         a.close()
         b.close()
+
+
+def _many_items(con: sqlite3.Connection, n: int) -> None:
+    con.execute("INSERT INTO library(id, plex_key, title, kind) VALUES (1, 'k1', 'Demo', 'movie')")
+    for i in range(1, n + 1):
+        con.execute("INSERT INTO item(id, library_id, rating_key, kind, title, media, sub_state, sub_source) "
+                    "VALUES (?, 1, ?, 'movie', ?, ?, 'indexed', 'plex')", (i, f"rk{i}", f"Film {i}", "x" * 600))
+        con.execute("INSERT INTO job(item_id, lane, state, updated_at) VALUES (?, 'api', 'done', 1)", (i,))
+
+
+def test_a_crash_in_the_middle_of_the_newest_step_leaves_the_old_version(tmp_path):
+    path = tmp_path / "old.db"
+    old = _build(path, 3)
+    before = _fill(old, 3)
+    shape = _shape(old)
+    old.close()
+    broken = db.SCHEMA_V4.replace("DROP TABLE job_v3;", "SELECT boom FROM nothing_here;")
+    assert broken != db.SCHEMA_V4
+    con = db.connect(path)
+    real = db.MIGRATIONS
+    db.MIGRATIONS = [*real[:3], broken]
+    try:
+        with pytest.raises(sqlite3.OperationalError):
+            db.migrate(con)
+    finally:
+        db.MIGRATIONS = real
+    assert not con.in_transaction
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert _shape(con) == shape                         # no item_v3, no half-made job table
+    for table, rows in before.items():
+        assert [tuple(r) for r in con.execute(f"SELECT * FROM {table} ORDER BY 1")] == rows, table
+    con.close()
+    again = db.open_database(path)                      # the real step then runs cleanly
+    assert again.execute("PRAGMA user_version").fetchone()[0] == 4
+    again.close()
+
+
+def test_a_full_disk_in_the_newest_step_leaves_the_old_version_and_can_be_retried(tmp_path):
+    path = tmp_path / "old.db"
+    old = _build(path, 3)
+    _many_items(old, 300)
+    old.close()
+    con = db.connect(path)
+    con.execute(f"PRAGMA max_page_count={con.execute('PRAGMA page_count').fetchone()[0] + 3}")
+    with pytest.raises(sqlite3.OperationalError) as caught:
+        db.migrate(con)
+    assert caught.value.sqlite_errorcode == sqlite3.SQLITE_FULL
+    assert not con.in_transaction
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert con.execute("SELECT count(*) FROM item").fetchone()[0] == 300
+    assert con.execute("SELECT count(*) FROM job").fetchone()[0] == 300
+    assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+    con.execute("PRAGMA max_page_count=1000000")
+    assert db.migrate(con) == 4
+    assert con.execute("SELECT count(*) FROM item").fetchone()[0] == 300
+    con.close()
+
+
+def test_the_upgrade_keeps_ids_settings_and_saved_pictures_and_takes_the_new_names(tmp_path):
+    path = tmp_path / "old.db"
+    old = _build(path, 3)
+    before = _fill(old, 3)
+    old.close()
+    con = db.open_database(path)
+    try:
+        assert [tuple(r) for r in con.execute("SELECT * FROM saved ORDER BY 1")] == before["saved"]
+        assert [tuple(r) for r in con.execute("SELECT * FROM meta ORDER BY 1")] == before["meta"]
+        assert [r[0] for r in con.execute("SELECT id FROM item ORDER BY id")] == [7, 8, 12]
+        con.execute("UPDATE item SET sub_source = 'ocr' WHERE id = 7")
+        con.execute("UPDATE item SET sub_source = 'captions' WHERE id = 8")
+        con.execute("UPDATE item SET sub_source = 'speech' WHERE id = 12")
+        for lane in ("ocr", "captions", "speech"):
+            con.execute("UPDATE job SET lane = ? WHERE item_id = 8", (lane,))
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute("UPDATE item SET sub_source = 'whisper' WHERE id = 7")
+        with pytest.raises(sqlite3.IntegrityError):
+            con.execute("UPDATE job SET lane = 'whisper' WHERE item_id = 8")
+        with pytest.raises(sqlite3.IntegrityError):         # the one foreign key survived the rebuild
+            con.execute("INSERT INTO item(library_id, rating_key, kind, title) VALUES (99, 'x', 'movie', 'x')")
+        names = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'index'")}
+        assert {"item_library", "item_sub_state", "job_pick"} <= names
+    finally:
+        con.close()
+
+
+def test_an_older_image_refuses_the_database_with_the_existing_message(tmp_path):
+    path = tmp_path / "new.db"
+    db.open_database(path).close()
+    real = db.MIGRATIONS
+    db.MIGRATIONS = real[:3]               # what the previous release knew
+    try:
+        problem = db.schema_problem(path)
+        assert problem and "database is version 4" in problem and "understands up to 3" in problem
+        assert "restore the backup" in problem
+        with pytest.raises(db.NewerSchema, match="restore the backup"):
+            db.open_database(path)
+    finally:
+        db.MIGRATIONS = real
+    con = sqlite3.connect(path)
+    assert con.execute("PRAGMA user_version").fetchone()[0] == 4      # the refusal changed nothing
+    con.close()
