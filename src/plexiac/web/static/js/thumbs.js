@@ -52,6 +52,7 @@ async function load(img) {
     delete img.dataset.src;
   } catch {
     // shortcut: any failure keeps the placeholder and is not retried until the results are reloaded
+    img.dataset.failed = "";
   } finally {
     running.delete(img);
     pump();

@@ -9,6 +9,62 @@
 
 let announceTimer = 0;
 
+// The waiting state of a picture box has one vocabulary (the look is in app.css): aria-busy="true" on the box while a
+// picture is on its way, data-failed on an <img> that could not load. Scripts set them only through these helpers.
+
+/** Mark a picture box as waiting for its picture, or not. */
+export function busy(box, on) {
+  if (!box) return;
+  if (on) box.setAttribute("aria-busy", "true"); else box.removeAttribute("aria-busy");
+}
+
+/** `box` waits until `image` has loaded or failed. */
+export function whileLoading(box, image) {
+  if (image.complete) {                  // it settled before this script ran: a failure leaves no event to hear
+    if (image.currentSrc && !image.naturalWidth) image.dataset.failed = "";
+    return;
+  }
+  busy(box, true);
+  const done = () => busy(box, false);
+  image.addEventListener("load", done, { once: true });
+  image.addEventListener("error", done, { once: true });
+}
+
+const fills = new WeakMap();                 // strip -> number of its newest fill
+
+/**
+ * Fill a strip of small frames: each is hidden until it has loaded (data-ready), so a failed one leaves the strip's own
+ * background and never the browser's broken-picture mark, and the strip is busy until all have loaded or failed.
+ */
+export function showFrames(strip, sources, { width, height }) {
+  let waiting = sources.length;
+  const mine = (fills.get(strip) ?? 0) + 1;
+  fills.set(strip, mine);                // frames of an older fill, replaced since, must not end this one's waiting
+  busy(strip, waiting > 0);
+  const settle = () => { if (--waiting === 0 && fills.get(strip) === mine) busy(strip, false); };
+  strip.replaceChildren(...sources.map((src) => {
+    const image = new Image();
+    image.alt = "";
+    image.draggable = false;            // a press and a move on it must not start the browser's own picture drag
+    image.width = width;
+    image.height = height;
+    image.decoding = "async";
+    image.addEventListener("load", () => { image.dataset.ready = ""; settle(); }, { once: true });
+    image.addEventListener("error", settle, { once: true });
+    image.src = src;
+    return image;
+  }));
+}
+
+// A picture that cannot load is hidden (app.css), so the browser's broken-picture mark never shows. Images do not
+// bubble `error`, so the page listens in the capture phase; a later good load clears the mark.
+document.addEventListener("error", (event) => {
+  if (event.target instanceof HTMLImageElement) event.target.dataset.failed = "";
+}, true);
+document.addEventListener("load", (event) => {
+  if (event.target instanceof HTMLImageElement) delete event.target.dataset.failed;
+}, true);
+
 /** Say something to screen readers through the page's single polite live region. */
 export function announce(message) {
   const live = document.getElementById("live");
