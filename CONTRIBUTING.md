@@ -84,6 +84,45 @@ Browser tests need a browser: `python -m playwright install chromium`, or set `P
 `pytest -m browser -n 4 --dist loadfile` runs the files side by side (needs pytest-xdist); a test must not depend on another
 file's state.
 
+## Review rules
+
+These apply to every review of a change here.
+
+- **Findings.** There is no cap on critical or high findings. A review lists at most five medium and low findings
+  together; the rest go in the pull request description as notes.
+- **Absence audit first.** Before the review reads any code, check every row of `docs/qa/THREAT_MODEL.md` and
+  `docs/qa/INVARIANTS.md` for a pointer to code and a pointer to a test (`python scripts/check_invariants.py` does
+  it). A row with a missing pointer is a finding.
+- **A failing test before each fix.** Every bug-fix test goes through an existing public entry point and is shown
+  failing before the fix, or with the fix reverted. The failing output goes in the pull request.
+- **A delta review reads the full files.** A review of the fix for an earlier review reads every file the fix changed
+  in full, not only the diff.
+- **Fix rounds go on until no blocker is left.** A blocker is a critical or high finding, or a failing required check.
+- **A release gate report comes first.** Before anyone is asked to sign off a release, a script writes the gate
+  report from the real results (every check run, both browser engines, the accessibility scan, the container gate, the
+  dependency scans, the browser pass below). While any part of it is partial or skipped, there is no sign-off.
+
+## Browser pass
+
+The browser pass is eleven user flows, each run at phone and at wide size on the generated demo media: first run,
+search and filter, the meme editor, copy and share, the strip editor, the clip editor, Saved, Settings, Status,
+keyboard and accessibility, and layout. They live in `tests/browser/test_flows_browser.py`, one test per flow, and the
+list is in `tests/browser/flow_catalog.py`.
+
+```
+pytest -m browser tests/browser/test_flows_browser.py --flow-report report-folder
+python scripts/flow_report.py report-folder        # writes report-folder/report.md; exits 1 on a failure or a missing flow
+```
+
+`--flow-report` names the folder for the results and the screenshots; without it they go to a temporary folder. The
+folder is not part of the repository. Screenshots show demo media only.
+
+To add a check to a flow, call `flow.check(name, condition, detail)` where the flow reaches that point; a false check
+is reported and the flow goes on, so one run shows every failure. To add a flow, add its id and title to
+`flow_catalog.py` and write `test_flow_<id with underscores>`; a test in the same file fails if the two lists differ.
+Wait on the page (an address, a response, an element), never for a fixed time. When a flow finds a defect that the
+other tests missed, add a check for it in the same pull request that fixes it, and name the issue in the check's text.
+
 ## Wording
 
 Every string a person sees follows `docs/design/copy-rules.md`: one name for each thing (line, frame, caption, meme,
