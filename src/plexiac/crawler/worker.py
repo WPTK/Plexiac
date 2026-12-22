@@ -357,7 +357,7 @@ class Crawler:
     @staticmethod
     def _requeue_stale(con: sqlite3.Connection, mine: frozenset[int]) -> int:
         now = time.time()
-        cutoff = int(now - STALE_RUNNING_S)
+        cutoff = int(now - (EXTRACT_TIMEOUT_S + 600.0))     # the shortest limit any title has; its own limit decides below
         rows = con.execute("SELECT j.item_id, j.updated_at, i.duration_ms FROM job j JOIN item i ON i.id = j.item_id "
                            "WHERE j.state = 'running' AND j.updated_at < ?", (cutoff,)).fetchall()
         # a long title read at the slowest rate legitimately takes longer than the floor: it gets its own limit
