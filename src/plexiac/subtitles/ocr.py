@@ -186,10 +186,14 @@ async def _recognise_batch(crops: list[np.ndarray], tesseract: str, recognise: R
         listing = folder / "list.txt"
         listing.write_text("\n".join(names) + "\n", encoding="utf-8")
         out = await recognise(recognise_command(tesseract, listing), threads)
-    pages = out.split("\f")          # a form feed ends every page, so the last piece is empty
-    if len(pages) - 1 < len(crops):
-        raise ExtractError(f"tesseract read {len(pages) - 1} pictures of {len(crops)}")
-    return [clean_text(p) for p in pages[:len(crops)]]
+    # Tesseract 5 prints a form feed between pages and none after the last; older releases printed one after every
+    # page, which leaves one empty piece at the end.
+    pages = out.split("\f")
+    if len(pages) == len(crops) + 1 and not pages[-1].strip():
+        pages.pop()
+    if len(pages) != len(crops):
+        raise ExtractError(f"tesseract read {len(pages)} pictures of {len(crops)}")
+    return [clean_text(p) for p in pages]
 
 
 async def read_track(path: Path, stream_index: int, opts: Any, *, ffmpeg: str, tesseract: str,

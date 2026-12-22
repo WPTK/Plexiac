@@ -63,7 +63,7 @@ class Tess:
         for _ in listing:
             out.append(self.texts[self.pages] if self.texts else f"line {self.pages}")
             self.pages += 1
-        return "\f".join(out) + "\f"
+        return "\f".join(out)          # Tesseract 5 puts the form feed between pages, none after the last
 
 
 async def read(items, tess=None, opts=OPTS, **kw) -> bytes:
@@ -198,9 +198,18 @@ async def test_a_page_that_reads_as_nothing_leaves_no_cue():
 
 async def test_fewer_pages_than_pictures_is_an_error():
     async def short(argv, threads):
-        return "only one\f"
+        return "only one"
     with pytest.raises(ExtractError, match="1 pictures of 2"):
         await read([inked(0), inked(1000)], short)
+
+
+@pytest.mark.parametrize("printed", ["first\fsecond", "first\fsecond\f"],
+                         ids=["a form feed between pages (Tesseract 5)", "a form feed after every page (older releases)"])
+async def test_each_page_is_matched_to_its_picture_in_both_forms_tesseract_has_printed(printed):
+    async def tess(argv, threads):
+        return printed
+    out = await read([inked(0), inked(1_000_000)], tess)
+    assert [c.text for c in parse(out, "srt")] == ["first", "second"]
 
 
 async def test_the_temporary_folder_is_gone_after_a_batch_and_after_an_error(tmp_path, monkeypatch):
