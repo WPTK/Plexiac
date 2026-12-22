@@ -10,18 +10,25 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 - Error answers from the API now carry a short code next to the sentence, so a tool can tell a missing file from a
   missing title without reading the words.
+- A search for words close together stops when you type the next letter or leave the page. When it runs out of
+  time, the results, the filter sheet and a title's lines say "Some results may be missing", and `/api/search`
+  reports the answer as incomplete.
+- The most common words in the library search faster the first time they are typed.
 
 ### Changed
 
 - Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
   vocabulary.
 - Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
+- A search for words close together has a time budget: half a second while you type, two seconds once submitted.
+- Thumbnails of 1080p or smaller video no longer wait behind two large 2160p renders.
 
 ### Fixed
 
 - A full data folder now says "The data folder is full" instead of a confusing error.
 - Two Plexiac processes starting together on an older database no longer fail on the upgrade.
 - A result picture that left the page just as it arrived no longer logs a failed load in Safari.
+- A search that found nothing no longer runs the close-together match up to three times.
 
 ### Maintenance
 
@@ -32,6 +39,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - The browser tests in CI run four files at a time, and each test server holds its port from the moment it is chosen.
 - The browser tests wait for the page to change before they read it, everywhere: 43 places read too early once the
   files ran side by side. A console error now names the request that failed.
+- The container gate times twelve 1080p thumbnails requested while two 2160p GIFs render, with a 5 s median budget,
+  and fails unless every one answered while both renders were still running.
 
 ## 2026.12.21.0135ec44d2ba (2026-12-21)
 
