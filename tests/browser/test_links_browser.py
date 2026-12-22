@@ -15,7 +15,7 @@ from plexiac import demo
 from test_links import BUCKET, ENDPOINT, KEY_ID, PUBLIC, FakeBucket, gif_bytes
 from test_links import SECRET as BUCKET_SECRET
 
-from .conftest import PHONE, WIDE, Guard, serve
+from .conftest import PHONE, WIDE, Guard, serve, wait_for_items
 from .test_editor_gif_browser import open_gif
 from .test_editor_send_browser import RECORDERS
 
@@ -77,9 +77,11 @@ def test_all_five_save_with_the_keyboard_turn_links_on_and_the_secret_is_never_s
     assert SECRET not in page.evaluate("JSON.stringify(Array.from(document.querySelectorAll('input')).map(i => [i.value, i.placeholder]))")
     expect(page.locator("#l-bucket")).to_have_value("links-bucket")
     # saving again with the secret box empty keeps the secret: links stay on
-    page.locator("button.btn.main").click()
+    with page.expect_navigation():                                # a plain form post: the answer is a new page
+        page.locator("button.btn.main").click()
     expect(page.locator("label:has(#l-secret) span")).to_have_text("Secret key (stored)")
-    page.get_by_role("button", name="Forget secret").click()
+    with page.expect_navigation():
+        page.get_by_role("button", name="Forget secret").click()
     expect(page.locator("label:has(#l-secret) span")).to_have_text("Secret key")
     expect(page.get_by_role("button", name="Forget secret")).to_have_count(0)
 
@@ -113,8 +115,9 @@ def test_the_links_states_pass_axe_and_reflow(browser, scratch_app_url, scheme, 
             page.goto(scratch_app_url + "/settings/web")
             forget = page.get_by_role("button", name="Forget secret")
             if forget.count():
-                forget.click()
-                page.wait_for_load_state("networkidle")
+                with page.expect_navigation():
+                    forget.click()
+                expect(page.get_by_role("button", name="Forget secret")).to_have_count(0)
         finally:
             context.close()
 
@@ -248,8 +251,10 @@ def test_copy_link_is_marked_busy_while_the_upload_runs_and_a_second_press_sends
         button = page.locator("[data-act=copy-link]")
         button.click()
         expect(button).to_have_attribute("aria-busy", "true")
+        wait_for_items(page, held)                                # the upload is out and held before the second press
+        wait_for_items(page, posts)
         button.click()
-        page.wait_for_timeout(200)
+        page.wait_for_timeout(200)                                # a negative check: the second press must send nothing
         assert len(posts) == 1 and len(held) == 1
         held[0].continue_()
         page.wait_for_function("() => window.__copied.length === 1")

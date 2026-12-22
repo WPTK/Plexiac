@@ -1,0 +1,9 @@
+# Findings of the image scan that are accepted for a while (see docs/qa/scanners.md).
+# Every entry needs an id, a statement that says why, and expired_at no more than 120 days ahead: after that day
+# the entry stops hiding the finding and the scan fails again.
+#
+#   vulnerabilities:
+#     - id: CVE-0000-00000
+#       statement: Why the image is not affected, or which fixed package is being waited for.
+#       expired_at: 2027-01-31
+vulnerabilities: []

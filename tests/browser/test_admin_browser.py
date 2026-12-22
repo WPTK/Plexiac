@@ -217,8 +217,8 @@ def test_find_a_title_answers_as_you_type_and_is_debounced(page_phone, app_url):
     calls: list[str] = []
     page.on("request", lambda r: calls.append(r.url) if "/status/title" in r.url else None)
     box = page.locator("#find-q")
-    box.press_sequentially("lights", delay=40)
-    expect(page.locator("#find-results li").first).to_be_visible()
+    box.press_sequentially("lights", delay=0)                   # inside the 250 ms debounce, however loaded the machine is
+    expect(page.locator("#find-results")).to_contain_text("Searchable")      # the answer to the whole word, not to a part of it
     assert len(calls) <= 2, calls                               # debounced: not one request per letter
     assert "Searchable" in page.locator("#find-results").inner_text()
     assert page.locator("#find-results li").count() <= 8
@@ -283,9 +283,11 @@ def test_the_refresh_keeps_focus_and_an_open_details(page_wide, app_url):
     page.locator("#btn-sync, #btn-clear").first.focus()
     focused = page.evaluate("document.activeElement.id")
     # both refreshes fire together every 5 s: listen for both before waiting on either
+    page.evaluate("""() => { window.__swaps = new Set();
+      document.body.addEventListener('htmx:afterSettle', (e) => window.__swaps.add(e.target.id)); }""")
     with page.expect_response(lambda r: "/status/details" in r.url, timeout=9000),             page.expect_response(lambda r: "/status/live" in r.url, timeout=9000):
         pass
-    page.wait_for_timeout(200)                                    # let both swaps finish
+    page.wait_for_function("() => window.__swaps.has('details-live') && window.__swaps.has('status-live')", timeout=9000)    # both swaps are done
     assert page.evaluate("document.querySelector('#more').open") is True
     assert page.evaluate("document.activeElement.id") == focused
 
@@ -349,8 +351,10 @@ def test_a_late_refresh_cannot_undo_pause(page_phone, waiting_app_url):
     page.locator("#btn-pause").click()
     expect(page.locator("#live")).to_have_text("Paused.")
     route, response = held[0]
+    page.evaluate("""() => { window.__late = 0;
+      document.body.addEventListener('htmx:afterRequest', (e) => { if (e.detail.xhr && e.detail.xhr.actionsAtSend === 0) window.__late++; }); }""")
     route.fulfill(response=response)                              # the old answer arrives after the new one
-    page.wait_for_timeout(500)
+    page.wait_for_function("() => window.__late >= 1")            # the page has handled it, and kept or dropped it
     assert "Paused." in page.locator("#status-live .note").inner_text()      # the old answer did not replace it
     resume = page.request.post(waiting_app_url + "/api/crawler/resume", headers={"origin": waiting_app_url})
     assert resume.ok                                              # leave the shared server as found
@@ -421,12 +425,13 @@ def test_setup_steps_pass_axe(browser, servers_app_url, path, scheme):
 def test_libraries_step_continues_to_files_and_the_back_arrow_goes_back(page_phone, connected_app_url):
     page = page_phone
     page.goto(connected_app_url + "/setup/libraries")
-    page.locator("button.main").click()
+    with page.expect_navigation():
+        page.locator("button.main").click()
     page.wait_for_load_state("networkidle")
     assert page.url.split("/setup/")[1] in ("libraries", "files")        # the demo libraries are already read
     page.goto(connected_app_url + "/setup/start")
     page.get_by_role("link", name="Back").click()
-    assert page.url.endswith("/setup/files")
+    expect(page).to_have_url(re.compile(r"/setup/files$"))
 
 
 def test_pin_page_shows_the_code_and_keeps_one_main_button(page_phone, app_url):
