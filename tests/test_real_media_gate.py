@@ -78,6 +78,8 @@ class Fake:
         self.frame_calls = 0
         self.black_first_n = 0         # the first N spoken lines of every title are black frames
         self.first_request_delay = 0.0   # seconds the first frame request of each title takes
+        self.warm_delay = 0.0          # seconds every later frame request of a title takes
+        self.fail_first = False        # the first frame request of each title answers 500 (after its delay)
         self.frame_ts: list[int] = []  # the t of every frame request, in order
         self.rate_limit_first = 0      # answer this many frame requests with 429 first
         self.rate_left = 0
@@ -199,6 +201,10 @@ class Fake:
             self.frame_first.add(item_id)
         if first and self.first_request_delay:
             threading.Event().wait(self.first_request_delay)
+        if first and self.fail_first:
+            return h._json({"error": "boom"}, 500)
+        if not first and self.warm_delay:
+            threading.Event().wait(self.warm_delay)
         body, headers = self.frame_body, {"ETag": '"abc"'}
         line = (t - (60_000 + item_id * 1000 + 1000)) / 10_000        # which spoken line of the title this moment is
         if self.black_first_n and line < self.black_first_n - 0.5:
@@ -477,6 +483,53 @@ def test_the_first_picture_is_timed_apart(fake, tmp_path, monkeypatch):
     rows = {b["name"]: b for b in card["budgets"]}
     assert rows["thumb_p95"]["status"] == "pass" and rows["first_picture_max"]["status"] == "pass"
     assert card["measurements"]["first_picture_max"] >= 0.4 and card["measurements"]["thumb_p95"] < 0.3
+
+
+def test_a_healthy_run_reports_a_thumbnail_p95(fake, tmp_path):
+    code, card = run(fake, tmp_path)
+    assert code == 0 and isinstance(card["measurements"]["thumb_p95"], float)
+    assert all(len(f["warm_s"]) == 1 for f in frames_of(card, "thumb"))
+
+
+def test_a_slow_warm_thumbnail_fails_the_budget(fake, tmp_path, monkeypatch):
+    fake.warm_delay = 0.4
+    monkeypatch.setattr(rm, "BUDGETS", [{**b, "limit": 0.2} if b["name"] == "thumb_p95" else b for b in rm.BUDGETS])
+    code, card = run(fake, tmp_path)
+    assert code == 1 and "budget:thumb_p95" in card["failed"]
+
+
+def test_warm_thumbnails_stay_inside_the_frame_cap(fake, tmp_path):
+    _code, card = run(fake, tmp_path, "--max-frames", "3")
+    assert card["render_caps"]["used"]["frame"] == 3
+    assert sum(len(f["warm_s"]) for f in frames_of(card, "thumb")) == 1
+
+
+def test_a_failed_first_request_is_not_a_slow_first_picture(fake, tmp_path):
+    fake.first_request_delay = 0.3
+    fake.fail_first = True
+    _code, card = run(fake, tmp_path)
+    assert card["measurements"]["first_picture_max"] is None
+    assert all("first_picture_s" not in f for f in frames_of(card, "thumb"))
+
+
+@needs_pillow
+def test_retry_moments_that_clamp_to_the_same_time_are_tried_once(fake, tmp_path):
+    for it in fake.items.values():
+        it["duration_ms"] = 61_500           # every spoken line lies past the end, so all clamp to 61_499
+    fake.black_first_n = 9
+    _code, card = run(fake, tmp_path, "--max-frames", "20")
+    thumbs = frames_of(card, "thumb")
+    assert thumbs and all(f["moments_tried"] == 1 for f in thumbs)
+    assert card["render_caps"]["used"]["frame"] == 6          # two titles, one try each, then their stills and previews
+
+
+@needs_pillow
+def test_a_retry_the_cap_blocked_is_not_reported_as_black(fake, tmp_path):
+    fake.black_first_n = 9
+    _code, card = run(fake, tmp_path, "--max-frames", "2")
+    frames = check(card, "frames_are_real_pictures")
+    assert frames["status"] == "pass" and "not retried: frame cap" in frames["detail"]
+    assert all(f["notes"] == ["not retried: frame cap"] and not f["problems"] for f in frames_of(card, "thumb"))
 
 
 @needs_pillow

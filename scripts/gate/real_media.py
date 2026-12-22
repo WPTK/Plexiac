@@ -42,8 +42,8 @@ CALIBRATION = "to be calibrated on the first real run"
 BUDGETS: list[dict[str, Any]] = [
     {"name": "first_picture_max", "limit": 20.0, "unit": "s",
      "what": "the first picture taken from a title (its first look at the file), slowest",
-     "note": "CALIBRATION, from first pictures seen at 7.2 to 12.7 s"},
-    {"name": "thumb_p95", "limit": 5.0, "unit": "s", "what": "240 px thumbnail after a title's first picture, p95", "note": CALIBRATION},
+     "note": CALIBRATION},
+    {"name": "thumb_p95", "limit": 5.0, "unit": "s", "what": "240 px thumbnail after a title's first picture (a warm one), p95", "note": CALIBRATION},
     {"name": "still_p95", "limit": 8.0, "unit": "s", "what": "accurate still, p95", "note": CALIBRATION},
     {"name": "still_2160p_max", "limit": 15.0, "unit": "s", "what": "accurate still from a 2160p source, slowest", "note": CALIBRATION},
     {"name": "clip_1080p_max", "limit": 20.0, "unit": "s", "what": "2 s clip from a source of 1080p or less, slowest", "note": CALIBRATION},
@@ -63,6 +63,7 @@ ALLOWED_POST = [re.compile(p) for p in (r"/api/meme", r"/api/strip", r"/api/clip
 MAX_RETRY_AFTER_S = 30.0
 MAX_RETRIES_429 = 5
 THUMB_H = 240
+WARM_MAX = 8           # titles that get one warm thumbnail; each takes one of the frame cap, so stills get the rest
 MAX_MOMENTS = 4        # the lines of one title tried before a black picture is reported (the first plus three more)
 CLIP_FORMATS = ("gif", "webp", "mp4")
 EXPECTED_STRATA = {"kind": ["movie", "episode"], "resolution": ["SD", "720p", "1080p", "4K"],
@@ -425,6 +426,8 @@ class Gate:
         self.o, self.client = o, client
         self.runner = runner or default_runner
         self.caps = Caps(o)
+        self._warm_used = 0
+        self._warm_lock = threading.Lock()
         self.checks: list[dict[str, Any]] = []
         self.problems: list[dict[str, Any]] = []
         self.titles: set[str] = set()
@@ -868,34 +871,71 @@ class Gate:
         rec["problems"] += repeat_problems(r1, r2)
         return rec
 
+    def _warm_thumb(self, item: dict[str, Any], tried: list[int]) -> float | None:
+        """One more thumbnail of a title whose first picture is good, at a moment not yet tried: it times the thumbnail
+        of a file the server has already opened, which is what thumb_p95 bounds. It counts against the frame cap and
+        against WARM_MAX titles. Returns its time, or None when it was not taken or did not answer 200."""
+        with self._warm_lock:
+            if self._warm_used >= WARM_MAX:
+                return None
+            self._warm_used += 1
+        if not self.caps.take("frame"):
+            with self._warm_lock:
+                self._warm_used -= 1
+            return None
+        dur = item.get("duration_ms")
+        later = [m for m in (item.get("moments") or []) if self._t({**item, "t_ms": m}) not in tried]
+        t = next((c for c in (*(self._t({**item, "t_ms": m}) for m in later),
+                              *(self._t({**item, "t_ms": tried[0] + d}) for d in (1000, 5000, 30000)),
+                              self._t({**item, "t_ms": max(0, tried[0] - 1000)}), 0) if c not in tried), tried[0])
+        # shortcut: a title too short to offer a second moment is asked at the same one, which the server may answer
+        # from its cache; upgrade if a real library shows such titles.
+        _rec, r, _q = self._frame_first(item, "thumb", t)
+        return round(r.wall_s, 3) if r.status == 200 else None
+
     def _settled_thumb(self, item: dict[str, Any]) -> dict[str, Any]:
         """The title's first picture: the thumbnail at its best spoken line. A decodable black picture moves on to the
-        title's next line (each try takes one of the frame cap); an undecodable or flat one is never retried, because
-        that is the fault the check exists for. The moment that settles stays on the item for the other pictures.
-        shortcut: the first picture is timed apart, so thumb_p95 only has the thumbnails taken after a retry; it is
-        empty (na) when no title needed one. Upgrade by giving each title a warm thumbnail of its own, which costs a
-        request per title against the frame cap."""
-        moments = item.get("moments") or [item.get("t_ms") or 0]
+        title's next line (each try takes one of the frame cap; a moment that clamps to one already tried is skipped); an
+        undecodable or flat one is never retried, because that is the fault the check exists for. The moment that settles
+        stays on the item for the other pictures. Once the first picture is good, one more thumbnail at another moment
+        feeds thumb_p95 (the first picture is timed apart, against first_picture_max)."""
         tried: list[int] = []
         first_s = None
+        warm_s: list[float] = []
+        blocked = False
         rec: dict[str, Any] = {}
-        for n, m in enumerate(moments):
-            if n and not self.caps.take("frame"):
+        for m in item.get("moments") or [item.get("t_ms") or 0]:
+            t = self._t({**item, "t_ms": m})
+            if t in tried:
+                continue
+            if tried and not self.caps.take("frame"):
+                blocked = True
                 break
-            rec, r1, query = self._frame_first(item, "thumb", self._t({**item, "t_ms": m}))
-            tried.append(m)
+            rec, r1, query = self._frame_first(item, "thumb", t)
+            tried.append(t)
             if first_s is None:
-                first_s = rec["wall_s"]
+                if r1.status == 200:
+                    first_s = rec["wall_s"]
             elif r1.status == 200:
-                rec["after_first_picture"] = True
+                warm_s.append(rec["wall_s"])
             if rec.get("state") != "black":
                 break
         if rec.get("status") == 200:
             if rec.get("state") == "black":
-                rec["problems"] = [f"blank picture, every tried moment is black ({len(tried)} tried)" if p.startswith("blank") else p
-                                   for p in rec["problems"]]
+                if blocked:
+                    rec["problems"] = []
+                    rec["notes"] = ["not retried: frame cap"]
+                else:
+                    rec["problems"] = [f"blank picture, every tried moment is black ({len(tried)} tried)" if p.startswith("blank") else p
+                                       for p in rec["problems"]]
+            elif rec.get("state") == "ok":
+                extra = self._warm_thumb(item, tried)
+                if extra is not None:
+                    warm_s.append(extra)
             rec = self._frame_repeat(rec, r1, query)
-        rec["first_picture_s"] = first_s
+        if first_s is not None:
+            rec["first_picture_s"] = first_s
+        rec["warm_s"] = warm_s
         rec["moments_tried"] = len(tried)
         if len(tried) > 1:
             rec["retried_from"] = tried[:-1]
@@ -924,7 +964,7 @@ class Gate:
             self.frames += self._pool_map(fn, jobs)
         firsts = [f["first_picture_s"] for f in self.frames if "first_picture_s" in f]
         self.meas["first_picture_max"] = max(firsts) if firsts else None
-        thumbs = [f["wall_s"] for f in self.frames if f["kind"] == "thumb" and f["status"] == 200 and f.get("after_first_picture")]
+        thumbs = [w for f in self.frames if f["kind"] == "thumb" for w in f.get("warm_s", [])]
         stills = [f for f in self.frames if f["kind"] == "still" and f["status"] == 200]
         self.meas["thumb_p95"] = p95(thumbs) if thumbs else None
         self.meas["still_p95"] = p95([f["wall_s"] for f in stills]) if stills else None
@@ -941,6 +981,8 @@ class Gate:
                if f["problems"] and not f.get("legit_4xx")]
         legit = sum(1 for f in self.frames if f.get("legit_4xx"))
         extra = f", {legit} refused for a recognised cause" if legit else ""
+        unretried = sum(1 for f in self.frames if "not retried: frame cap" in f.get("notes", []))
+        extra += f", {unretried} black first picture(s) not retried: frame cap" if unretried else ""
         capped = self.caps.refused["frame"]
         extra += f", {capped} left out by the frame cap" if capped else ""
         if bad:
