@@ -12,7 +12,6 @@ let settled = false;                 // no swap of the results for SETTLE_MS
 let settleTimer = 0;
 const queue = [];                    // images waiting for a slot
 const running = new Map();           // img -> AbortController
-const urls = new WeakMap();          // img -> object URL it shows
 
 const observer = "IntersectionObserver" in window
   ? new IntersectionObserver((entries) => {
@@ -47,7 +46,11 @@ async function load(img) {
     const blob = await fetchBlob(img.dataset.src, { signal: controller.signal, retries: 3 });
     if (!img.isConnected) return;
     const url = URL.createObjectURL(blob);
-    urls.set(img, url);
+    // The address is given back when the browser has finished reading it, never before: the picture may leave the page
+    // while it is still being read, and withdrawing the address then is a failed load (WebKit says so in the console).
+    const release = () => URL.revokeObjectURL(url);
+    img.addEventListener("load", release, { once: true });
+    img.addEventListener("error", release, { once: true });
     img.src = url;
     delete img.dataset.src;
   } catch {
@@ -76,8 +79,6 @@ function dropped(root) {
     const waiting = queue.indexOf(img);
     if (waiting >= 0) queue.splice(waiting, 1);
     running.get(img)?.abort();
-    const url = urls.get(img);
-    if (url) { URL.revokeObjectURL(url); urls.delete(img); }
   }
 }
 

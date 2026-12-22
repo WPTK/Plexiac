@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from plexiac.web import pages_search
 
 from .conftest import PHONE, Guard, shot
-from .search_support import tiny_frames, wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
+from .search_support import blobs_shown, tiny_frames, wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
 
 pytestmark = pytest.mark.browser
 
@@ -166,6 +166,36 @@ def test_a_frame_that_fails_stays_a_tinted_box_with_no_broken_image(page_phone, 
     assert first.evaluate("(i) => getComputedStyle(i).backgroundColor") != "rgba(0, 0, 0, 0)"
     assert first.bounding_box()["height"] > 50
     page.guard.problems.clear()          # the 500s were arranged
+
+
+def test_a_frame_that_leaves_the_page_as_it_arrives_is_released_only_once_the_browser_has_read_it(page_wide, wall_app_url):
+    """Results can be swapped out at the very moment a picture is put in. Its blob address must not be withdrawn while
+    the browser is still reading it: WebKit reports that as a failed load."""
+    page = page_wide
+    tiny_frames(page)
+    page.add_init_script("""(() => {
+      window.__early = []; window.__released = 0;
+      const read = new WeakSet();            // pictures the browser has finished with (loaded or failed)
+      const shown = new Map();               // blob address -> the picture it was given to
+      const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+      Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(value) {
+        src.set.call(this, value);
+        if (!String(value).startsWith('blob:')) return;
+        for (const type of ['load', 'error']) this.addEventListener(type, () => read.add(this), { once: true, capture: true });
+        shown.set(value, this);
+        if (shown.size === 1) this.closest('.hit')?.remove();      // the first picture leaves the page as it arrives
+      } });
+      const revoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = (url) => {
+        const img = shown.get(url);
+        if (img) { window.__released += 1; if (!read.has(img)) window.__early.push(url); }
+        revoke(url);
+      };
+    })()""")
+    page.goto(wall_app_url + "/search?q=you")
+    blobs_shown(page, 3)
+    page.wait_for_function("() => window.__released >= 1")
+    assert page.evaluate("window.__early") == []
 
 
 def test_the_counts_of_the_results_screen_hold(page_phone, wall_app_url):
