@@ -446,6 +446,7 @@ def test_without_script_the_form_submits_and_the_wall_draws(no_script, wall_app_
     page.locator("#q").fill("kidding")
     page.keyboard.press("Enter")
     page.wait_for_url(re.compile(r"/search\?q=kidding"), wait_until="commit")
+    wait_wall(page)      # the address changes when the answer starts to arrive; the wall is in it a moment later
     assert page.locator("#wall .hit").count() >= 1
     assert page.locator("#wall img[src]").count() == page.locator("#wall .hit").count()      # the noscript picture, one each
     assert page.locator("#wall img[data-src]:visible").count() == 0, "the empty placeholder would sit above the picture"
