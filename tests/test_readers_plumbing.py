@@ -58,11 +58,11 @@ def test_a_switch_cannot_be_turned_on_for_a_reader_that_is_not_in_this_version(c
 
 def test_a_reader_added_to_the_table_can_be_switched_on(con, monkeypatch):
     monkeypatch.setitem(readers.READERS, "speech", readers.read_embedded)
-    assert readers.readers_available() == frozenset({"ocr", "speech"})
+    assert readers.readers_available() == frozenset({"speech"})
     settings.set(con, "read_speech", True)
     assert settings.get(con, "read_speech") is True
     with pytest.raises(ValueError):
-        settings.set(con, "read_captions", True)
+        settings.set(con, "read_pictures", True)
 
 
 def test_the_table_holds_the_embedded_reader():
