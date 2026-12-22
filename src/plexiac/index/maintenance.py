@@ -14,7 +14,11 @@ from .. import settings
 from ..db import transaction
 from . import store
 
-CHUNK = 50        # items per transaction: the largest size whose longest write stayed under a second when measured
+# Items per transaction. `bench/rebuild_bench.py` on 2,000 generated items (about a million lines, 118 MB): at 50 the
+# longest write was 0.36 s and the slowest search meanwhile 0.16 s; at 400 the longest write was 0.79 s. Writes grow with
+# the chunk, so a smaller one keeps searches quicker and a larger one finishes sooner (3 s against 6 s in total).
+# shortcut: one size picked from a generated index, rerun the bench on a bigger one before raising it.
+CHUNK = 50
 
 
 def requeue_lane(item: sqlite3.Row, job_lane: str | None) -> str | None:
