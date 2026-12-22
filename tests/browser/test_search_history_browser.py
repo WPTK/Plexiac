@@ -43,6 +43,10 @@ def press_enter(page) -> None:
     """Enter, then wait until the answer to that submit (a request without `prefix`) has arrived and been swapped in."""
     with page.expect_response(lambda r: "/search?" in r.url and "prefix=1" not in r.url and r.request.method == "GET"):
         page.keyboard.press("Enter")
+    # The response arriving is not the swap: the page writes its history entry when it swaps the answer in, a
+    # moment later on a busy machine. The address carrying what the box holds is the proof that it has.
+    page.wait_for_function("""() => (document.querySelector('#q').value.trim() || null)
+                                    === new URL(location.href).searchParams.get('q')""")
     wait_wall(page)
 
 
