@@ -146,3 +146,18 @@ async def test_shutdown_cancels_a_running_detection(tmp_path, letterbox) -> None
     await started.wait()
     await ctx.crops.close()
     assert ctx.crops._task.done() and ctx.flights.active() == 0
+
+
+async def test_a_late_detection_does_not_overwrite_never(tmp_path, letterbox, gated) -> None:
+    """A detection already running when the person says "never crop" must not replace that answer."""
+    gate, calls = gated
+    ctx, item = make_ctx(tmp_path, letterbox, auto_crop=True)
+    running = asyncio.ensure_future(probe.crop(ctx, item))
+    while not calls:
+        await asyncio.sleep(0.01)
+    state = await probe.set_crop(ctx, item, "never")
+    assert state["state"] == "uncropped"
+    gate.set()
+    await running
+    assert stored(ctx) == probe.NO_CROP
+    assert (await probe.crop_state(ctx, item))["state"] == "uncropped"
