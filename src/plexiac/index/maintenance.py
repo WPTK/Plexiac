@@ -14,9 +14,10 @@ from .. import settings
 from ..db import transaction
 from . import store
 
-# Items per transaction. `bench/rebuild_bench.py` on 2,000 generated items (about a million lines, 118 MB): at 50 the
-# longest write was 0.36 s and the slowest search meanwhile 0.16 s; at 400 the longest write was 0.79 s. Writes grow with
-# the chunk, so a smaller one keeps searches quicker and a larger one finishes sooner (3 s against 6 s in total).
+# Items per transaction. `bench/rebuild_bench.py` tries 25, 50, 100, 200 and 400 on 2,000 generated items (about a
+# million lines, 118 MB). The longest single write grows with the chunk size and stays under a second up to 200 on
+# that data. The search times measured in the same process do not separate the sizes: the bench shares one interpreter
+# lock with the rebuild, so they say nothing for or against a smaller chunk. A larger chunk finishes sooner.
 # shortcut: one size picked from a generated index, rerun the bench on a bigger one before raising it.
 CHUNK = 50
 

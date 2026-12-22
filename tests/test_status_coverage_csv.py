@@ -141,3 +141,4 @@ async def test_the_list_is_not_reachable_through_the_share_link_host(site):
     assert r.status_code == 421 and b"Weekend" not in r.content
     ok = await site.get("/status/coverage.csv?state=none", headers={"Sec-Fetch-Site": "cross-site"})
     assert not any(h.lower().startswith("access-control-") for h in ok.headers)
+    assert ok.headers["cross-origin-resource-policy"] == "same-origin"     # what stops another site embedding the answer

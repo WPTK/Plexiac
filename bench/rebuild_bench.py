@@ -1,6 +1,6 @@
 """Rebuild benchmark: how long one write lasts while the search index is rebuilt, and how long a search waits meanwhile.
 
-    PYTHONPATH=src python bench/rebuild_bench.py --synthetic 2000 --chunks 25,50,100,200
+    PYTHONPATH=src python bench/rebuild_bench.py --synthetic 2000 --chunks 25,50,100,200,400
 
 Builds an invented index with the search benchmark's generator, then runs `rebuild_index` once per chunk size on a
 copy of it. While the rebuild runs, a second connection searches in a loop. Prints, per chunk size:
@@ -8,6 +8,11 @@ copy of it. While the rebuild runs, a second connection searches in a loop. Prin
 - longest write: the longest single transaction of the rebuild (a chunk, or the final clean-up), in milliseconds
 - worst search: the slowest search that ran during the rebuild, in milliseconds
 - total: seconds for the whole rebuild
+
+Reading the numbers: the bench replaces `maintenance.transaction` with a timing wrapper (so it counts writes only
+while `rebuild_index` calls that module-level name), and the searches run in a thread of the same process, so they
+share one interpreter lock with the rebuild. Worst search therefore includes waiting for that lock, not only for the
+database, and does not tell the chunk sizes apart; longest write is the figure that does.
 
 The figures come from the machine and the generated data, so they say how the numbers scale, not what a given
 library will see. `maintenance.CHUNK` is the largest of these sizes whose longest write stayed under a second on
@@ -83,7 +88,7 @@ def run_once(path: Path, chunk: int) -> dict:
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     p.add_argument("--synthetic", type=int, default=2000, metavar="N", help="build N invented items")
-    p.add_argument("--chunks", default="25,50,100,200", help="comma-separated chunk sizes to try")
+    p.add_argument("--chunks", default="25,50,100,200,400", help="comma-separated chunk sizes to try")
     p.add_argument("--seed", type=int, default=search_bench.SEED)
     p.add_argument("--json", type=Path, help="also write the result as JSON")
     args = p.parse_args(argv)
