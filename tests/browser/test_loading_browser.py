@@ -12,7 +12,6 @@ from playwright.sync_api import expect
 from .conftest import PHONE
 from .pages_saved import base_of, clear, go, make
 from .search_support import wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
-from .test_editor_browser import open_editor, wait_for_picture
 from .test_saved_browser import saved_app_url  # noqa: F401  (a fixture)
 
 pytestmark = pytest.mark.browser
@@ -22,24 +21,47 @@ LATE = 60_000          # a real render of the demo file can take a while on a bu
 OPACITY = "(el) => Number(getComputedStyle(el).opacity)"
 
 
-class Hold:
-    """Holds every request that matches `pattern` until `release()`, then lets them through."""
+PICTURE = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAYAAACp8Z5+AAAAEklEQVR4nGM4YWPzHxkzkC4AAME4I/F4m3AdAAAAAElFTkSuQmCC")
 
-    def __init__(self, page, pattern: str) -> None:
-        self.held, self.open = [], False
+
+class Hold:
+    """Holds every request that matches `pattern` until `release()`, then answers it, and every later one, with a small
+    picture. The answers are stand-ins on purpose: these tests are about what the page shows while it waits, so they
+    must not depend on how fast a real render is on a busy machine."""
+
+    def __init__(self, page, pattern: str, *, open: bool = False) -> None:
+        self.held, self.open = [], open
         page.route(pattern, self.hold)
 
     def hold(self, route) -> None:
         if self.open:
-            route.continue_()
+            self.answer(route)
         else:
             self.held.append(route)
+
+    @staticmethod
+    def answer(route) -> None:
+        route.fulfill(status=200, content_type="image/png", body=PICTURE)
 
     def release(self) -> None:
         self.open = True
         held, self.held = self.held, []
         for route in held:
-            route.continue_()
+            self.answer(route)
+
+
+def wait_for_picture(page) -> None:
+    """The finished picture from the server is on screen (a real render can take a while on a busy machine)."""
+    page.wait_for_function(
+        "() => { const i = document.getElementById('pic'); return i.src.startsWith('blob:') && i.complete && i.naturalWidth > 1; }",
+        timeout=LATE)
+
+
+def open_editor(page, base: str, t: int = 5000) -> None:
+    Hold(page, "**/api/meme", open=True)
+    page.goto(f"{base}/edit/1?t={t}", wait_until="domcontentloaded")
+    page.locator("#script button").first.wait_for(timeout=LATE)
+    wait_for_picture(page)
 
 
 def forgive_failed(page) -> None:
@@ -83,10 +105,10 @@ def test_a_step_dims_the_old_frame_until_the_new_one_arrives(page_phone, app_url
     hold = Hold(page, "**/api/meme")
     page.locator("[data-step='1']").first.click()
     expect(figure).to_have_attribute("aria-busy", "true")
-    page.wait_for_function("() => Number(getComputedStyle(document.getElementById('pic')).opacity) < 1")
+    page.wait_for_function("() => Number(getComputedStyle(document.getElementById('pic')).opacity) < 1", timeout=LATE)
     hold.release()
     expect(figure).not_to_have_attribute("aria-busy", "true", timeout=LATE)
-    page.wait_for_function("() => Number(getComputedStyle(document.getElementById('pic')).opacity) === 1")
+    page.wait_for_function("() => Number(getComputedStyle(document.getElementById('pic')).opacity) === 1", timeout=LATE)
     assert picture.evaluate(OPACITY) == 1
 
 
@@ -175,8 +197,8 @@ def test_scrubber_frames_appear_only_when_loaded(page_phone, app_url):
     page = page_phone
     page.route("**/api/frame*", lambda route: route.abort())
     open_editor(page, app_url)
-    page.wait_for_function("() => document.querySelectorAll('#thumbs img').length > 0")
-    page.wait_for_function("() => !document.getElementById('thumbs').hasAttribute('aria-busy')")
+    page.wait_for_function("() => document.querySelectorAll('#thumbs img').length > 0", timeout=LATE)
+    page.wait_for_function("() => !document.getElementById('thumbs').hasAttribute('aria-busy')", timeout=LATE)
     shown = page.evaluate("() => [...document.querySelectorAll('#thumbs img')].filter((i) => getComputedStyle(i).visibility !== 'hidden').length")
     assert shown == 0, "a picture that failed shows nothing, not the browser's broken mark"
     forgive_failed(page)
@@ -186,10 +208,10 @@ def test_the_strip_is_busy_while_its_frames_load(page_phone, app_url):
     page = page_phone
     hold = Hold(page, "**/api/frame*")
     open_editor(page, app_url)
-    page.wait_for_function("() => document.querySelectorAll('#thumbs img').length > 0")
+    page.wait_for_function("() => document.querySelectorAll('#thumbs img').length > 0", timeout=LATE)
     expect(page.locator("#thumbs")).to_have_attribute("aria-busy", "true")
     hold.release()
-    page.wait_for_function("() => !document.getElementById('thumbs').hasAttribute('aria-busy')")
+    page.wait_for_function("() => !document.getElementById('thumbs').hasAttribute('aria-busy')", timeout=LATE)
     assert page.evaluate("() => [...document.querySelectorAll('#thumbs img')].every((i) => i.hasAttribute('data-ready'))")
 
 
@@ -199,7 +221,7 @@ def test_a_result_picture_that_fails_leaves_a_plain_box(page_phone, wall_app_url
     page.goto(wall_app_url + "/search?q=you")
     wait_wall(page)
     first = page.locator("#wall img").first
-    page.wait_for_function("() => document.querySelector('#wall img').hasAttribute('data-failed')")
+    page.wait_for_function("() => document.querySelector('#wall img').hasAttribute('data-failed')", timeout=LATE)
     assert not first.evaluate("(i) => i.hasAttribute('src')"), "it never had an address, so the browser draws no broken mark"
     assert first.evaluate(BACKGROUND) == "rgb(0, 0, 0)", "the plain box stays, no longer tinted as waiting"
     assert first.evaluate("(i) => i.getAnimations().length") == 0
@@ -212,7 +234,7 @@ def test_a_result_picture_that_is_slow_shows_the_waiting_tint(page_phone, wall_a
     page.goto(wall_app_url + "/search?q=you")
     wait_wall(page)
     first = page.locator("#wall img").first
-    page.wait_for_function("() => document.querySelector('#wall img').dataset.src !== undefined")
+    page.wait_for_function("() => document.querySelector('#wall img').dataset.src !== undefined", timeout=LATE)
     waiting = first.evaluate(BACKGROUND)
     assert first.evaluate("(i) => getComputedStyle(i).animationName") != "none"
     hold.release()
@@ -231,7 +253,7 @@ def test_a_saved_thumbnail_that_fails_leaves_the_box_only(page_phone, saved_app_
         page.route("**/api/saved/*/thumb", lambda route: route.abort())
         go(page, "/saved")
         box = page.locator("#wall .hit .pic").first
-        page.wait_for_function("() => document.querySelector('#wall .hit img').hasAttribute('data-failed')")
+        page.wait_for_function("() => document.querySelector('#wall .hit img').hasAttribute('data-failed')", timeout=LATE)
         expect(box).not_to_have_attribute("aria-busy", "true")
         assert page.locator("#wall .hit img").first.evaluate("(i) => getComputedStyle(i).visibility") == "hidden"
         forgive_failed(page)
@@ -257,8 +279,9 @@ def test_a_made_gif_clears_the_stage_busy_mark(page_wide, scratch_app_url):
     page = page_wide
     gif = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"
     page.route("**/api/clip", lambda route: route.fulfill(status=200, content_type="image/gif", body=base64.b64decode(gif)))
+    Hold(page, "**/api/meme", open=True)
     page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
-    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached", timeout=LATE)
     wait_for_picture(page)
     hold = Hold(page, "**/api/meme")
     page.locator("#caption").fill("held on purpose")
