@@ -69,6 +69,7 @@ STALE_RUNNING_S = extract_limit_s(SLOWEST_RATE, 0) + 600.0
 # The order lanes are claimed in: the small downloads, then subtitles inside the file, then the slow readers, which
 # therefore run only when nothing else is waiting.
 LANES = ("api", "embedded", *READER_LANES)
+PLAIN_LANES = LANES[:2]
 # The jobs the crawler may count and work on: the item is still in Plex and its library is switched on. A library
 # switched off keeps its jobs, so nothing is lost if it is switched on again, but none of it is fetched or read.
 WORKABLE = ("FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
@@ -166,6 +167,7 @@ class Crawler:
         self._retry_at: dict[int, float] = {}
         self._active: dict[int, str] = {}       # item id -> title, for the status page
         self._claimed: set[int] = set()         # items this crawler has claimed and not yet finished with
+        self._reader: tuple[asyncio.Task, Claim] | None = None     # the one reader job running beside the plain lanes
         self._since_vocab = 0
         self._done: deque[float] = deque()
         self._state = "starting"
@@ -182,6 +184,8 @@ class Crawler:
         self._manual_pause = True
         self._pause_reason = reason
         self._pause_event.set()
+        if self._reader is not None:
+            self._reader[0].cancel()            # the task puts its job back to pending; _tick waits for it
         self._set("paused", reason)             # status() is read straight after; the next tick would be late
 
     def resume(self) -> None:
@@ -206,9 +210,15 @@ class Crawler:
         finally:
             if con is not self._con:
                 con.close()
-        current = next(iter(self._active.items()), None)
+        # One 'current' line. A plain job leads (it is what a person waits for); a reader job running beside it is
+        # named once more in `also_reading`, so the page can say both.
+        reading = self._reader[1].item_id if self._reader else None
+        plain = next(((i, t) for i, t in self._active.items() if i != reading), None)
+        reader = (reading, self._active[reading]) if reading in self._active else None
+        current = plain or reader
         return {"state": self._state, "reason": self._reason, "why": self._why,
                 "current": {"item_id": current[0], "title": current[1]} if current else None,
+                "also_reading": reader[1] if plain and reader else None,
                 "lanes": lanes, "readers": readers, "embedded_lane_enabled": embedded_on,
                 "embedded_lane_note": None if embedded_on else EMBEDDED_OFF,
                 "errors": self._errors, "items_per_minute": round(len(self._done) * 60 / RATE_WINDOW_S, 1)}
@@ -231,6 +241,7 @@ class Crawler:
                     log.exception("crawler loop error")
                     await asyncio.sleep(self._error_delay_s)
         finally:
+            await self._stop_reader()       # cancelled and back to pending before the connection goes
             self._state, self._reason = "stopped", "The crawler is not running."
             self._con = None
             con.close()
@@ -246,10 +257,12 @@ class Crawler:
 
     async def _tick(self, con: sqlite3.Connection) -> None:
         s = settings.all(con)
+        await self._reap_reader(s)
         if self._manual_pause:
             self._set("paused", self._pause_reason)
             return await asyncio.sleep(self._tick_s)
         if not s["crawler_enabled"]:
+            await self._stop_reader()
             self._set("paused", "The crawler is turned off in the settings.")
             return await asyncio.sleep(self._tick_s)
         if self._client is None:
@@ -261,23 +274,60 @@ class Crawler:
         await self._poll_sessions(s)
         await self._sweep_stale()
         decision = self._decision(s)
-        lanes = [lane for lane in LANES if (decision.api if lane == "api" else self._lane_on(lane, s))]
-        jobs: list[Claim] = []
-        for lane in lanes:
-            waiting = {i for i, t in list(self._retry_at.items()) if t > time.monotonic()}
-            jobs = await self._off_loop(self._claim, lane, 1 if lane in HEAVY else decision.files, waiting)
-            if jobs:
-                break
-        if not jobs:
+        jobs = await self._claim_first(PLAIN_LANES if decision.api else PLAIN_LANES[1:], decision.files, s)
+        if not jobs and self._reader is None:
+            # Only when the plain lanes have nothing to claim right now, and never a second reader job.
+            for job in await self._claim_first(READER_LANES, 1, s):
+                self._reader = (asyncio.create_task(self._process(con, job, decision.readrate, s)), job)
+        if jobs:
+            self._announce(decision)
+            await self._run_jobs(con, jobs, decision, decision.readrate, s)
+        elif self._reader is not None:
+            self._announce(decision)
+            await asyncio.sleep(self._tick_s)
+        else:
             await self._idle(con, decision, switched_off_readers(s))
-            return
-        self._announce(decision)
-        await self._run_jobs(con, jobs, decision, decision.readrate, s)
         if self._since_vocab >= VOCAB_EVERY:
             await self._refresh_vocab()
 
+    async def _claim_first(self, lanes: tuple[str, ...], n: int, s: dict[str, Any]) -> list[Claim]:
+        """Claim up to n jobs from the first of these lanes that has any, skipping lanes that are switched off."""
+        for lane in lanes:
+            if not self._lane_on(lane, s):
+                continue
+            waiting = {i for i, t in list(self._retry_at.items()) if t > time.monotonic()}
+            jobs = await self._off_loop(self._claim, lane, n if lane not in HEAVY else 1, waiting)
+            if jobs:
+                return jobs
+        return []
+
+    async def _reap_reader(self, s: dict[str, Any]) -> None:
+        """Notice a reader job that ended, and end one whose switch was turned off meanwhile."""
+        if self._reader is None:
+            return
+        task, job = self._reader
+        if not task.done() and not reader_on(job.lane, s):
+            await self._stop_reader()
+        elif task.done():
+            self._reader = None
+            if not task.cancelled() and task.exception() is not None:    # _process never raises; this is a bug, not a job
+                self._errors += 1
+                log.error("reader job ended with an error", exc_info=task.exception())
+
+    async def _stop_reader(self) -> None:
+        """Cancel the running reader job and wait until it is back to pending (its child processes end with it)."""
+        reader, self._reader = self._reader, None
+        if reader is not None:
+            reader[0].cancel()
+            await asyncio.gather(reader[0], return_exceptions=True)
+            if reader[1].item_id in self._claimed:     # cancelled before it started: it never reached its own clean-up
+                await self._record(self._requeue, reader[1])
+                self._claimed.discard(reader[1].item_id)
+
     @staticmethod
     def _lane_on(lane: str, s: dict[str, Any]) -> bool:
+        if lane == "api":
+            return True              # the pace decides it (`Decision.api`), not a switch
         return reader_on(lane, s) if lane in HEAVY else bool(s[LANE_SETTING[lane]])
 
     def _read_now(self) -> ReadNow:
