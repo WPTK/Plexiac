@@ -22,6 +22,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - A full data folder now says "The data folder is full" instead of a confusing error.
 - Two Plexiac processes starting together on an older database no longer fail on the upgrade.
 - A result picture that left the page just as it arrived no longer logs a failed load in Safari.
+- The demo library's generated videos hold the same pictures on every build. Their colours were picked at random,
+  and one video could come out as a single flat colour.
 - Leaving the results while a search was still loading (Show in the filter, or a tap on a result) no longer runs the
   "Could not reach the server." answer in Safari.
 
