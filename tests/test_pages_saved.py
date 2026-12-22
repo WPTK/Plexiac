@@ -39,7 +39,7 @@ async def test_the_grid_is_cells_that_link_to_the_piece_with_no_text_under_them(
     _landmarks(html)
     assert html.count('class="hit"') == 3 and re.search(r'<header class="bar edit">.*Saved</h1>', html, re.S)
     assert html.index(f'href="/saved/{clip}"') < html.index(f'href="/saved/{b}"') < html.index(f'href="/saved/{a}"')   # newest first
-    assert re.search(rf'href="/saved/{b}"><span class="pic"><img src="/api/saved/{b}/thumb" alt="Hello there" '
+    assert re.search(rf'href="/saved/{b}"><span class="pic"><span class="fit"><img src="/api/saved/{b}/thumb" alt="Hello there" '
                      r'width="320" height="180" loading="lazy"', html)       # space reserved, lazy, named by the caption
     assert 'alt="Harbor Lights · S2 E5"' in html                                # no caption: named by its title
     assert html.count('class="kind">GIF<') == 1                                 # only the moving piece carries the mark

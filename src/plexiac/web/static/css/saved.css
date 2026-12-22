@@ -6,6 +6,10 @@
   .p-saved .hit .pic { aspect-ratio: 16 / 9; background: var(--pic); border-radius: 6px; }
   /* the whole piece in each tile, centred on the tile's own background (the results wall crops, Saved does not) */
   .p-saved .hit img { object-fit: contain; }
+  /* the picture and its mark share one box that has the picture's own shape, so the mark sits on the picture, not on the bar of the tile */
+  .p-saved .hit .pic { display: grid; place-items: center; }
+  .p-saved .hit .fit { position: relative; display: grid; max-width: 100%; }
+  .p-saved .hit .fit img { width: auto; height: auto; max-width: 100%; max-height: 56.25cqw; aspect-ratio: auto; }   /* 56.25cqw: the tile's 16:9 height */
   .p-saved .hit .go { display: block; }
   .p-saved .hit .go:focus-visible { outline-offset: 4px; }
   .p-saved .more { display: flex; justify-content: center; margin: 0; padding: var(--space-2) 0 var(--space-7); }
