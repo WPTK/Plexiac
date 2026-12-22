@@ -14,6 +14,7 @@ from plexiac import demo
 from plexiac.plex import connection
 from plexiac.web.themes import THEMES
 
+from . import reach
 from .conftest import PAGES, PHONE, WIDE, serve
 
 pytestmark = pytest.mark.browser
@@ -105,6 +106,8 @@ def test_a_storage_choice_saves_when_made_and_is_announced(page_phone, scratch_a
         page.locator("#size-10000").click()
     expect(page.locator("#size-10000")).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#live")).to_have_text("Storage saved.")
+    expect(page.locator("#sec-storage .note")).to_have_text("Storage saved.")     # the same words, seen as well as heard
+    assert not reach.seen(page, ["#size-5000", "#size-10000", "#sec-storage .note"]), "every size is still on screen and on top"
     assert page.url.endswith("/settings")                      # swapped in place, no page load
     page.reload()
     expect(page.locator("#size-10000")).to_have_attribute("aria-pressed", "true")

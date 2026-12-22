@@ -1,5 +1,5 @@
 <section id="sec-libraries" aria-labelledby="h-libraries"{% if s.saved %} data-announce="{{ s.saved }}"{% endif %}>
-  <h2 id="h-libraries">Libraries</h2>
+  <div class="head"><h2 id="h-libraries">Libraries</h2>{% if s.saved %}<p class="note">{{ s.saved }}</p>{% endif %}</div>
   {% if s.error %}<p class="problem" role="alert">{{ s.error }}</p>{% endif %}
   {% if not s.libraries %}
   <div class="row"><span>No libraries yet</span><a class="btn" href="{{ url('/setup/libraries') }}">Choose</a></div>

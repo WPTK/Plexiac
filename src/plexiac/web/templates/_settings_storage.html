@@ -1,5 +1,5 @@
 <section id="sec-storage" aria-labelledby="h-storage"{% if s.saved %} data-announce="{{ s.saved }}"{% endif %}>
-  <h2 id="h-storage">Storage</h2>
+  <div class="head"><h2 id="h-storage">Storage</h2>{% if s.saved %}<p class="note">{{ s.saved }}</p>{% endif %}</div>
   {% if s.error %}<p class="problem" role="alert">{{ s.error }}</p>{% endif %}
   <form method="post" action="{{ url('/settings/storage') }}" hx-post="{{ url('/settings/storage') }}" hx-target="#sec-storage" hx-swap="outerHTML">
     <div class="seg full" role="group" aria-label="Storage">
