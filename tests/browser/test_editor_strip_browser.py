@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlsplit
 import pytest
 from playwright.sync_api import expect
 
-from .conftest import ITEM, PHONE, WIDE
+from .conftest import ITEM, PHONE, WIDE, wait_for_items
 from .test_editor_browser import BANNED, address_t, clock_text, forgive, interface_text, open_editor, wait_for_picture
 from .test_editor_send_browser import NOT_SECURE, RECORDERS, saved_entries
 
@@ -76,7 +76,7 @@ def test_a_switch_does_not_reload_and_keeps_the_time_the_caption_and_the_address
         page.locator(f"[data-modes] [data-mode={mode}]").click()
         page.wait_for_function("m => document.getElementById('editor').dataset.mode === m", arg=mode)
         assert page.evaluate("window.__marker") == "same page", "the page reloaded"
-        assert parse_qs(urlsplit(page.url).query)["mode"] == [mode]
+        assert parse_qs(urlsplit(page.evaluate("location.href")).query)["mode"] == [mode]
         expect(page.locator("#caption")).to_have_value("my words")
         expect(page.locator(f"[data-modes] [data-mode={mode}]")).to_have_attribute("aria-current", "true")
         assert page.locator("[data-modes] [aria-current=true]").count() == 1
@@ -314,9 +314,8 @@ def test_no_stale_strip_arrives_late_after_a_change(page_wide, scratch_app_url):
     page.locator("#panels .pan").first.wait_for()
     wait_for_strip(page)
     page.locator("#caption").fill("first words")
-    page.wait_for_function("() => document.querySelector('[data-act=save]').getAttribute('href') === '#'")
-    page.wait_for_timeout(400)                                      # the debounce is 150 ms: the first request is out and held
-    assert sent[-1] == "first words" and held
+    wait_for_items(page, held)                                      # the debounce is 150 ms: the first request is out and held
+    assert sent[-1] == "first words"
     page.locator("#caption").fill("final words")
     wait_for_strip(page)
     for late in held:

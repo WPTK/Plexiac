@@ -6,6 +6,45 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Added
+
+- Error answers from the API now carry a short code next to the sentence, so a tool can tell a missing file from a
+  missing title without reading the words.
+
+### Changed
+
+- Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
+  vocabulary.
+- Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
+
+### Fixed
+
+- A full data folder now says "The data folder is full" instead of a confusing error.
+- Two Plexiac processes starting together on an older database no longer fail on the upgrade.
+- A result picture that left the page just as it arrived no longer logs a failed load in Safari.
+- Leaving the results while a search was still loading (Show in the filter, or a tap on a result) no longer runs the
+  "Could not reach the server." answer in Safari.
+
+### Security
+
+- A release can now only be started by hand from the main branch. The rule is a repository environment, so a tagged
+  commit that changes the release workflow cannot get around it. Pushing a tag alone publishes nothing.
+- The image no longer contains pip. The app installs nothing at run time, and the libraries bundled inside pip were
+  the only fixable high findings in the first scan of the image.
+
+### Maintenance
+
+- Every FFmpeg start now fixes its own thread counts (decode, filter, encode) instead of following the machine's
+  processor count, so a render uses the same few threads on a small machine and a large one. The container gate
+  records the most processes the container used and has a budget for it.
+- Tests upgrade every earlier database version with data and pin the released database steps.
+- The browser tests in CI run four files at a time, and each test server holds its port from the moment it is chosen.
+- CI audits the Python dependencies and scans the built image for known vulnerabilities, and fails on a high or
+  critical finding that has a fix. An accepted finding needs a reason and a last day.
+- Adding a search to history no longer makes a throwaway copy of the whole page.
+- The browser tests wait for the page to change before they read it, everywhere: 43 places read too early once the
+  files ran side by side. A console error now names the request that failed.
+
 ## 2026.12.21.0135ec44d2ba (2026-12-21)
 
 ### Fixed

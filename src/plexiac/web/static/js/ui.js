@@ -143,3 +143,29 @@ document.addEventListener("click", (event) => {
     if (outside) target.close();
   }
 });
+
+// ---- leaving the page ends its own requests --------------------------------------------------------------------------
+// A request still on its way when the person leaves the page is ended by the browser, and some browsers then report it
+// to the page as a request that failed: htmx logs an error and the page's own "could not reach the server" answer runs
+// for a request the person walked away from. Ended by the page itself first, the same request is an abort, which is
+// what it is. The page knows it is leaving when a plain link or a plain form goes ahead, or when its own script
+// loads another address (those call leaving() themselves).
+// shortcut: Back and Forward give the page no moment before the browser ends its requests (pagehide comes after);
+// upgrade if a browser offers one that does not cost the back/forward cache.
+const asking = new Set();
+document.addEventListener("htmx:beforeSend", (event) => { asking.add(event.detail.elt); });
+document.addEventListener("htmx:afterRequest", (event) => { asking.delete(event.detail.elt); });
+
+export function leaving() {
+  for (const elt of asking) window.htmx?.trigger(elt, "htmx:abort");
+  asking.clear();
+}
+
+// On window, so every handler on the way up has had its say: a click or submit that something handled is not a leave.
+window.addEventListener("click", (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target instanceof Element ? event.target.closest("a[href]") : null;
+  if (!link || link.target === "_blank" || link.hasAttribute("download") || link.getAttribute("href").startsWith("#")) return;
+  leaving();
+});
+window.addEventListener("submit", (event) => { if (!event.defaultPrevented) leaving(); });

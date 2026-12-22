@@ -34,12 +34,12 @@ def _made(page) -> None:
 
 
 def _failed(page) -> None:
+    page.guard.forgive(422)                                                    # the failure is the point
     page.route("**/api/clip", lambda route: route.fulfill(
         status=422, content_type="application/json", body='{"error": "The video file can\'t be read."}'))
     with page.expect_response(lambda r: r.url.endswith("/api/clip") and r.status == 422):
         page.locator("#make-gif").click()
     page.locator("#make-error").wait_for(state="visible")
-    page.guard.problems[:] = [p for p in page.guard.problems if "status of 422" not in p]   # the failure is the point
 
 
 CASES = [

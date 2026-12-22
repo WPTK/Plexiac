@@ -74,9 +74,29 @@ def test_copy_writes_a_png_and_pressing_everything_keeps_one_record(page_wide, s
     assert entries[0]["params"]["boxes"][0]["text"] == "one picture, three buttons"
 
 
+# Counts the answers to /api/saved that the page has finished with. The wrapper reads its own copy of the body and counts one
+# task later, so the page's own handling of the answer (which drops the failed save from its cache) is over before the count.
+# shortcut: assumes the page's body read finishes no later than ours; upgrade by hooking the page's own promise if that breaks.
+SAVE_SETTLED = """
+(() => {
+  window.__saveSettled = 0;
+  const realFetch = window.fetch;
+  window.fetch = (...args) => {
+    const answer = realFetch(...args);
+    if (String(args[0]).endsWith('/api/saved')) {
+      answer.then((r) => r.clone().text()).catch(() => {}).finally(() => setTimeout(() => { window.__saveSettled++; }, 0));
+    }
+    return answer;
+  };
+})();
+"""
+
+
 def test_a_failed_background_save_never_breaks_share_copy_or_save(page_wide, scratch_app_url):
     page = page_wide
     page.add_init_script(RECORDERS)
+    page.add_init_script(SAVE_SETTLED)
+    page.guard.forgive(507)                           # the refusals are arranged
     posts: list[str] = []
     page.on("request", lambda r: posts.append(r.url) if r.method == "POST" and r.url.endswith("/api/saved") else None)
     page.route("**/api/saved", lambda route: route.fulfill(status=507, content_type="application/json", body='{"error": "full"}')
@@ -84,10 +104,11 @@ def test_a_failed_background_save_never_breaks_share_copy_or_save(page_wide, scr
     open_editor(page, scratch_app_url, t=1000, item=1)
     page.locator("[data-act=share]").click()
     page.wait_for_function("() => window.__shared.length === 1")
+    page.wait_for_function("() => window.__saveSettled === 1")      # the refusal has come back and been handled
     assert len(posts) == 1
     page.locator("[data-act=share]").click()          # a second press tries the background save again
     page.wait_for_function("() => window.__shared.length === 2")
-    page.wait_for_timeout(300)
+    page.wait_for_function("() => window.__saveSettled === 2")
     assert len(posts) == 2, posts
     page.locator("[data-act=copy]").click()
     page.wait_for_function("() => window.__copied.length === 1")

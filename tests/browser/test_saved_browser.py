@@ -9,7 +9,7 @@ from playwright.sync_api import expect
 
 from plexiac import demo
 
-from .conftest import PHONE, WIDE, serve
+from .conftest import PHONE, WIDE, serve, wait_for_items
 from .pages_saved import base_of, clear, make, seed
 from .test_editor_browser import BANNED, open_editor, wait_for_picture
 from .test_editor_send_browser import NOT_SECURE, RECORDERS
@@ -82,13 +82,24 @@ def test_the_cell_box_is_reserved_before_the_picture_arrives(page_phone, saved_a
     held: list = []
     page.goto(saved_app_url + "/", wait_until="domcontentloaded")
     seed(page)
-    page.route("**/api/saved/*/thumb", lambda route: held.append(route))
-    page.reload(wait_until="domcontentloaded")
+    released = {"yes": False}
+
+    def hold(route):
+        if released["yes"]:
+            route.continue_()                       # a picture the browser asked for late goes straight through
+        else:
+            held.append(route)
+
+    page.route("**/api/saved/*/thumb", hold)
+    with page.expect_request(re.compile(r"/api/saved/\d+/thumb")):      # the browser fetches lazy pictures after the page is drawn
+        page.reload(wait_until="domcontentloaded")
     page.locator("#wall .hit").first.wait_for()
+    wait_for_items(page, held)
     assert held, "the thumbnails are being held"
     cells = page.locator("#wall .hit .pic")
     blocked = [c.bounding_box()["height"] for c in cells.all()]
     assert all(h > 100 for h in blocked), blocked
+    released["yes"] = True
     for route in held:
         route.continue_()
     page.unroute("**/api/saved/*/thumb")
@@ -263,7 +274,7 @@ def test_remove_asks_once_in_a_sheet_and_focus_returns_on_cancel(page_phone, sav
     assert page.evaluate("document.activeElement.closest('dialog')?.id") == "remove", "focus is inside the sheet"
     page.keyboard.press("Escape")
     expect(sheet).to_be_hidden()
-    assert page.evaluate("document.activeElement.getAttribute('data-open-sheet')") == "remove", "focus returns to the opener"
+    expect(opener).to_be_focused()                       # focus returns to the opener
     opener.click()
     sheet.get_by_role("button", name="Cancel").click()
     expect(sheet).to_be_hidden()

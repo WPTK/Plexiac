@@ -116,7 +116,8 @@ def test_closing_the_filter_sheet_leaves_the_page_where_it_was(browser, wall_app
         else:
             page.mouse.click(200, 120)
         page.wait_for_function("() => !document.getElementById('filter-sheet').open")
-        page.wait_for_timeout(400)
+        page.wait_for_function("() => document.activeElement?.id === 'filter-open'")      # the close handler's turn has run
+        page.evaluate("() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done)))")
         assert page.evaluate("scrollY") == before, "the page moved"
     finally:
         context.close()
@@ -155,22 +156,20 @@ def test_back_from_a_result_in_the_show_more_batch_shows_the_same_wall_at_the_sa
         start = page.evaluate("history.length")
         for want in (10, 15):
             page.evaluate("document.querySelector('#more a').scrollIntoView({ block: 'center' })")
-            page.wait_for_timeout(150)
             tap(page, "#more a")
             page.wait_for_function("(n) => document.querySelectorAll('#wall .hit').length === n", arg=want)
+            # Show more moves focus to the first new tile once the swap has settled, and that scrolls
+            page.wait_for_function("(i) => document.activeElement === document.querySelectorAll('#wall .hit')[i].querySelector('a.go')", arg=want - 5)
         page.wait_for_function("() => location.search.includes('page=3')")
         assert page.evaluate("history.length") == start, "Show more adds no history entry"
         page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
-        page.wait_for_timeout(200)
         page.evaluate("document.querySelectorAll('#wall .hit a.go')[14].scrollIntoView({ block: 'center' })")
-        page.wait_for_timeout(200)
         scroll = page.evaluate("scrollY")
         tap(page, "#wall .hit:nth-child(15) a.go")
         page.wait_for_function("() => location.pathname.startsWith('/edit/')")
         page.go_back()
-        wait_wall(page)
-        page.wait_for_function("() => document.querySelectorAll('#wall .hit').length >= 1")
-        page.wait_for_timeout(600)
+        page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 15")      # the page for page=3 is drawn whole
+        page.wait_for_function("(s) => Math.abs(scrollY - s) <= 4", arg=scroll)                  # the browser puts the scroll back
         assert page.evaluate("document.querySelectorAll('#wall .hit').length") == 15, "the wall came back shorter"
         assert abs(page.evaluate("scrollY") - scroll) <= 4, f"the page came back at {page.evaluate('scrollY')}, not {scroll}"
         assert page.locator("#wall .hit:nth-child(15) a.go").evaluate(REACHABLE)["inside"], "the tile left is not in view"

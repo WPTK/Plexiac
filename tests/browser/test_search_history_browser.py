@@ -34,7 +34,10 @@ def query(page) -> str | None:
 
 
 def at_query(page, text: str | None) -> None:
-    page.wait_for_function("(t) => new URL(location.href).searchParams.get('q') === t", arg=text)
+    """The address carries `text` and so does the box. Back and Forward change the address at once and load the page
+    for it a moment later, so the address alone can be read while the page before it is still on screen."""
+    page.wait_for_function("""(t) => new URL(location.href).searchParams.get('q') === t
+                                     && (document.querySelector('#q').value.trim() || null) === t""", arg=text)
     if text:
         wait_wall(page)
 
@@ -43,6 +46,10 @@ def press_enter(page) -> None:
     """Enter, then wait until the answer to that submit (a request without `prefix`) has arrived and been swapped in."""
     with page.expect_response(lambda r: "/search?" in r.url and "prefix=1" not in r.url and r.request.method == "GET"):
         page.keyboard.press("Enter")
+    # The response arriving is not the swap: the page writes its history entry when it swaps the answer in, a
+    # moment later on a busy machine. The address carrying what the box holds is the proof that it has.
+    page.wait_for_function("""() => (document.querySelector('#q').value.trim() || null)
+                                    === new URL(location.href).searchParams.get('q')""")
     wait_wall(page)
 
 
@@ -59,7 +66,7 @@ def test_typing_asks_for_no_frame_of_a_list_that_is_replaced(page_wide, app_url)
     for chunk, expected in (("are you k", "are you k"), ("idd", "are you kidd"), ("ing", QUERY)):
         with page.expect_response(lambda r, e=expected: "/search?" in r.url and parse_qs(urlsplit(r.url).query).get("q") == [e]):
             page.keyboard.type(chunk, delay=0)
-    wait_wall(page)
+    at_query(page, QUERY)                           # the answer is swapped in, not only received
     assert len(lists) >= 2, "the test did not search more than once"
     hrefs = page.locator("#wall .hit a.go").evaluate_all("(a) => a.map((x) => x.getAttribute('href'))")
     items_now = {re.search(r"/edit/(\d+)", h).group(1) for h in hrefs}
@@ -167,7 +174,7 @@ def test_a_settled_search_is_one_entry_and_back_steps_over_searches(page_wide, a
     at_query(page, "harbor")
     assert page.locator("#q").input_value() == "harbor"
     page.go_back()
-    page.wait_for_function("() => !new URL(location.href).searchParams.get('q')")
+    at_query(page, None)
     assert page.evaluate("location.pathname") == "/" and page.locator("#q").input_value() == ""
     page.go_forward()
     at_query(page, "harbor")
@@ -242,7 +249,8 @@ def test_a_filter_then_one_more_letter_gives_two_steps_back(page_wide, app_url):
     at_query(page, "kiddings")
     assert hist(page) == start + 1, "a change after a filter is a new entry"
     page.go_back()
-    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidding' && location.search.includes('f.kind=')")
+    page.wait_for_function("() => location.search.includes('f.kind=')")
+    at_query(page, "kidding")                       # Back reloads the page: the one on screen is the one being left
     expect(page.locator(".chips .chip")).to_have_count(1)
     assert page.locator('#search-form input[name="f.kind"]').count() == 1, "typing keeps the filter"
 
@@ -256,7 +264,7 @@ def test_back_after_a_quick_submit_returns_to_the_page_before_it(page_wide, app_
     page.locator("#q").press_sequentially("harbor", delay=0)
     press_enter(page)                                 # pressed before the live search could rewrite the address
     assert hist(page) == start + 1
-    assert parse_qs(urlsplit(page.url).query).get("q") == ["harbor"]
+    assert query(page) == "harbor"
     page.go_back()
     at_query(page, "kidding")
     assert page.locator("#q").input_value() == "kidding"
@@ -332,10 +340,13 @@ def test_typing_after_back_from_the_editor_keeps_the_search_entry_the_person_lef
         page.keyboard.press("Enter")
         page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
         wait_wall(page)
+        page.evaluate("window.__marker = 1")        # a restored page keeps it, a page loaded again has lost it
         page.locator("#wall .hit a.go").first.click()
         page.wait_for_function("() => location.pathname.startsWith('/edit/')")
         page.go_back(wait_until="commit")
         page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
+        # the page is back (restored, or loaded again) once its pageshow has run; a restore says so with persisted
+        page.wait_for_function("() => document.readyState === 'complete' && window.__shows.length > 0 && (!window.__marker || window.__shows.at(-1) === true)")
         left = "harbor"
         page.locator("#q").click()
         page.keyboard.press("End")
@@ -396,8 +407,7 @@ def test_a_newer_search_cancels_the_older_request(page_wide, app_url):
         deadline -= 1
     assert held, "the first search never went out"
     page.keyboard.type("dd", delay=0)
-    page.wait_for_function("(n) => n > 0", arg=len(held))
-    page.wait_for_timeout(400)
+    page.wait_for_function("() => window.__sent.includes('abort')")
     log = page.evaluate("() => window.__sent")
     assert "abort" in log, log
     before = [u for u in log[:log.index("abort")] if u != "abort"]
