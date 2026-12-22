@@ -739,6 +739,9 @@ async def test_a_change_made_by_htmx_returns_its_section_and_is_announced(site):
     assert 'data-announce="Storage saved."' in r.text and re.search(r'id="size-5000"[^>]*aria-pressed="true"', r.text)
     r = await site.post("/settings/look", data={"theme": "mint"}, headers={"hx-request": "true"})
     assert 'data-announce="Look saved."' in r.text and "<html" not in r.text
+    assert 'class="note"' not in r.text          # the new look is on screen at once, so it needs no line; it is still spoken
+    page = await site.get((await site.post("/settings/look", data={"theme": "cobalt"})).headers["location"].split("#")[0])
+    assert 'class="note"' not in page.text and 'data-announce="Look saved."' in page.text
 
 
 async def test_libraries_switch_when_changed(site):
