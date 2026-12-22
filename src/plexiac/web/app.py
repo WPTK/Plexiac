@@ -30,12 +30,15 @@ from plexiac.web.threads import ThreadConnections
 
 log = logging.getLogger(__name__)
 
+COMMON_WARM_WORDS = 20      # words whose matches are computed ahead of the first search (see Searcher)
+
 
 def _default_searcher(con: sqlite3.Connection, readers: ThreadConnections) -> Any:
     """Searches run on whichever threadpool thread calls, each on its own read connection."""
     from plexiac.index.search import Searcher
     from plexiac.index.sqlite_engine import SqliteTextIndex
-    return Searcher(con, SqliteTextIndex(con), connections=readers.get, engine_factory=SqliteTextIndex)
+    return Searcher(con, SqliteTextIndex(con), connections=readers.get, engine_factory=SqliteTextIndex,
+                    warm_common=COMMON_WARM_WORDS)
 
 
 async def _default_sync_library(con: sqlite3.Connection, client: Any, library_id: int) -> Any:
@@ -115,6 +118,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             if media_started:
                 await stop_media(app)
             warm_thread.join(timeout=30)
+            if hasattr(app.state.searcher, "close"):
+                app.state.searcher.close()
             readers.close_all()
             app.state.con.close()
 
