@@ -169,6 +169,17 @@ contain its own version. So the tagged commit still says `## Unreleased`, and th
 section (`scripts/changelog.py notes`). The next commit renames the section to the version and date and opens a new,
 empty `## Unreleased` (`scripts/changelog.py cut`). A section with no bullet points refuses to release.
 
+**The gate report.** Before the tag step, write the report for the exact commit:
+
+```
+python scripts/release_gate.py <commit> --out RELEASE_GATE.md --browser-report <folder> --gate-metrics gate-metrics.json     --dependency-report pip-audit.json --image-report trivy.json --scorecard scorecard.json
+```
+
+It reads the commit's check runs through `gh`, then each file given, and writes one row per gate: `pass`, `fail` or
+`NOT RUN`. A file that is not given or not there is `NOT RUN`, never a pass. The verdict is PASS only when every row
+passed (exit code 0); otherwise it is FAIL or PARTIAL and the release is not signed off. The report holds counts and
+pass or fail only, so it is safe to attach, but keep it out of git.
+
 **The steps** (a maintainer, on `main`, CI green, notes already merged under `## Unreleased`):
 
 ```
