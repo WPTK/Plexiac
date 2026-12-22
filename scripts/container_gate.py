@@ -30,7 +30,7 @@ import threading
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 HERE = Path(__file__).resolve().parent
 GATE_DIR = HERE / "gate"
@@ -82,6 +82,14 @@ BUDGETS: list[dict[str, Any]] = [
     {"name": "pressure_bad_answers", "limit": 0, "unit": "count", "what": "pressure answers that were not a result or a 429 with Retry-After"},
     {"name": "rootfs_stray_writes", "limit": 0, "unit": "count", "what": "changed paths outside /data and /tmp (docker diff, after the ones present at start) plus successful writes to the read-only root"},
     {"name": "media_changes", "limit": 0, "unit": "count", "what": "fixture files whose hash changed"},
+    # The optional readers, one row each: the most memory at one sample that the reader's own processes held while its title
+    # was read (FFmpeg and ffprobe, Tesseract or the speech program, and how much the app process grew). The limits are the
+    # ones set from the experiment notes before any run in this container; the measured value is recorded by the first
+    # --calibrate run and the limit is tightened from it, never loosened (docs/qa/container-gate.md).
+    # shortcut: not yet measured in the container; calibrate on the first three CI runs, then keep about 1.5x the highest.
+    {"name": "reader_rss_ocr", "limit": 250, "unit": "MiB", "what": "most memory the picture reader's processes held at one sample"},
+    {"name": "reader_rss_captions", "limit": 150, "unit": "MiB", "what": "most memory the closed-caption reader's processes held at one sample"},
+    {"name": "reader_rss_speech", "limit": 600, "unit": "MiB", "what": "most memory the speech reader's processes held at one sample"},
 ]
 
 # Yes/no checks. Each must run and pass. Names only; the code below fills them in.
@@ -90,6 +98,9 @@ CHECKS: list[str] = [
     "gif_palette_from_clip_m20", "gif_palette_from_clip_m1", "still_colour_matches_scene", "limits_endpoint",
     "all_formats_valid", "pressure_ran", "small_behind_large_ran", "cancel_had_live_ffmpeg", "sigterm_had_live_ffmpeg", "shutdown_answers", "sampler_healthy",
     "read_only_root", "vulkan_tone_mapping_usable",
+    "reader_ocr_indexed", "reader_ocr_found", "reader_ocr_other_track_unread", "reader_ocr_tmp_gone",
+    "reader_captions_indexed", "reader_captions_found", "reader_captions_tmp_gone",
+    "reader_speech_indexed", "reader_speech_found", "reader_speech_tmp_gone",
 ]
 
 P95 = 0.95
@@ -326,6 +337,78 @@ def root_mount_readonly(proc_mounts: str) -> bool:
     return False
 
 
+# ---- the optional readers ----------------------------------------------------------------------------------------------
+
+class ReaderCase(NamedTuple):
+    lane: str                       # the job lane, and the `sub_source` of the text the reader makes
+    setting: str                    # the Settings switch a person turns on
+    fixture: str                    # the file the fixture builder makes for it
+    budget: str                     # the memory budget of its step
+    tmp_prefixes: tuple[str, ...]   # names its private temporary folders (in /tmp) start with
+    timeout_s: float                # how long the job may take before the step calls it stuck
+
+
+# Speech makes no temporary folder at all (audio goes through pipes); the prefixes are the names it would be most likely to
+# leave if that ever changed.
+READER_CASES = (
+    ReaderCase("ocr", "read_pictures", "reader_pictures.mkv", "reader_rss_ocr", ("ocr-",), 300.0),
+    ReaderCase("captions", "read_captions", "reader_captions.m2v", "reader_rss_captions", ("plexiac-cc-",), 300.0),
+    ReaderCase("speech", "read_speech", "reader_speech.mkv", "reader_rss_speech", ("plexiac-", "speech", "whisper"), 600.0),
+)
+READER_BY_LANE = {c.lane: c for c in READER_CASES}
+NO_RECORDING = "no speech recording was handed to the fixture builder (--speech-sample), so the speech reader did not run"
+
+
+def reader_rss_peak(samples: list[dict[str, Any]], base_app_kb: int) -> float | None:
+    """MiB: the largest total, at any one sample, of every FFmpeg/ffprobe process, every Tesseract/speech-program process and the
+    growth of the app process over `base_app_kb` (its size when the step began). None without samples (not run)."""
+    if not samples:
+        return None
+    return max(sum(s["ffmpeg"]) + sum(s.get("prog", [])) + max(0, s["app_kb"] - base_app_kb) for s in samples) / 1024
+
+
+def new_tmp_names(before: list[str], after: list[str], prefixes: tuple[str, ...]) -> list[str]:
+    """Names in /tmp now, not there before the step, that the reader's private folders would have."""
+    return sorted(n for n in set(after) - set(before) if n.startswith(prefixes))
+
+
+def lane_finished(lanes: dict[str, int]) -> bool:
+    """The crawler's job counts for one lane: nothing waits or runs, and at least one job ended."""
+    return lanes.get("pending", 0) + lanes.get("running", 0) == 0 and lanes.get("done", 0) + lanes.get("failed", 0) >= 1
+
+
+def indexed_verdict(lane: str, item: dict[str, Any], cues: list[str]) -> tuple[bool, str]:
+    """The title ends indexed, from this reader's source, with cues."""
+    detail = item.get("sub_detail") or {}
+    seen = f"state {item.get('sub_state')}, source {item.get('sub_source')}, {item.get('n_cues')} cues"
+    if item.get("sub_state") == "indexed" and item.get("sub_source") == lane and (item.get("n_cues") or 0) > 0:
+        return True, f"{seen}; first cue: {(cues or [''])[0][:60]!r}"
+    return False, f"{seen}, expected indexed from {lane} with cues; the app says: {detail.get('reason')!r}"
+
+
+def found_verdict(word: str, item_id: int, hits: list[dict[str, Any]], cues: list[str]) -> tuple[bool, str]:
+    found = any(h.get("item_id") == item_id for h in hits)
+    if found:
+        return True, f"a search for {word!r} found the title"
+    return False, f"a search for {word!r} did not find the title ({len(hits)} other hits); cues read: {cues[:4]}"
+
+
+def other_track_verdict(item: dict[str, Any], english_index: int, jobs: dict[str, int], other_word: str,
+                        hits: list[dict[str, Any]]) -> tuple[bool, str]:
+    """The picture track tagged in another language got no job: one job in all, on the English track, and a word only the other
+    track says is not in the index."""
+    track = ((item.get("sub_detail") or {}).get("track") or {})
+    queued = sum(jobs.get(k, 0) for k in ("pending", "running", "done", "failed"))
+    problems = []
+    if track.get("index") != english_index:
+        problems.append(f"the track chosen is stream {track.get('index')} ({track.get('language')}), expected {english_index}")
+    if queued != 1:
+        problems.append(f"{queued} jobs in the lane, expected 1")
+    if any(h.get("item_id") == item.get("id") for h in hits):
+        problems.append(f"the word {other_word!r}, said only by the other track, is in the index")
+    return not problems, "; ".join(problems) or f"one job, on stream {english_index}; {other_word!r} is not in the index"
+
+
 # ---- docker and http plumbing ----------------------------------------------------------------------------------------
 
 def docker(*args: str, check: bool = True, timeout: float = 600, input: bytes | None = None) -> subprocess.CompletedProcess:
@@ -492,6 +575,8 @@ class Gate:
         self.diff_baseline: list[str] = []      # docker diff right after start: what the daemon itself put there
         self.state_oom_killed: bool | None = None
         self.final_oom: int | None = None
+        self.reader_ids: dict[str, int] = {}        # reader fixture name -> item id, once seed_readers has run
+        self.reader_jobs: dict[str, str | None] = {}   # and the lane the sync queued it on
         self.media_hash0 = self._media_hash()
 
     # -- bookkeeping
@@ -861,6 +946,82 @@ class Gate:
         self.m["ffmpeg_after_cancel"] = float(len(after["ffmpeg"]))
         time.sleep(1)
 
+    # -- the optional readers. They run after every step whose timing or sampler reading a stray process would disturb (pressure,
+    # small jobs, cancel) and before the filesystem and shutdown steps, so the stray-writes check covers what they did and the
+    # shutdown starts with no reader running. Each has its own title: no other step asks for these files.
+    def seed_readers(self) -> None:
+        """Put the readers' titles in the running app's library, through the app's own sync (scripts/gate/seed_readers.py)."""
+        r = in_container(self.cid, ["python", "/tmp/gate/seed_readers.py", "--media", "/media", "--data", "/data"], timeout=120)
+        if r.returncode != 0:
+            raise RuntimeError("seeding the readers' titles failed: " + (r.stderr or r.stdout).decode(errors="replace")[-400:])
+        info = json.loads(r.stdout.decode().strip().splitlines()[-1])
+        self.reader_ids = {k: v for k, v in info["items"].items() if v}
+        self.reader_jobs = info["jobs"]
+
+    def put_setting(self, name: str, value: Any) -> None:
+        """The route the Settings page's switches use."""
+        st, _, body, _ = self.http.call("PUT", "/api/settings", {name: value})
+        if st != 200:
+            raise RuntimeError(f"switching {name} to {value} answered {st}: {body[:200].decode(errors='replace')}")
+
+    def tmp_names(self) -> list[str]:
+        r = in_container(self.cid, ["ls", "-A", "/tmp"])
+        if r.returncode != 0:
+            raise RuntimeError("could not list /tmp in the container")
+        return r.stdout.decode(errors="replace").split()
+
+    def wait_lane_done(self, lane: str, timeout_s: float) -> tuple[bool, dict[str, int]]:
+        end, lanes = time.monotonic() + timeout_s, {}
+        while time.monotonic() < end:
+            lanes = json.loads(self.get("/api/status")[2])["crawler"]["lanes"].get(lane, {})
+            if lane_finished(lanes):
+                return True, lanes
+            time.sleep(1)
+        return False, lanes
+
+    def reader_step(self, lane: str) -> None:
+        assert self.sampler
+        case = READER_BY_LANE[lane]
+        names = [n for n in CHECKS if n.startswith(f"reader_{lane}_")]
+        facts = (self.files.get(case.fixture) or {}).get("reader") or {}
+        item_id = self.reader_ids.get(case.fixture)
+        if item_id is None or not facts:
+            why = NO_RECORDING if lane == "speech" and case.fixture not in self.files else f"no title for {case.fixture} was seeded"
+            for n in names:
+                self.ok(n, None, why)
+            return
+        if self.reader_jobs.get(case.fixture) != lane:
+            self.ok(f"reader_{lane}_indexed", False,
+                    f"the sync queued the title on {self.reader_jobs.get(case.fixture)!r}, expected {lane!r}")
+            return
+        before = self.tmp_names()
+        t0 = time.time()
+        base_kb = self.sampler.samples[-1]["app_kb"] if self.sampler.samples else 0
+        self.put_setting(case.setting, True)            # what a person does on the Settings page
+        try:
+            finished, lanes = self.wait_lane_done(lane, case.timeout_s)
+        finally:
+            self.put_setting(case.setting, False)
+        self.sampler.wait_for(lambda s: not s["ffmpeg"] and not s.get("prog"), time.time(), 6)    # let its processes end
+        self.m[case.budget] = reader_rss_peak(self.sampler.since(t0), base_kb)
+        left = new_tmp_names(before, self.tmp_names(), case.tmp_prefixes)
+        self.ok(f"reader_{lane}_tmp_gone", not left, f"left in /tmp: {left}" if left else "no private folder of the reader is left in /tmp")
+        item = json.loads(self.get(f"/api/items/{item_id}")[2])
+        cues = [c["text"] for c in json.loads(self.get(f"/api/items/{item_id}/cues?around=0&radius=5")[2])["cues"]]
+        self.detail.setdefault("readers", {})[lane] = {"finished": finished, "lanes": lanes, "item": item, "cues": cues[:6]}
+        if not finished:
+            stuck = f"the job had not finished after {case.timeout_s:g} s; lane counts {lanes}; state {item.get('sub_state')}"
+            for n in (f"reader_{lane}_indexed", f"reader_{lane}_found", *(["reader_ocr_other_track_unread"] if lane == "ocr" else [])):
+                self.ok(n, False, stuck)
+            return
+        self.ok(f"reader_{lane}_indexed", *indexed_verdict(lane, item, cues))
+        hits = json.loads(self.get(f"/api/search?q={facts['word']}")[2]).get("hits", [])
+        self.ok(f"reader_{lane}_found", *found_verdict(facts["word"], item_id, hits, cues))
+        if lane == "ocr":
+            english = next(t["index"] for t in self.files[case.fixture]["subtitles"] if t["language"] == "eng")
+            other = json.loads(self.get(f"/api/search?q={facts['other_word']}")[2]).get("hits", [])
+            self.ok("reader_ocr_other_track_unread", *other_track_verdict(item, english, lanes, facts["other_word"], other))
+
     def filesystem(self) -> None:
         diff = docker("diff", self.cid).stdout.decode().splitlines()
         stray = stray_diff(diff, self.diff_baseline)
@@ -934,6 +1095,14 @@ class Gate:
         self.m["oom_kill"] = total_oom_kills(sm["oom_kill"], self.state_oom_killed, self.final_oom)
 
     # -- orchestration
+    def steps(self) -> list[tuple[str, Callable[[], Any]]]:
+        """The steps after start-up, in order. The readers come after the sampler-sensitive steps and before the filesystem check."""
+        return [("idle", self.idle), ("limits", self.limits), ("thumbnails", self.thumbs), ("stills", self.stills),
+                ("clips", self.clips), ("strips", self.strips_and_meme), ("shapes", self.shapes), ("search", self.search),
+                ("pressure", self.pressure), ("small-jobs", self.small_behind_large), ("cancel", self.cancel),
+                ("seed-readers", self.seed_readers), *((f"reader-{c.lane}", lambda lane=c.lane: self.reader_step(lane)) for c in READER_CASES),
+                ("filesystem", self.filesystem), ("shutdown", self.shutdown)]
+
     def run(self) -> dict[str, Any]:
         try:
             if docker("inspect", "-f", "{{.Id}}", self.name, check=False).returncode == 0:
@@ -946,10 +1115,7 @@ class Gate:
             self.step("seed", self.seed)
             self.step("start", self.start)
             if self.sampler is not None:
-                for label, fn in (("idle", self.idle), ("limits", self.limits), ("thumbnails", self.thumbs), ("stills", self.stills),
-                                  ("clips", self.clips), ("strips", self.strips_and_meme), ("shapes", self.shapes), ("search", self.search),
-                                  ("pressure", self.pressure), ("small-jobs", self.small_behind_large), ("cancel", self.cancel), ("filesystem", self.filesystem),
-                                  ("shutdown", self.shutdown)):
+                for label, fn in self.steps():
                     self.step(label, fn)
                 self.sampler.stop()
                 self.step("summary", self.summarise)
