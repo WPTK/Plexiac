@@ -20,6 +20,7 @@ from plexiac import settings
 from plexiac.db import transaction
 from plexiac.models import PlexItem, TrackChoice
 from plexiac.plex.client import PlexClient
+from plexiac.subtitles.select import with_audio
 
 SAMPLE_FILES = 5   # how many files check_paths tries per library
 
@@ -88,7 +89,7 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
     seen: set[str] = set()
     async for item in client.items(lib["plex_key"], "episode" if lib["kind"] == "show" else "movie"):
         seen.add(item.rating_key)
-        choice = choose(item.subtitle_tracks, item.has_closed_captions, prefer_sdh)
+        choice = with_audio(choose(item.subtitle_tracks, item.has_closed_captions, prefer_sdh), item.media.get("audio_index"))
         values = (library_id, item.kind, item.title, item.show_title, item.season, item.episode, item.year,
                   item.air_date, item.duration_ms, item.added_at, item.updated_at, item.last_viewed_at,
                   int(item.watched), _facets(item), item.resolution, item.hdr, json.dumps(item.media, sort_keys=True), 0)

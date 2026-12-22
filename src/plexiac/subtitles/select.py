@@ -15,6 +15,8 @@ READABLE_BITMAP_CODECS = frozenset({"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_s
 
 _ENGLISH = re.compile(r"en(g|[-_].*)?", re.IGNORECASE)
 _NOT_DIALOGUE = re.compile(r"\b(commentary|commentaries|signs|songs)\b", re.IGNORECASE)
+# Audio that is not the programme itself: a spoken commentary, or a track that describes the picture.
+_NOT_PROGRAMME_AUDIO = re.compile(r"\b(commentary|commentaries|audio description|descriptive|described)\b", re.IGNORECASE)
 _SDH_TITLE = re.compile(r"\bsdh\b|hearing[ -]impaired", re.IGNORECASE)
 
 
@@ -65,3 +67,31 @@ def choose_track(tracks: list[SubtitleTrack], has_closed_captions: bool, prefer_
     if tracks:
         return TrackChoice("none", None, "The only subtitle tracks are forced, commentary, signs or songs.")
     return TrackChoice("none", None, "The file has no subtitle tracks.", "speech")
+
+
+NO_ENGLISH_AUDIO = "No English audio track."
+
+
+def english_audio_index(streams: list[dict]) -> int | None:
+    """The FFmpeg stream index of the audio the speech reader should listen to, or None when there is none it can read.
+    The reader's model knows English only, so a title qualifies only through an audio stream tagged English, or tagged
+    with no language at all (the same last resort the subtitle choice makes); a spoken commentary or a track that
+    describes the picture never does. A labelled English stream beats an unlabelled one; ties keep Plex's order."""
+    found = []
+    for s in streams:
+        if s.get("streamType") != 2 or type(s.get("index")) is not int:
+            continue
+        code = (s.get("languageCode") or "").strip()
+        if _NOT_PROGRAMME_AUDIO.search(s.get("title") or s.get("displayTitle") or ""):
+            continue
+        if code and _ENGLISH.fullmatch(code) is None:
+            continue
+        found.append((not code, s["index"]))
+    return min(found, key=lambda f: f[0], default=(False, None))[1]
+
+
+def with_audio(choice: TrackChoice, audio_index: int | None) -> TrackChoice:
+    """A title the speech reader would take, but with no audio it can read, gets no reader: nothing is queued."""
+    if choice.reader == "speech" and audio_index is None:
+        return TrackChoice("none", None, NO_ENGLISH_AUDIO)
+    return choice
