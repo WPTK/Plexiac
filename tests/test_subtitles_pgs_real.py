@@ -117,9 +117,9 @@ async def test_a_track_tagged_japanese_is_refused_before_any_process_starts(tmp_
 @needs_tesseract
 async def test_real_ffmpeg_and_tesseract_read_the_generated_track_as_srt_with_the_right_times(clip):
     srt = await ocr.read_pictures(None, clip, {"index": 1, "language": "eng"}, OPTS)
-    cues = parse(srt.decode())
+    cues = parse(srt)
     assert len(cues) == len(CUES)
     for got, (start, end, text) in zip(cues, CUES, strict=True):
-        assert (round(got.start * 1000), round(got.end * 1000)) == (start, end)
+        assert (got.start_ms, got.end_ms) == (start, end)
         words = text.lower().split()
         assert sum(w in got.text.lower() for w in words) / len(words) >= 0.9, got.text

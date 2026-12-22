@@ -46,10 +46,9 @@ def rle(pixels: list[list[int]]) -> bytes:
 
 
 def _font(size: int):
-    try:
-        return ImageFont.truetype("DejaVuSans-Bold.ttf", size)
-    except OSError:
-        return ImageFont.load_default(size=size)
+    """Pillow's bundled font: the same on every host, so the drawn text (and the OCR word match) does not depend on
+    which system fonts exist."""
+    return ImageFont.load_default(size=size)
 
 
 def draw_line(text: str, size: int = 56) -> Image.Image:
