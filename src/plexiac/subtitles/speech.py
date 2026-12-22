@@ -1,0 +1,174 @@
+"""Read the speech of a title that has no subtitles at all, with a speech-to-text program built into the image.
+
+FFmpeg decodes one audio stream to 16 kHz mono samples, ten minutes at a time, and hands each piece to `whisper-cli` on
+its standard input as WAV; the program answers with timed lines on its standard output. The pieces are stitched with
+their offsets and returned as SRT bytes, so the parse, the write and the index are the ones every other reader uses.
+No audio file is written and memory does not grow with the length of the title (one piece is about 19 MB).
+
+The program and its two model files are put in the image at build time, at the fixed places below. Nothing is
+downloaded when the app runs, and nothing is configurable: voice-activity filtering is always on, because without it
+the program invents sentences over music and noise (measured).
+"""
+from __future__ import annotations
+
+import asyncio
+import re
+import shutil
+import time
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from plexiac.media.chains import input_threads, output_threads
+from plexiac.media.runner import ffmpeg_argv, spawn_low_priority
+
+if TYPE_CHECKING:       # the table in crawler/readers.py imports this module, so this one cannot import it back
+    from plexiac.crawler.readers import ReadOpts
+
+PROGRAM = "/usr/local/bin/whisper-cli"
+MODEL = "/opt/models/ggml-base.en-q5_1.bin"
+VAD_MODEL = "/opt/models/ggml-silero-v5.1.2.bin"
+
+PIECE_S = 600                 # seconds of audio handed to the program at once
+SAMPLE_RATE = 16000
+# Quality flags, from the experiment that chose them: no speech above 0.6 probability of silence, drop lines whose
+# average log-probability is under -1.0 or whose compression ratio is over 2.4, suppress non-speech tokens. The default
+# context stays (`-mc 0` made the program invent sentences over music and misspell a name), and the voice filter is on.
+QUALITY = ["-sns", "-nth", "0.6", "-lpt", "-1.0", "-et", "2.4", "--vad", "-vm", VAD_MODEL]
+
+# (argv, standard input or None, seconds allowed) -> (exit code, standard output, standard error). A test hands in a fake.
+Run = Callable[[list[str], bytes | None, float], Awaitable[tuple[int, bytes, bytes]]]
+
+
+class SpeechError(RuntimeError):
+    """FFmpeg or the speech program is missing or failed."""
+
+
+def installed() -> bool:
+    """Whether the program and both model files are in this install. The Settings switch reads this, so a version
+    without them shows 'not in this version yet' instead of failing every job."""
+    return all(Path(p).is_file() for p in (PROGRAM, MODEL, VAD_MODEL))
+
+
+def audio_command(ffmpeg: str, path: Path, audio_index: int, start_s: int, readrate: float | None) -> list[str]:
+    """One piece of the audio as WAV on stdout. The media is only an input. Seek options come before the thread count."""
+    rate = ["-readrate", str(readrate)] if readrate is not None else []
+    return ffmpeg_argv(ffmpeg, [*rate, "-ss", str(start_s), "-t", str(PIECE_S), *input_threads(1), "-i", str(path),
+                                "-map", f"0:{audio_index}", "-vn", "-sn", "-ar", str(SAMPLE_RATE), "-ac", "1",
+                                "-c:a", "pcm_s16le", *output_threads(1), "-f", "wav", "pipe:1"])
+
+
+def speech_command(threads: int) -> list[str]:
+    """The program reading WAV from stdin and printing timed lines (`-np`: nothing else on stdout)."""
+    return [PROGRAM, "-m", MODEL, "-f", "-", "-t", str(max(1, threads)), "-np", *QUALITY]
+
+
+async def run_process(argv: list[str], stdin: bytes | None, timeout_s: float) -> tuple[int, bytes, bytes]:
+    """The one place the reader starts a process: below normal priority, killed on timeout and on cancellation."""
+    proc = await spawn_low_priority(*argv, stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
+                                    stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(stdin), timeout_s)
+    except BaseException:
+        proc.kill()
+        await proc.communicate()      # reap it and close its pipes
+        raise
+    return proc.returncode if proc.returncode is not None else -1, out, err
+
+
+def wav_samples(wav: bytes) -> int:
+    """How many samples a WAV from a pipe holds: what follows the `data` chunk header (its length field is unknown).
+    The chunks are walked, because FFmpeg copies the file's own tags into a LIST chunk of any size before the data."""
+    at = 12                                   # after "RIFF", the size and "WAVE"
+    while at + 8 <= len(wav):
+        size = int.from_bytes(wav[at + 4:at + 8], "little")
+        if wav[at:at + 4] == b"data":
+            return max(0, len(wav) - at - 8) // 2
+        at += 8 + size + (size & 1)           # chunks are padded to an even length
+    return 0
+
+
+_LINE = re.compile(r"\[(\d+):(\d\d):(\d\d)[.,](\d{3}) --> (\d+):(\d\d):(\d\d)[.,](\d{3})\]\s*(.*)")
+
+
+def _ms(h: str, m: str, s: str, ms: str) -> int:
+    return ((int(h) * 60 + int(m)) * 60 + int(s)) * 1000 + int(ms)
+
+
+def cues_from_output(text: str) -> list[tuple[int, int, str]]:
+    """(start ms, end ms, text) for each timed line of the program's output. A line with no letter in it (the music
+    notes the program prints over music) is not speech and is dropped."""
+    cues = []
+    for line in text.splitlines():
+        m = _LINE.match(line.strip())
+        if m and any(c.isalpha() for c in m[9]):
+            cues.append((_ms(*m.group(1, 2, 3, 4)), _ms(*m.group(5, 6, 7, 8)), " ".join(m[9].split())))
+    return cues
+
+
+def _stamp(ms: int) -> str:
+    s, ms = divmod(ms, 1000)
+    m, s = divmod(s, 60)
+    h, m = divmod(m, 60)
+    return f"{h:02}:{m:02}:{s:02},{ms:03}"
+
+
+def to_srt(cues: list[tuple[int, int, str]]) -> bytes:
+    return "".join(f"{n}\n{_stamp(a)} --> {_stamp(b)}\n{t}\n\n" for n, (a, b, t) in enumerate(cues, 1)).encode("utf-8")
+
+
+def _tail(err: bytes, path: Path) -> str:
+    text = err.decode(errors="replace").strip()[-300:]
+    return text.replace(str(path), "<input>").replace(str(path).replace("\\", "/"), "<input>")
+
+
+async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run = run_process,
+                     ffmpeg: str | None = None) -> bytes:
+    """The speech of one audio stream as SRT bytes (empty when no speech was heard). Between pieces the pace is asked
+    again (`opts.now()`), so a stream that starts meanwhile slows the next piece at once. The whole read stops at
+    `opts.timeout_s` (TimeoutError)."""
+    ffmpeg = ffmpeg or shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise SpeechError("ffmpeg was not found on PATH")
+    deadline = time.monotonic() + opts.timeout_s
+    cues: list[tuple[int, int, str]] = []
+    start = 0
+    while True:
+        now = opts.now()
+        code, wav, err = await run(audio_command(ffmpeg, path, audio_index, start, now.readrate), None, _left(deadline))
+        if code != 0:
+            raise SpeechError(f"ffmpeg exited with {code}: {_tail(err, path)}")
+        samples = wav_samples(wav)
+        if samples == 0:
+            break
+        code, out, err = await run(speech_command(now.threads), wav, _left(deadline))
+        del wav
+        if code != 0:
+            raise SpeechError(f"the speech program exited with {code}: {_tail(err, path)}")
+        text = out.decode("utf-8", "replace")
+        found = cues_from_output(text)
+        if text.strip() and not any(_LINE.match(ln.strip()) for ln in text.splitlines()):
+            raise SpeechError("the speech program printed output in an unexpected form")   # never read as silence
+        cues += [(a + start * 1000, b + start * 1000, t) for a, b, t in found]
+        if samples < (PIECE_S - 1) * SAMPLE_RATE:         # a short piece is the last one
+            break
+        start += PIECE_S
+    return to_srt(cues)
+
+
+def _left(deadline: float) -> float:
+    left = deadline - time.monotonic()
+    if left <= 0:
+        raise TimeoutError("speech reading took too long")
+    return left
+
+
+async def read_speech(deps: Any, path: Path, track: dict, opts: ReadOpts) -> bytes:
+    """The reader the crawler runs for a speech job. `track` carries `audio_index`, the stream the sync chose."""
+    audio_index = track.get("audio_index")
+    if not isinstance(audio_index, int):
+        raise SpeechError("no English audio stream was recorded for this title")
+    return await transcribe(path, audio_index, opts)
+
+
+read_speech.installed = lambda: installed()         # type: ignore[attr-defined]  (the table in crawler/readers.py reads it)

@@ -970,7 +970,10 @@ def _readers_html(html: str) -> str:
     return html[start:html.index("</section>", start)]
 
 
-async def test_readers_section_has_three_switches_off_and_disabled_while_this_version_has_no_reader(site):
+async def test_readers_section_has_three_switches_off_and_disabled_while_this_version_has_no_reader(site, monkeypatch):
+    from plexiac.crawler import readers
+    for lane in ("ocr", "captions", "speech"):
+        monkeypatch.delitem(readers.READERS, lane, raising=False)
     html = clean(await site.get("/settings"))
     page_ok(html)
     section = _readers_html(html)
@@ -981,7 +984,7 @@ async def test_readers_section_has_three_switches_off_and_disabled_while_this_ve
     for lane in ("ocr", "captions", "speech"):          # each switch is named by its label and described by its sentence
         assert re.search(rf'<label for="rd-{lane}">.*?id="rd-{lane}"[^>]*aria-describedby="rd-{lane}-d"', section)
         assert f'<p id="rd-{lane}-d"' in section
-    assert "wrong" in section and "lag speech" in section and "approximate" in section      # each names its mistakes
+    assert "wrong" in section and "lag speech" in section and "Music hides speech" in section      # each names its mistakes
 
 
 async def test_a_reader_this_version_has_can_be_switched_on_and_the_waiting_count_shows_only_here(site, monkeypatch):

@@ -312,6 +312,13 @@ service (CC1) is read: captions lag the speech by a second or more, are often in
 caption channels their words are mixed. The reader opens the file for reading only, through a link in a private
 temporary folder that is removed when it ends.
 
+**Speech** listens to the audio of titles that have no subtitle track at all, and only when that audio is English (a
+title with another language, or with no audio, is left alone). It uses a small speech-to-text program and model that are
+part of the image, runs on this machine, and sends nothing anywhere. It is slow: about 15 minutes of work for each hour
+of speech on 2 processors, one title at a time, and it slows to one processor while someone is watching. It loses speech
+that sits under loud music, and some words will be wrong, names most of all. Text it makes is marked as made from the
+speech in the title's source and in the coverage list.
+
 ## 8. The Status page
 
 Open **Status** from the menu. What you see:

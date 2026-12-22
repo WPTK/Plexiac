@@ -103,6 +103,8 @@ def waiting_to_read(con: sqlite3.Connection) -> int:
 EMBEDDED_OFF = "Reading subtitles inside video files is switched off."
 EMPTY_READ = {"ocr": "Read the pictures and found no text.", "captions": "Read the captions and found no text.",
               "speech": "Listened and found no speech."}
+# What a title says once a reader made its text, so the coverage list shows where the words came from.
+MADE_FROM = {"speech": "The text was made from the speech."}
 
 
 from plexiac.plex.connection import PlexNotConfigured  # noqa: E402,F401  (stays importable from here)
@@ -580,6 +582,8 @@ class Crawler:
                 self._deps.index_item(con, engine, item_id, cues, gap_ms=gap_ms)
                 if cues:
                     con.execute("UPDATE item SET sub_state = 'indexed', sub_source = ? WHERE id = ?", (source, item_id))
+                    if claim.lane in MADE_FROM:
+                        self._set_outcome(con, item_id, "indexed", MADE_FROM[claim.lane])
                 elif claim.lane in HEAVY:
                     # No text came out of a title that has no other way to be read: it keeps the state it had (so a
                     # picture or caption label stays), says why, and its job is done so it is not read again.
@@ -613,6 +617,7 @@ class Crawler:
         else:
             reader = READERS[lane]           # a lane without a reader is never claimed (see _lane_on)
             media = json.loads(row["media"])
+            track = {**track, "audio_index": media.get("audio_index")}      # the audio the speech reader listens to
             mappings = [tuple(m) for m in s["path_mappings"]]
             locations = json.loads(row["locations"] or "[]")
             path = self._deps.local_path(self._cfg, mappings, media["file"], locations)

@@ -782,7 +782,7 @@ SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading pace saved.",
 READERS_TEXT = {
     "ocr": ("Picture subtitles", "Reads subtitles that are drawn, not typed. Slow, uses the processor, and some words will be wrong."),
     "captions": ("Closed captions", "Reads recorded captions. Slow, and uses the processor. Words lag speech, are often upper case, and caption channels get mixed."),
-    "speech": ("Speech", "Listens to titles with no subtitles. Very slow, uses the processor, and the words are approximate."),
+    "speech": ("Speech", "For titles with no subtitles. Slow: 15 minutes per hour on 2 processors. Music hides speech; some words are wrong."),
 }
 READER_UNAVAILABLE = "Not in this version yet."
 BAD_CHOICE = "Choose one of the buttons."
