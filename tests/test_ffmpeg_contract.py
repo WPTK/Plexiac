@@ -132,6 +132,42 @@ async def test_every_ffmpeg_command_has_nostdin_and_quiet_logging(spy: Spy) -> N
         assert cmd[cmd.index("-loglevel") + 1] == "error"
 
 
+def _thread_value(cmd: list[str], opts: list[str], name: str, where) -> int:
+    """The single `name N` among `opts` (digits), or a failure naming the command."""
+    assert opts.count(name) == 1, (where, name, "must appear exactly once", cmd)
+    value = opts[opts.index(name) + 1]
+    assert value.isdigit() and int(value) >= 1, (where, name, value, cmd)
+    return int(value)
+
+
+async def test_every_ffmpeg_command_fixes_its_thread_counts(spy: Spy) -> None:
+    """No FFmpeg start takes a thread count from the processor count it sees.
+
+    Each input has its own `-threads N` after its seek options and before the guard's whitelist pair (the place a
+    hardware-decoding option will take), and the output has encoder and filter thread counts before its name.
+    """
+    for label, cmd in await collect(spy):
+        if label == "probe":
+            continue                                    # ffprobe has no thread option
+        start = 0
+        for i in inputs(cmd):
+            opts = cmd[start:i]
+            _thread_value(cmd, opts, "-threads", (label, "input"))
+            at = opts.index("-threads")
+            assert "-ss" not in opts[at:], (label, "seek options come before -threads", cmd)
+            assert opts.index("-protocol_whitelist") > at, (label, "-threads comes before the whitelist pair", cmd)
+            start = i + 2
+        tail = cmd[start:-1]                            # the output's options; the last argument is its name
+        counts = {name: _thread_value(cmd, tail, name, (label, "output"))
+                  for name in ("-threads", "-filter_threads", "-filter_complex_threads")}
+        assert len(set(counts.values())) == 1, (label, counts, cmd)
+
+
+def test_the_thread_helpers_write_one_count_everywhere() -> None:
+    assert chains.input_threads(3) == ["-threads", "3"]
+    assert chains.output_threads(3) == ["-threads", "3", "-filter_threads", "3", "-filter_complex_threads", "3"]
+
+
 async def test_duration_capped_passes_bound_their_input(spy: Spy) -> None:
     """Clips and crop samples read at most a stated span: an input time limit sits before the first input."""
     for label, cmd in await collect(spy):

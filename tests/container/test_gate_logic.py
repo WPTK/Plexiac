@@ -117,7 +117,16 @@ def test_sample_summary(gate):
     assert out["ffmpeg_rss_sum_max"] == pytest.approx(300_000 / 1024)
     assert out["ffmpeg_rss_single_max"] == pytest.approx(300_000 / 1024)
     assert out["memory_peak"] == pytest.approx(1.5) and out["oom_kill"] == 2
+    assert out["pids_peak"] is None                            # these samples carry no pids figure
     assert gate.summarise_samples([])["memory_peak"] is None      # no samples: nothing was measured, so it fails as not run
+
+
+def test_pids_peak_budget_exists_and_summarise_reads_it(gate):
+    assert any(b["name"] == "pids_peak" and b["unit"] == "count" for b in gate.BUDGETS)
+    with_peak = [{**sample(1, []), "pids": 30, "pids_peak": 80}, {**sample(2, []), "pids": 40, "pids_peak": 75}]
+    assert gate.summarise_samples(with_peak)["pids_peak"] == 80
+    old_kernel = [{**sample(1, []), "pids": 30, "pids_peak": None}, {**sample(2, []), "pids": 55, "pids_peak": None}]
+    assert gate.summarise_samples(old_kernel)["pids_peak"] == 55      # no pids.peak file: the largest sample stands in
 
 
 def test_ffmpeg_left_after_signal(gate):

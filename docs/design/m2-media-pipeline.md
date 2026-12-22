@@ -55,7 +55,8 @@ class Runner:
   decoded; the real cost is that the demuxer reads the whole file once, so a large remux means gigabytes of
   sequential reading. `readrate` throttles that while someone is watching, and the crawler's own job limit bounds
   how many run together (it is not tied to the render budget). A probe that reports no frame size (width or height 0) is estimated as 2160p 10-bit with the 2-thread cap.
-- **Fewer decoder threads on large frames.** Frame threading holds one more decoded frame per thread. At 2160p the
+- **Fewer threads on large frames.** The `ffmpeg_threads` count applies to decoding, filtering and encoding alike (every
+  FFmpeg start states it, so none follows the host's processor count). Frame threading holds one more decoded frame per thread. At 2160p the
   runner's callers use 2 threads (`admission.decoder_threads`) instead of the `ffmpeg_threads` setting (4): about a
   third less resident memory, about a third more time per job, the same pixels. Measured on the shipped image
   (peak resident MB / seconds, 4 s synthetic HEVC, one process alone): 2160p HDR still 307/2.05, 339/1.20,
