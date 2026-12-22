@@ -1,17 +1,19 @@
 """Caption rendering with Pillow: one text renderer shared by stills, strips and clips.
 
 User text only ever reaches Pillow, never an FFmpeg filter graph. Captions use Anton; characters Anton lacks are
-drawn with Noto Sans so they never show as empty boxes.
+drawn with the next face in the chain (Noto Sans, Arabic, Hebrew, monochrome emoji) so they never show as empty boxes.
+Right-to-left text is ordered here (`visual_runs`) and shaped by Raqm when Pillow has it.
 """
 from __future__ import annotations
 
 import io
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont, features
 
-from plexiac.assets import font_path
+from plexiac.assets import font_chain, font_path
 from plexiac.media.imagesafe import load_rgb
 from plexiac.models import CaptionBox, CaptionStyle
 
@@ -20,6 +22,8 @@ MARGIN = 0.03             # gap between a top or bottom caption and the image ed
 MAX_BLOCK = 0.30          # a caption block never grows taller than this fraction of the height (stays in its third)
 MIN_SIZE = 8
 Run = tuple[ImageFont.FreeTypeFont, str]
+VisualRun = tuple[ImageFont.FreeTypeFont, str, bool]   # font, text in reading order, drawn right to left
+RAQM = features.check("raqm")   # joining and direction need it; without it a right-to-left run is reversed by hand
 
 
 @lru_cache(maxsize=64)
@@ -40,12 +44,20 @@ def _has_glyph(name: str, ch: str) -> bool:
     return ink(ch) != ink("￿")
 
 
+def _attaches(ch: str) -> bool:
+    """Zero-width joiners and variation selectors have no shape of their own: they follow the previous character."""
+    return ch in "\u200c\u200d" or "\ufe00" <= ch <= "\ufe0f"
+
+
 def _runs(text: str, primary: str, size: int) -> list[Run]:
-    """Split text into runs, each drawn with the first font that has its characters."""
-    fallback = "noto" if primary != "noto" else "anton"
+    """Split text into runs, each drawn with the first face in the chain that has its characters."""
+    chain = font_chain(primary)
     runs: list[Run] = []
     for ch in text:
-        name = primary if ch.isspace() or _has_glyph(primary, ch) else fallback
+        if runs and _attaches(ch):
+            runs[-1] = (runs[-1][0], runs[-1][1] + ch)
+            continue
+        name = primary if ch.isspace() else next((n for n in chain if _has_glyph(n, ch)), primary)
         font = _font(name, size)
         if runs and runs[-1][0] is font:
             runs[-1] = (font, runs[-1][1] + ch)
@@ -54,18 +66,93 @@ def _runs(text: str, primary: str, size: int) -> list[Run]:
     return runs
 
 
-def _width(runs: list[Run]) -> float:
-    return sum(font.getlength(s) for font, s in runs)
+_RTL = ("R", "AL")
+_NUMBER = ("EN", "AN")
 
 
-def _wrap(text: str, primary: str, size: int, limit: float) -> list[str]:
+def _strong(ch: str) -> bool | None:
+    """True for a right-to-left letter, False for a left-to-right letter or a digit, None for a neutral."""
+    cls = unicodedata.bidirectional(ch)
+    if cls in _RTL:
+        return True
+    return False if cls == "L" or cls in _NUMBER else None
+
+
+def is_rtl(text: str) -> bool:
+    """True when the first letter in `text` that has a direction reads right to left."""
+    return next((d for d in map(_strong, text) if d is not None), False)
+
+
+def visual_runs(line: str, rtl: bool | None = None) -> list[tuple[str, bool]]:
+    """Split a line into direction runs, in the order they appear from left to right on screen.
+
+    Each run is (text in reading order, drawn right to left). `rtl` is the paragraph direction; None takes it from
+    the first letter. A neutral character (space, punctuation, emoji) joins its neighbours when both read the same
+    way and the paragraph otherwise. Digits read left to right. shortcut: one embedding level and no mirrored
+    brackets, upgrade when a real caption needs nested quotes in right-to-left text.
+    """
+    if not line:
+        return []
+    base = is_rtl(line) if rtl is None else rtl
+    dirs: list[bool | None] = [_strong(ch) for ch in line]
+    for i, ch in enumerate(line):          # marks and joiners take the direction of what they follow
+        if dirs[i] is None and (unicodedata.combining(ch) or unicodedata.category(ch) in ("Mn", "Cf")) and i:
+            dirs[i] = dirs[i - 1]
+    i = 0
+    while i < len(dirs):
+        if dirs[i] is not None:
+            i += 1
+            continue
+        j = i
+        while j < len(dirs) and dirs[j] is None:
+            j += 1
+        before = dirs[i - 1] if i else base
+        after = dirs[j] if j < len(dirs) else base
+        dirs[i:j] = [before if before == after else base] * (j - i)
+        i = j
+    runs: list[tuple[str, bool]] = []
+    for ch, d in zip(line, dirs, strict=True):
+        if runs and runs[-1][1] == d:
+            runs[-1] = (runs[-1][0] + ch, d)
+        else:
+            runs.append((ch, bool(d)))
+    return runs[::-1] if base else runs
+
+
+def _visual(line: str, primary: str, size: int, rtl: bool) -> list[VisualRun]:
+    """Font runs in on-screen order. A right-to-left direction run keeps its text in reading order; its font runs
+    are placed from right to left."""
+    out: list[VisualRun] = []
+    for text, run_rtl in visual_runs(line, rtl):
+        parts = _runs(text, primary, size)
+        out.extend((font, s, run_rtl) for font, s in (parts[::-1] if run_rtl else parts))
+    return out
+
+
+def _shape(text: str, rtl: bool) -> tuple[str, dict]:
+    """The text and the Pillow keywords that draw one run in its direction."""
+    if RAQM:
+        return text, {"direction": "rtl" if rtl else "ltr"}
+    return (text[::-1] if rtl else text), {}
+
+
+def _run_width(font: ImageFont.FreeTypeFont, text: str, rtl: bool) -> float:
+    shaped, kw = _shape(text, rtl)
+    return font.getlength(shaped, **kw)
+
+
+def _width(runs: list[VisualRun]) -> float:
+    return sum(_run_width(font, s, rtl) for font, s, rtl in runs)
+
+
+def _wrap(text: str, primary: str, size: int, limit: float, rtl: bool = False) -> list[str]:
     """Greedy wrap on spaces; a word wider than the limit stays on its own line (the caller then shrinks)."""
     lines: list[str] = []
     for paragraph in text.split("\n"):
         current = ""
         for word in paragraph.split():
             trial = f"{current} {word}" if current else word
-            if current and _width(_runs(trial, primary, size)) > limit:
+            if current and _width(_visual(trial, primary, size, rtl)) > limit:
                 lines.append(current)
                 current = word
             else:
@@ -74,13 +161,13 @@ def _wrap(text: str, primary: str, size: int, limit: float) -> list[str]:
     return lines
 
 
-def _layout(text: str, primary: str, size: int, limit: float, max_height: float, stroke_ratio: float):
+def _layout(text: str, primary: str, size: int, limit: float, max_height: float, stroke_ratio: float, rtl: bool):
     """Wrap, then shrink the font until the block fits both `limit` (width) and `max_height`."""
     while True:
         stroke = round(size * stroke_ratio)
-        lines = _wrap(text, primary, size, limit - 2 * stroke)
+        lines = _wrap(text, primary, size, limit - 2 * stroke, rtl)
         line_h = round(size * 1.12)
-        widths = [_width(_runs(line, primary, size)) for line in lines]
+        widths = [_width(_visual(line, primary, size, rtl)) for line in lines]
         height = line_h * len(lines) + 2 * stroke
         if size <= MIN_SIZE or (max(widths) + 2 * stroke <= limit and height <= max_height):
             return size, stroke, line_h, lines, widths
@@ -92,9 +179,10 @@ def _draw_box(draw: ImageDraw.ImageDraw, size: tuple[int, int], box: CaptionBox,
     text = box.text.upper() if style.uppercase else box.text
     if not text.strip():
         return
+    rtl = is_rtl(text)   # shortcut: one paragraph direction per caption box, upgrade if a box mixes paragraphs
     start = max(MIN_SIZE, round(h * BASE_SIZE * box.size))
     size_px, stroke, line_h, lines, widths = _layout(
-        text, style.font, start, w * style.max_width, h * MAX_BLOCK, style.stroke_ratio)
+        text, style.font, start, w * style.max_width, h * MAX_BLOCK, style.stroke_ratio, rtl)
     block_w = max(widths) + 2 * stroke
     block_h = line_h * len(lines) + 2 * stroke
     centre_x = box.x if box.position == "custom" else 0.5
@@ -110,9 +198,10 @@ def _draw_box(draw: ImageDraw.ImageDraw, size: tuple[int, int], box: CaptionBox,
         free = block_w - 2 * stroke - width
         x = left + stroke + {"left": 0, "center": free / 2, "right": free}[box.align]
         y = top + stroke + i * line_h
-        for font, run in _runs(line, style.font, size_px):
-            draw.text((x, y), run, font=font, fill=style.fill, stroke_width=stroke, stroke_fill=style.stroke)
-            x += font.getlength(run)
+        for font, run, run_rtl in _visual(line, style.font, size_px, rtl):
+            shaped, kw = _shape(run, run_rtl)
+            draw.text((x, y), shaped, font=font, fill=style.fill, stroke_width=stroke, stroke_fill=style.stroke, **kw)
+            x += font.getlength(shaped, **kw)
 
 
 def caption_layer(size: tuple[int, int], boxes: list[CaptionBox], style: CaptionStyle) -> Image.Image:
