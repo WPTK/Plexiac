@@ -953,6 +953,7 @@ def test_a_pending_length_is_dropped_when_the_mode_is_left(page_wide, app_url):
     page = page_wide
     open_gif(page, app_url, t=2000)
     page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now()") + 1000)        # only run_for moves time, so a slow machine cannot fire the timer early
     page.evaluate(WATCH_LIVE)
     page.locator("#gif-end").focus()
     before = length_ms(page)
