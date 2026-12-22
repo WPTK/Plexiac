@@ -22,15 +22,15 @@ from gate import real_media as rm
 TITLES = ["Invented Harbour Nights", "Quiet Ferry Show"]
 
 
-def make_jpeg(w: int = 320, h: int = 180, flat: bool = False) -> bytes:
-    """A complete JPEG. With Pillow it is a real picture (noise, or flat grey); without it, just the markers."""
+def make_jpeg(w: int = 320, h: int = 180, flat: bool = False, black: bool = False) -> bytes:
+    """A complete JPEG. With Pillow it is a real picture (noise, flat grey, or black); without it, just the markers."""
     image = rm.pillow()
     if image is None:
         return (b"\xff\xd8\xff\xe0\x00\x10JFIF\x00\x01\x01\x00\x00\x01\x00\x01\x00\x00"
                 b"\xff\xc0\x00\x0b\x08" + struct.pack(">HH", h, w) + b"\x01\x11\x00\xff\xd9")
     import random
-    im = image.new("RGB", (w, h), (128, 128, 128))
-    if not flat:
+    im = image.new("RGB", (w, h), (0, 0, 0) if black else (128, 128, 128))
+    if not flat and not black:
         rnd = random.Random(3)
         im.putdata([(rnd.randrange(256), rnd.randrange(256), rnd.randrange(256)) for _ in range(w * h)])
     buf = io.BytesIO()
@@ -72,9 +72,16 @@ class Fake:
         self.leak = False              # one search hit belongs to the switched-off library
         self.frame_mode = "same"       # same | bytes | etag | slow | miss: what a repeated frame request does wrong
         self.frame_seen: dict[tuple, int] = {}
+        self.frame_first: set[int] = set()
         self.frame_status = 200
         self.frame_body = make_jpeg()
         self.frame_calls = 0
+        self.black_first_n = 0         # the first N spoken lines of every title are black frames
+        self.first_request_delay = 0.0   # seconds the first frame request of each title takes
+        self.warm_delay = 0.0          # seconds every later frame request of a title takes
+        self.slow_items: set[int] = set()   # titles whose first frame request takes 0.3 s more, whatever the others do
+        self.fail_first = False        # the first frame request of each title answers 500 (after its delay)
+        self.frame_ts: list[int] = []  # the t of every frame request, in order
         self.rate_limit_first = 0      # answer this many frame requests with 429 first
         self.rate_left = 0
         self.libraries_items = 6
@@ -188,7 +195,21 @@ class Fake:
         with self.lock:
             n = self.frame_seen[key] = self.frame_seen.get(key, 0) + 1
         repeat = n > 1
+        item_id, t = int(q.get("item", 0)), int(q.get("t", 0))
+        with self.lock:
+            self.frame_ts.append(t)
+            first = item_id not in self.frame_first
+            self.frame_first.add(item_id)
+        if first and (self.first_request_delay or item_id in self.slow_items):
+            threading.Event().wait(self.first_request_delay + (0.3 if item_id in self.slow_items else 0))
+        if first and self.fail_first:
+            return h._json({"error": "boom"}, 500)
+        if not first and self.warm_delay:
+            threading.Event().wait(self.warm_delay)
         body, headers = self.frame_body, {"ETag": '"abc"'}
+        line = (t - (60_000 + item_id * 1000 + 1000)) / 10_000        # which spoken line of the title this moment is
+        if self.black_first_n and line < self.black_first_n - 0.5:
+            body = make_jpeg(black=True)
         if repeat and self.frame_mode == "bytes":
             body = make_jpeg(w=321)
         elif repeat and self.frame_mode == "etag":
@@ -204,7 +225,8 @@ class Fake:
         known = {"", "the", "you", "what", "know", "going", "right", "okay", "time", "i know", "are you", "thank you"}
         hits = [{"item_id": i, "occurrences": 2, "best": {"start_ms": 60_000 + i * 1000, "end_ms": 62_000 + i * 1000,
                                                           "text": "Remember the kettle yesterday"},
-                 "more": [], "item": {"kind": it["kind"], "title": it["title"]}} for i, it in self.items.items()]
+                 "more": [{"start_ms": 70_000 + i * 1000 + 10_000 * k, "end_ms": 72_000 + i * 1000 + 10_000 * k, "text": "Another line"}
+                          for k in range(3)], "item": {"kind": it["kind"], "title": it["title"]}} for i, it in self.items.items()]
         body: dict = {"mode": "exact", "used_text": text, "total_items": len(hits), "total_occurrences": 24, "hits": hits,
                       "facets": {"resolution": [["SD", 4], ["1080p", 4], ["4K", 4]], "hdr": [["SDR", 8], ["HDR", 4]]},
                       "timings_ms": {"total": 12.5}, "truncated": False, "corrected": []}
@@ -246,7 +268,7 @@ def test_healthy_run_passes(fake, tmp_path, capsys):
     assert card["verdict"] == "pass"
     assert check(card, "indexing_notice_matches_status")["status"] == "pass"
     assert {c["status"] for c in card["checks"]} <= {"pass", "na", "skip", "warn"}
-    assert card["measurements"]["thumb_p95"] is not None
+    assert card["measurements"]["first_picture_max"] is not None
     assert (tmp_path / "scorecard.md").read_text(encoding="utf-8").startswith("# Real-media gate: PASS")
     assert "scorecard:" in capsys.readouterr().out
     assert card["render_caps"]["used"]["frame"] <= 40
@@ -392,6 +414,198 @@ def test_blank_picture_fails(fake, tmp_path):
     fake.frame_body = make_jpeg(flat=True)
     code, card = run(fake, tmp_path)
     assert code == 1 and check(card, "frames_are_real_pictures")["status"] == "fail"
+
+
+needs_pillow = pytest.mark.skipif(rm.pillow() is None, reason="Pillow is needed to see a black picture")
+
+
+def frames_of(card: dict, kind: str) -> list[dict]:
+    return [f for f in card["frames"] if f["kind"] == kind]
+
+
+@needs_pillow
+def test_a_black_first_moment_is_retried_with_the_next_line(fake, tmp_path):
+    fake.black_first_n = 1
+    code, card = run(fake, tmp_path, "--max-frames", "8")  # a retry leaves a still and a preview, so 6 is too few for both titles
+    assert code == 0, [c for c in card["checks"] if c["status"] == "fail"]
+    assert check(card, "frames_are_real_pictures")["status"] == "pass"
+    thumbs = frames_of(card, "thumb")
+    assert thumbs and all(f["moments_tried"] == 2 and len(f["retried_from"]) == 1 for f in thumbs)
+    assert all(f["state"] == "ok" for f in thumbs)
+    assert {s["t_ms"] for s in card["sample"]} == {70_000 + s["item_id"] * 1000 + 1000 for s in card["sample"]}
+
+
+@needs_pillow
+def test_every_moment_black_still_fails(fake, tmp_path):
+    fake.black_first_n = 9
+    code, card = run(fake, tmp_path, "--max-frames", "20")
+    frames = check(card, "frames_are_real_pictures")
+    assert code == 1 and frames["status"] == "fail"
+    assert all("every tried moment is black (4 tried)" in e for e in frames["evidence"] if "thumb" in e)
+    assert all(f["moments_tried"] == rm.MAX_MOMENTS for f in frames_of(card, "thumb"))
+
+
+@needs_pillow
+def test_an_undecodable_picture_is_not_retried(fake, tmp_path):
+    fake.frame_body = make_jpeg()[:-40]
+    _code, card = run(fake, tmp_path)
+    assert all(f["moments_tried"] == 1 for f in frames_of(card, "thumb"))
+
+
+@needs_pillow
+def test_a_flat_grey_picture_is_not_retried(fake, tmp_path):
+    fake.frame_body = make_jpeg(flat=True)
+    code, card = run(fake, tmp_path)
+    assert code == 1 and all(f["moments_tried"] == 1 for f in frames_of(card, "thumb"))
+
+
+@needs_pillow
+def test_retries_count_against_the_frame_cap(fake, tmp_path):
+    fake.black_first_n = 9
+    _code, card = run(fake, tmp_path, "--max-frames", "6")
+    assert card["render_caps"]["used"]["frame"] == 6 and len(fake.frame_ts) <= 6 + 6      # tries plus their repeats
+
+
+def test_classify_frame_tells_black_flat_and_undecodable_apart():
+    if rm.pillow() is None:
+        pytest.skip("Pillow is needed")
+    assert rm.classify_frame(make_jpeg(black=True))[0] == "black"
+    assert rm.classify_frame(make_jpeg(flat=True))[0] == "flat"
+    assert rm.classify_frame(make_jpeg())[0] == "ok"
+    assert rm.classify_frame(b"not a picture")[0] == "undecodable"
+
+
+@needs_pillow
+def test_the_first_picture_is_timed_apart(fake, tmp_path, monkeypatch):
+    fake.black_first_n = 1
+    fake.first_request_delay = 0.4
+    monkeypatch.setattr(rm, "BUDGETS", [{**b, "limit": 0.3} if b["name"] == "thumb_p95" else b for b in rm.BUDGETS])
+    _code, card = run(fake, tmp_path)
+    rows = {b["name"]: b for b in card["budgets"]}
+    assert rows["thumb_p95"]["status"] == "pass" and rows["first_picture_max"]["status"] == "pass"
+    assert card["measurements"]["first_picture_max"] >= 0.4 and card["measurements"]["thumb_p95"] < 0.3
+
+
+def test_a_healthy_run_reports_a_thumbnail_p95(fake, tmp_path):
+    code, card = run(fake, tmp_path)
+    assert code == 0 and isinstance(card["measurements"]["thumb_p95"], float)
+    assert all(len(f["warm_s"]) == 1 for f in frames_of(card, "thumb"))
+
+
+def test_a_slow_warm_thumbnail_fails_the_budget(fake, tmp_path, monkeypatch):
+    fake.warm_delay = 0.4
+    monkeypatch.setattr(rm, "BUDGETS", [{**b, "limit": 0.2} if b["name"] == "thumb_p95" else b for b in rm.BUDGETS])
+    code, card = run(fake, tmp_path)
+    assert code == 1 and "budget:thumb_p95" in card["failed"]
+
+
+def test_warm_thumbnails_stay_inside_the_frame_cap(fake, tmp_path):
+    _code, card = run(fake, tmp_path, "--max-frames", "6")
+    assert card["render_caps"]["used"]["frame"] == 6
+    assert 1 <= sum(len(f["warm_s"]) for f in frames_of(card, "thumb")) <= 2     # the rest is kept for a still and a preview
+
+
+def test_a_cap_with_no_room_for_a_warm_thumbnail_leaves_thumb_p95_unmeasured_and_says_so(fake, tmp_path):
+    _code, card = run(fake, tmp_path, "--max-frames", "3")
+    assert card["render_caps"]["used"]["frame"] == 3
+    assert sum(len(f["warm_s"]) for f in frames_of(card, "thumb")) == 0
+    row = check(card, "warm_thumbnails")
+    assert row["status"] == "skip" and "no warm thumbnail could run" in row["detail"]
+    budget = next(b for b in card["budgets"] if b["name"] == "thumb_p95")
+    assert budget["value"] is None and budget["status"] != "pass"
+
+
+def test_warm_thumbnails_that_all_fail_fail_the_run_instead_of_reading_na(fake, tmp_path):
+    first_seen: set[int] = set()
+    orig_get = fake.get
+
+    def get(h, path, q):         # every thumbnail after a title's first one answers 500
+        if path == "/api/frame" and q.get("h") == "240":
+            item = int(q["item"])
+            if item in first_seen:
+                return h._json({"error": "boom"}, 500)
+            first_seen.add(item)
+        return orig_get(h, path, q)
+    fake.get = get
+    code, card = run(fake, tmp_path, "--max-frames", "10")
+    assert code == 1 and check(card, "warm_thumbnails")["status"] == "fail"
+    assert next(b for b in card["budgets"] if b["name"] == "thumb_p95")["value"] is None
+
+
+def _warm_titles(card: dict) -> list[int]:
+    return [f["item_id"] for f in frames_of(card, "thumb") if f["warm_s"]]
+
+
+def test_which_titles_get_a_warm_thumbnail_does_not_depend_on_who_finishes_first(fake, tmp_path):
+    for slow in ({1}, {2}):
+        fake.slow_items = slow
+        fake.frame_seen.clear()
+        fake.frame_first.clear()
+        _code, card = run(fake, tmp_path, "--sample", "4", "--concurrency", "2", "--max-frames", "8")
+        order = [i["item_id"] for i in card["sample"]]
+        warm = _warm_titles(card)
+        assert len(warm) == 2 and sorted(warm) == sorted(order[:2]), (slow, order, warm)
+
+
+def test_the_2160p_still_and_a_preview_survive_the_warm_thumbnails(fake, tmp_path):
+    _code, card = run(fake, tmp_path, "--sample", "12", "--max-frames", "26")
+    sample = card["sample"]
+    assert any(i["resolution"] == "4K" for i in sample)
+    assert card["measurements"]["still_2160p_max"] is not None
+    assert len(frames_of(card, "preview")) >= 1
+    assert card["render_caps"]["used"]["frame"] == 26
+    assert isinstance(card["measurements"]["thumb_p95"], float)
+
+
+def test_a_failed_first_request_is_not_a_slow_first_picture(fake, tmp_path):
+    fake.first_request_delay = 0.3
+    fake.fail_first = True
+    _code, card = run(fake, tmp_path)
+    assert card["measurements"]["first_picture_max"] is None
+    assert all("first_picture_s" not in f for f in frames_of(card, "thumb"))
+
+
+@needs_pillow
+def test_retry_moments_that_clamp_to_the_same_time_are_tried_once(fake, tmp_path):
+    for it in fake.items.values():
+        it["duration_ms"] = 61_500           # every spoken line lies past the end, so all clamp to 61_499
+    fake.black_first_n = 9
+    _code, card = run(fake, tmp_path, "--max-frames", "20")
+    thumbs = frames_of(card, "thumb")
+    assert thumbs and all(f["moments_tried"] == 1 for f in thumbs)
+    assert card["render_caps"]["used"]["frame"] == 6          # two titles, one try each, then their stills and previews
+
+
+@needs_pillow
+def test_a_retry_the_cap_blocked_is_not_reported_as_black(fake, tmp_path):
+    fake.black_first_n = 9
+    _code, card = run(fake, tmp_path, "--max-frames", "2")
+    frames = check(card, "frames_are_real_pictures")
+    assert frames["status"] == "pass" and "not retried: frame cap" in frames["detail"]
+    blank = check(card, "blank_picture_check")
+    assert blank["status"] == "warn" and "none is blank" not in blank["detail"]
+    assert "2 of 2 first pictures were black" in blank["detail"] and "not checked" in blank["detail"]
+    assert all(f["notes"] == ["not retried: frame cap"] and not f["problems"] for f in frames_of(card, "thumb"))
+
+
+@needs_pillow
+def test_retries_leave_the_2160p_still_and_a_preview(fake, tmp_path):
+    fake.black_first_n = 9           # every first picture is black, so every title asks for retries
+    _code, card = run(fake, tmp_path, "--sample", "12", "--max-frames", "20")
+    assert any(i["resolution"] == "4K" for i in card["sample"])
+    assert card["measurements"]["still_2160p_max"] is not None      # the 2160p still ran although the retries wanted the frames
+    assert len(frames_of(card, "preview")) >= 1
+    unretried = [f for f in frames_of(card, "thumb") if f.get("notes") == ["not retried: frame cap"]]
+    assert unretried and card["render_caps"]["used"]["frame"] == 20
+    assert "not retried: frame cap" in check(card, "frames_are_real_pictures")["detail"]
+
+
+@needs_pillow
+def test_first_picture_over_its_limit_fails(fake, tmp_path, monkeypatch):
+    fake.first_request_delay = 0.4
+    monkeypatch.setattr(rm, "BUDGETS", [{**b, "limit": 0.2} if b["name"] == "first_picture_max" else b for b in rm.BUDGETS])
+    code, card = run(fake, tmp_path)
+    assert code == 1 and "budget:first_picture_max" in card["failed"]
 
 
 def test_truncated_picture_fails(fake, tmp_path):
@@ -624,7 +838,7 @@ def test_budget_evaluation_flags_an_over_budget_p95():
 
 def test_budget_table_has_the_agreed_first_values():
     lim = {b["name"]: b["limit"] for b in rm.BUDGETS}
-    assert lim == {"thumb_p95": 5.0, "still_p95": 8.0, "still_2160p_max": 15.0, "clip_1080p_max": 20.0, "clip_2160p_max": 60.0,
+    assert lim == {"first_picture_max": 20.0, "thumb_p95": 5.0, "still_p95": 8.0, "still_2160p_max": 15.0, "clip_1080p_max": 20.0, "clip_2160p_max": 60.0,
                    "search_p95_ms": 500.0, "http_5xx": 0}
 
 
@@ -703,9 +917,16 @@ def _jobs(db: Path, states: list[str]) -> None:
         con.close()
 
 
-def _gate_on(port: int, out: Path) -> dict:
-    code = rm.main([f"http://127.0.0.1:{port}", "--out", str(out), "--sample", "2", "--max-frames", "4", "--max-memes", "1",
-                    "--max-strips", "1", "--max-clips", "3"])
+# The plan's arithmetic for the demo (no 2160p title, so only a preview is kept back): with a sample of 2 and a cap of N
+# frames, 2 first thumbnails, then min(2, N - 2 - 1) warm thumbnails, then stills while used + 1 < N, then the preview.
+# N = 6 gives 2 thumbnails, 2 warm, 1 still, 1 preview; N = 4 gave no still, so the test no longer covered one.
+FULL_CAPS = ("--sample", "2", "--max-frames", "6", "--max-memes", "1", "--max-strips", "1", "--max-clips", "3")
+# The run that only shows the old notice fault needs no render: the smallest caps that still reach the notice check.
+NOTICE_ONLY_CAPS = ("--sample", "1", "--max-frames", "1", "--max-memes", "0", "--max-strips", "0", "--max-clips", "0")
+
+
+def _gate_on(port: int, out: Path, caps: tuple[str, ...] = FULL_CAPS) -> dict:
+    code = rm.main([f"http://127.0.0.1:{port}", "--out", str(out), *caps])
     card = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     card["_code"] = code
     return card
@@ -737,7 +958,7 @@ def test_end_to_end_on_demo_data(tmp_path, monkeypatch):
         finished = _gate_on(port, tmp_path / "out2")
         # the old fault: the page counts every job, finished or not, as waiting
         monkeypatch.setattr(pages_search, "WAITING", "FROM job ")
-        faulty = _gate_on(port, tmp_path / "out3")
+        faulty = _gate_on(port, tmp_path / "out3", NOTICE_ONLY_CAPS)
         monkeypatch.undo()
     finally:
         server.should_exit = True
@@ -762,7 +983,8 @@ def test_end_to_end_on_demo_data(tmp_path, monkeypatch):
     assert by_["disabled_libraries_stay_out"]["status"] in ("na", "pass")      # the demo has no switched-off library
     assert by_["container_stable"]["status"] == "na"
     assert waiting["sample"] and waiting["strata"]["not_found"]       # a demo library has no 4K and no HDR
-    assert waiting["render_caps"]["used"]["frame"] <= 4
+    assert waiting["render_caps"]["used"]["frame"] <= 6
+    assert [f for f in waiting["frames"] if f["kind"] == "still" and f["status"] == 200]      # a still was taken
 
 
 def test_resolution_spellings_are_one_class():

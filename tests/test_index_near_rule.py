@@ -10,39 +10,9 @@ import pytest
 from plexiac import db, textnorm
 from plexiac.index import locator, sqlite_engine
 from plexiac.index.sqlite_engine import SqliteTextIndex
-from test_index_support import add_item, add_library, index, say
+from test_index_support import _load, add_item, add_library, index, reference, say
 
 GAP = textnorm.GAP
-
-
-def reference(tokens: list[str], words: list[str], distance: int) -> bool:
-    """The rule, by brute force: some stretch of one scene, at most `distance` + 2 tokens long, holds every distinct
-    word."""
-    wanted = set(words)
-    width = distance + 2
-    for start, token in enumerate(tokens):
-        if token not in wanted:
-            continue
-        seen = set()
-        for t in tokens[start:start + width]:
-            if t == GAP:
-                break
-            if t in wanted:
-                seen.add(t)
-        if seen == wanted:
-            return True
-    return False
-
-
-def _load(con, docs: list[list[str]]) -> None:
-    """Replace whatever the connection holds with `docs` (items 1..n)."""
-    con.execute("DELETE FROM transcript")
-    for row in con.execute("SELECT rowid FROM doc").fetchall():
-        con.execute("DELETE FROM doc WHERE rowid = ?", (row[0],))
-    for i, tokens in enumerate(docs, 1):
-        norm = " " + " ".join(tokens) + " "
-        con.execute("INSERT INTO doc(rowid, t) VALUES (?, ?)", (i, norm))
-        con.execute("INSERT INTO transcript(item_id, norm, starts, seqs) VALUES (?, ?, x'', x'')", (i, norm))
 
 
 CASES = 2500
