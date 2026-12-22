@@ -1,6 +1,7 @@
 """scripts/soak.py: the verdict, the request mix and the run loop, against fakes. Nothing here starts Docker."""
 from __future__ import annotations
 
+import http.client
 import random
 import re
 import sys
@@ -77,6 +78,41 @@ def test_an_oom_kill_and_a_peak_over_the_gate_budget_fail():
     budget = next(b["limit"] for b in container_gate.BUDGETS if b["name"] == "memory_peak")
     assert failed(soak.verdict(points(oom=1), OK_REQUESTS, healthy=True)) == {"oom_kill"}
     assert failed(soak.verdict(points(peak_gib=budget + 0.1), OK_REQUESTS, healthy=True)) == {"memory_peak"}
+
+
+def stopped_after(pts, n, alive=False):
+    """The sampler dies after n points: the probe keeps copying its last line, with the app's open files read fresh."""
+    last = pts[n - 1]
+    return pts[:n] + [{**last, "fds": p["fds"], "sampler_alive": alive} for p in pts[n:]]
+
+
+def test_a_sampler_that_stops_part_way_fails_even_with_a_leak_in_the_app():
+    leak = points(rss_mib=lambda m: 100 + 6 * m)            # what the app really did; the sampler saw it only until minute 6
+    seen = stopped_after(leak, 12)
+    rows = soak.verdict(seen, OK_REQUESTS, healthy=True)
+    by = {r["name"]: r for r in rows}
+    assert not soak.passed(rows)
+    assert not by["samples"]["ok"] and "no new line" in by["samples"]["detail"]
+    assert not by["sampler_alive"]["ok"] and "exited by point 13 of 40" in by["sampler_alive"]["detail"]
+
+
+def test_a_sampler_that_hangs_without_exiting_fails_on_its_repeated_lines():
+    rows = soak.verdict(stopped_after(points(), 12, alive=True), OK_REQUESTS, healthy=True)
+    assert failed(rows) == {"samples"}
+    assert "stalled or stopped" in next(r for r in rows if r["name"] == "samples")["detail"]
+
+
+def test_repeated_samples_are_not_points():
+    """Forty points that are really three sample times do not reach the minimum, and say so."""
+    rows = soak.verdict(stopped_after(points(), 3, alive=True), OK_REQUESTS, healthy=True)
+    detail = next(r for r in rows if r["name"] == "samples")["detail"]
+    assert "samples" in failed(rows) and detail.startswith("3 distinct sample times in 40 points")
+
+
+def test_one_closing_point_that_repeats_the_last_sample_is_not_a_stall():
+    pts = points()
+    pts.append({**pts[-1]})
+    assert failed(soak.verdict(pts, OK_REQUESTS, healthy=True)) == set()
 
 
 def test_a_missing_sampler_fails_rather_than_passes():
@@ -169,6 +205,14 @@ def test_the_loop_keeps_at_most_two_requests_in_flight_and_waits_after_a_429(mon
 def test_a_dropped_connection_is_recorded_not_raised():
     def call(method, path, body=None):
         raise ConnectionResetError("gone")
+    result = soak.run(call, lambda: {"ts": 0.0}, ITEMS, seed=1, seconds=0.1, point_every=0.05)
+    assert result.requests and all(r["status"] is None for r in result.requests)
+
+
+@pytest.mark.parametrize("exc", [http.client.IncompleteRead(b"x"), http.client.BadStatusLine("no"), http.client.RemoteDisconnected("gone")])
+def test_a_client_level_http_error_is_a_dropped_connection_too(exc):
+    def call(method, path, body=None):
+        raise exc
     result = soak.run(call, lambda: {"ts": 0.0}, ITEMS, seed=1, seconds=0.1, point_every=0.05)
     assert result.requests and all(r["status"] is None for r in result.requests)
 

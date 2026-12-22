@@ -21,8 +21,9 @@ app's open file count (`app_fds` in `scripts/gate/sampler.py`). The first fifth 
 
 | Check | Fails when |
 |---|---|
-| `samples`, `requests` | fewer than 8 points, or no request was sent. A check that could not run is a failure. |
-| `no_5xx` | any `5xx` answer or dropped connection |
+| `samples`, `requests` | fewer than 8 distinct sample times, the sampler giving no new line for two points in a row, or no request sent. A point that repeats the sampler's last line is not a point. A check that could not run is a failure. |
+| `sampler_alive` | the in-container sampler process had exited at any point |
+| `no_5xx` | any `5xx` answer or dropped connection (a connection-level error from the client: `OSError`, or `http.client.HTTPException` such as a short read; any other exception is a bug in the script and stops the run) |
 | `oom_kill` | the kernel killed anything, or the counter could not be read |
 | `memory_peak` | container peak over the gate's own budget (read from `container_gate.BUDGETS`, one source) |
 | `rss_slope` | app memory grows faster than 24 MiB an hour (least squares over the settled points) |

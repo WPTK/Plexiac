@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import csv
+import http.client
 import json
 import os
 import random
@@ -77,9 +78,30 @@ def verdict(samples: list[dict[str, Any]], requests: list[dict[str, Any]], *, he
     def row(name: str, ok: bool, detail: str) -> None:
         rows.append({"name": name, "ok": bool(ok), "detail": detail})
 
-    usable = [s for s in samples if s.get("ts") is not None]
+    # A point is only a point when the sampler gave a new line since the one before: a dead or stalled sampler leaves the
+    # probe copying its last line again and again, and that flat series must not read as a steady run.
+    stamped = [s for s in samples if s.get("ts") is not None]
+    usable: list[dict[str, Any]] = []
+    run_len = longest_run = 0
+    for s in stamped:
+        if usable and s["ts"] == usable[-1]["ts"]:
+            run_len += 1
+            longest_run = max(longest_run, run_len)
+        else:
+            usable.append(s)
+            run_len = 0
     enough = len(usable) >= lim["min_points"]
-    row("samples", enough, f"{len(usable)} points, need {lim['min_points']}")
+    # One repeat is fine (the closing point can land within a second of the one before it); two in a row means the
+    # sampler gave no new line for a whole point interval and more.
+    stalled = longest_run >= 2
+    detail = f"{len(usable)} distinct sample times in {len(samples)} points, need {lim['min_points']}"
+    if stalled:
+        detail += f"; the sampler gave no new line for {longest_run} points in a row, so it stalled or stopped"
+    row("samples", enough and not stalled, detail)
+    dead = next((i for i, s in enumerate(samples) if s.get("sampler_alive") is False), None)
+    row("sampler_alive", dead is None and bool(samples),
+        "no point was read" if not samples else ("alive at every point" if dead is None
+                                                  else f"the sampler process had exited by point {dead + 1} of {len(samples)}"))
     row("requests", bool(requests), f"{len(requests)} requests")
     bad = [r for r in requests if r["status"] is None or r["status"] >= 500]
     row("no_5xx", not bad, f"{len(bad)} of {len(requests)} answered 5xx or dropped" + (f", first {bad[0]['path']}" if bad else ""))
@@ -160,7 +182,7 @@ class Result:
 def run(call: Callable[..., tuple[int, dict[str, str], bytes]], read_point: Callable[[], dict[str, Any]],
         items: list[dict[str, Any]], *, seed: int, seconds: float, point_every: float = POINT_EVERY_S) -> Result:
     """Walk for `seconds`, two workers at most, taking a point every `point_every`. `call(method, path, body)` returns
-    (status, headers, payload); an OSError from it is a dropped connection."""
+    (status, headers, payload); an OSError or http.client.HTTPException from it is a dropped connection."""
     result = Result()
     deadline = time.monotonic() + seconds
 
@@ -171,7 +193,10 @@ def run(call: Callable[..., tuple[int, dict[str, str], bytes]], read_point: Call
             t0 = time.monotonic()
             try:
                 status, headers, _ = call(method, path, body)
-            except OSError:
+            except (OSError, http.client.HTTPException):
+                # A dropped connection is any connection-level error the client raises: OSError (reset, refused, timed
+                # out) and http.client.HTTPException (IncompleteRead, BadStatusLine and the like). gate.Http.call
+                # re-raises exactly these two. Anything else is a bug in the script and should stop the run.
                 status, headers = None, {}
             result.requests.append({"path": path[:90], "status": status, "s": round(time.monotonic() - t0, 3)})
             if status == 429:
@@ -208,6 +233,7 @@ class Probe:
         text = r.stdout.decode(errors="replace").strip() if r.returncode == 0 else ""
         latest["fds"] = int(text) if text.isdigit() else None
         latest.setdefault("ts", None)
+        latest["sampler_alive"] = self.sampler.alive()
         return latest
 
     def stop(self) -> None:
@@ -233,7 +259,7 @@ def discover(http: Any, ids: list[int]) -> list[dict[str, Any]]:
             duration = json.loads(body).get("duration_ms") or 0
             st, _, body, _ = http.call("GET", f"/api/items/{i}/cues?around=10&radius=50", timeout=30)
             text = " ".join(c["text"] for c in json.loads(body).get("cues", [])) if st == 200 else ""
-        except (OSError, ValueError):
+        except (OSError, http.client.HTTPException, ValueError):
             continue
         words = sorted({w for w in text.lower().split() if w.isalpha() and len(w) > 3})[:40]
         if duration > 0:
@@ -277,7 +303,7 @@ def main(argv: list[str] | None = None) -> int:
             result = run(call, probe, items, seed=seed, seconds=a.minutes * 60)
             try:
                 healthy = http.call("GET", "/healthz", timeout=30)[0] == 200
-            except OSError:
+            except (OSError, http.client.HTTPException):
                 healthy = False
             rows = verdict(result.points, result.requests, healthy=healthy)
     finally:
@@ -288,7 +314,7 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "soak.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     (a.out / "soak.md").write_text(markdown(report), encoding="utf-8")
-    keys = ["ts", "app_kb", "cur", "peak", "oom_kill", "fds", "ffn"]
+    keys = ["ts", "app_kb", "cur", "peak", "oom_kill", "fds", "ffn", "sampler_alive"]
     with open(a.out / "samples.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(keys)
