@@ -545,3 +545,33 @@ def test_without_script_filter_is_a_plain_page_and_show_more_is_a_link(no_script
     assert "f.title=" in page.url and "f.kind=episode" in page.url
     expect(page.locator(".chips .chip")).to_have_count(2)
     expect(page.locator("#wall .hit")).not_to_have_count(0)
+
+
+ROW_BOTTOMS = """() => {
+  const rows = new Map();
+  for (const hit of document.querySelectorAll('#wall .hit')) {
+    const top = Math.round(hit.getBoundingClientRect().top);
+    const bottoms = rows.get(top) || [];
+    bottoms.push(Math.round(hit.querySelector('.src').getBoundingClientRect().bottom));
+    rows.set(top, bottoms);
+  }
+  return [...rows.values()];
+}"""
+
+
+@pytest.mark.parametrize("size", [PHONE, DESKTOP], ids=["phone", "desktop"])
+def test_the_title_rows_of_a_row_of_cards_end_at_the_same_height(browser, wall_app_url, size):
+    """A card with a short line must not leave its title higher than its neighbour's: the title row sits at the foot."""
+    context = browser.new_context(viewport=size)
+    try:
+        page = context.new_page()
+        tiny_frames(page)
+        page.goto(wall_app_url + "/search?q=you")
+        wait_wall(page)
+        blobs_shown(page)
+        rows = page.evaluate(ROW_BOTTOMS)
+        assert any(len(r) > 1 for r in rows), rows
+        for bottoms in rows:
+            assert len(set(bottoms)) == 1, rows
+    finally:
+        context.close()
