@@ -58,7 +58,7 @@ async def test_the_server_answers_507_plainly_when_the_database_is_full(env):
     big = {"path_mappings": [[f"/plex/{i:04d}/" + "p" * 20, f"/here/{i:04d}/" + "q" * 20] for i in range(400)]}   # needs new pages
     r = await client.put("/api/settings", json=big)
     assert r.status_code == 507, r.text
-    assert r.json() == {"error": SENTENCE}
+    assert r.json() == {"error": SENTENCE, "code": "disk_full"}
     assert "Traceback" not in r.text and r.headers["x-content-type-options"] == "nosniff"
     app.state.con.execute("PRAGMA max_page_count=1000000")
     again = await client.put("/api/settings", json=big)
