@@ -6,6 +6,7 @@ JSON API routes use (`web/api.py`, `web/api_plex.py`); nothing here goes over HT
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from typing import Any
@@ -439,7 +440,8 @@ STATE_COUNT = {
     "failed": ("{n} title could not be read", "{n} titles could not be read"),
 }
 DONE_TEXT = {"started": "Reading started.", "paused": "Paused.", "resumed": "Reading again.",
-             "synced": "Syncing with Plex.", "cleared": "Cache cleared.", "busy": "Already syncing."}
+             "synced": "Syncing with Plex.", "cleared": "Cache cleared.", "busy": "Already syncing.",
+             "rebuilding": "Reading all titles again.", "rebuild_busy": "Already busy."}
 FIND_LIMIT = 8
 
 
@@ -571,7 +573,7 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
         saved = {"used": _size(used["bytes"]), "cap": _size(used["cap"]), "entries": _number(used["entries"])}
     sync = dict(app.state.sync)
     failed = ctx.pop("failed_rows")
-    return {**ctx, "sync": sync, "synced_libraries": len(sync.get("stats") or {}),
+    return {**ctx, "sync": sync, "rebuild": dict(app.state.rebuild), "synced_libraries": len(sync.get("stats") or {}),
             "search_ready": app.state.search_ready.is_set(),
             "media_ready": bool(getattr(app.state, "media_ready", False)),
             "cache": cache, "saved": saved, "encoder": encoder,
@@ -636,6 +638,45 @@ async def status_sync(request: Request) -> Response:
             return render(request, "_status_live.html", oob=True, **await _status_counts_ctx(request, flash=e.message, flash_tone="danger"))
         raise HTTPException(e.status, e.message) from None
     return await _status_answer(request, "synced")
+
+
+@router.get("/status/rebuild", response_class=HTMLResponse)
+async def status_rebuild_confirm(request: Request) -> HTMLResponse:
+    """The question before a rebuild: what it does and what stays."""
+    return render(request, "rebuild_confirm.html", title="Read all again", nav="status")
+
+
+def _run_rebuild(app: Any) -> None:
+    """On its own thread and connection. Stops at the next chunk when the app is shutting down."""
+    from plexiac.index.maintenance import rebuild_index
+    state = app.state.rebuild
+
+    def progress(done: int, total: int) -> None:
+        state["done"], state["total"] = done, total
+        if state["stop"]:
+            raise InterruptedError("stopped")
+
+    con = app.state.con_factory()
+    try:
+        rebuild_index(con, progress=progress)
+        state["error"] = None
+    except InterruptedError:
+        state["error"] = None       # the app is stopping; running it again finishes the job
+    except Exception as e:
+        state["error"] = f"Reading again failed: {e}"
+    finally:
+        con.close()
+        state["running"] = False
+
+
+@router.post("/status/rebuild")
+async def status_rebuild(request: Request) -> Response:
+    app = request.app
+    if app.state.rebuild["running"] or app.state.sync["running"]:
+        return await _status_answer(request, "rebuild_busy", "warn")
+    app.state.rebuild.update(running=True, done=0, total=0, error=None, stop=False)
+    app.state.rebuild_task = asyncio.create_task(asyncio.to_thread(_run_rebuild, app))
+    return await _status_answer(request, "rebuilding")
 
 
 @router.post("/status/cache/clear")

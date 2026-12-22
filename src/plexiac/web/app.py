@@ -72,6 +72,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         app.state.sync_library = sync_library or _default_sync_library
         app.state.sync = {"running": False, "error": None, "stats": None}
         app.state.sync_task = None
+        app.state.rebuild = {"running": False, "done": 0, "total": 0, "error": None, "stop": False}
+        app.state.rebuild_task = None
         # 4. the searcher: per-thread read connections, warmed up in the background
         app.state.readers = readers = ThreadConnections(lambda: db.connect(cfg.db_path, readonly=True))
         app.state.searcher = (searcher_factory(app.state.con) if searcher_factory
@@ -104,7 +106,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             yield
         finally:
             app.state.media_ready = False
-            for task in (crawler_task, app.state.sync_task):
+            app.state.rebuild["stop"] = True          # the rebuild stops at its next chunk; running it again finishes it
+            for task in (crawler_task, app.state.sync_task, app.state.rebuild_task):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

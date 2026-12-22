@@ -14,7 +14,7 @@ from .. import settings
 from ..db import transaction
 from . import store
 
-CHUNK = 200       # items per transaction; the measured trade-off is in the pull request that added this
+CHUNK = 50        # items per transaction: the largest size whose longest write stayed under a second when measured
 
 
 def requeue_lane(item: sqlite3.Row, job_lane: str | None) -> str | None:

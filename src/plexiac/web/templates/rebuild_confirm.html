@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% from "_ui.html" import page_bar %}
+{% block css %}<link rel="stylesheet" href="{{ static('css/admin.css') }}">{% endblock %}
+{% block bar %}{{ page_bar("Read all again", url('/status')) }}{% endblock %}
+{% block main %}
+<form class="plain" method="post" action="{{ url('/status/rebuild') }}" aria-labelledby="rebuild-q">
+  <h2 id="rebuild-q">Read every title again?</h2>
+  <p>Search finds nothing until reading catches up.</p>
+  <p>Saved pieces and settings stay.</p>
+  <div class="acts"><a class="btn" href="{{ url('/status') }}">Cancel</a><button class="btn" id="btn-rebuild-yes" type="submit">Read all again</button></div>
+</form>
+{% endblock %}

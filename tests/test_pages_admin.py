@@ -868,3 +868,61 @@ async def test_setup_pages_only_show_what_is_stored(site):
     assert con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall() == before
     for path in ("/setup/libraries/refresh", "/setup/files/test"):
         assert (await c.get(path)).status_code == 405
+
+
+# ---- read all again (rebuild the index) ---------------------------------------------------------------------------
+
+async def test_status_offers_read_all_again_and_the_question_says_what_stays(site):
+    html = clean(await site.get("/status"))
+    assert 'id="btn-rebuild"' in html and "Read all again" in html
+    asked = clean(await site.get("/status/rebuild"))
+    page_ok(asked)
+    assert "Search finds nothing until reading catches up." in asked and "Saved pieces and settings stay." in asked
+    assert 'action="/status/rebuild"' in asked and 'href="/status"' in asked       # Cancel goes back
+
+
+async def test_read_all_again_starts_once_and_hides_the_sync_while_it_runs(site):
+    import asyncio
+    gate = asyncio.Event()
+    from plexiac.web import pages_admin
+
+    def slow(app):
+        app.state.rebuild["done"], app.state.rebuild["total"] = 3, 9
+        pages_admin_wait(app)
+
+    def pages_admin_wait(app):
+        while not app.state.rebuild["stop"] and not gate.is_set():
+            import time
+            time.sleep(0.01)
+        app.state.rebuild["running"] = False
+
+    real = pages_admin._run_rebuild
+    pages_admin._run_rebuild = slow
+    try:
+        r = await site.post("/status/rebuild")
+        assert r.status_code == 303 and r.headers["location"] == "/status?done=rebuilding"
+        assert site.app.state.rebuild["running"]
+        again = await site.post("/status/rebuild")
+        assert again.headers["location"] == "/status?done=rebuild_busy"
+        details = clean(await site.get("/status/details"))
+        assert "3 of 9" in details and 'id="btn-sync"' not in details and 'id="btn-rebuild"' not in details
+        refused = await site.post("/api/sync")
+        assert refused.status_code == 409 and refused.json()["code"] == "conflict"
+    finally:
+        gate.set()
+        await site.app.state.rebuild_task
+        pages_admin._run_rebuild = real
+    assert not site.app.state.rebuild["running"]
+
+
+async def test_read_all_again_resets_the_index_for_real(site):
+    r = await site.post("/status/rebuild")
+    assert r.status_code == 303
+    await site.app.state.rebuild_task
+    assert site.app.state.rebuild["error"] is None and not site.app.state.rebuild["running"]
+    assert "Reading all titles again." in clean(await site.get("/status?done=rebuilding"))
+
+
+async def test_read_all_again_refuses_another_site(site):
+    r = await site.post("/status/rebuild", headers={"origin": "http://evil.example"})
+    assert r.status_code == 403 and not site.app.state.rebuild["running"]
