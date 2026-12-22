@@ -8,6 +8,13 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- Settings has a new section, More ways to read, with three switches. All are off until you turn them on, and each
+  reads one title at a time, slowly, after the plain subtitles are done:
+  - Picture subtitles: reads English subtitles that are pictures (Blu-ray and DVD) with text recognition on this
+    machine, so those titles become searchable. Expect a few wrong letters.
+  - Closed captions: reads the captions hidden in the video of recordings that have no subtitle track.
+  - Speech: transcribes titles that have no subtitles at all, with a small model that ships inside the image and
+    runs on this machine. It is slow, loses speech under music, and some words will be wrong.
 - The Status page says which colour path Dolby Vision profile 5 titles use.
 - Captions draw Arabic, Hebrew and monochrome emoji with real glyphs, in the right reading order.
 - Captions can use font files you put in a `fonts` folder inside the data folder, so Chinese, Japanese, Korean and
@@ -27,6 +34,14 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
+- The database moves to version 4 on first start. Going back to an older version afterwards means restoring the
+  backup taken before the update.
+- The image is about 150 MB larger: it now carries Tesseract with English data (picture subtitles) and the speech
+  program with its model. Both are built in or installed when the image is made; nothing is downloaded when
+  Plexiac runs.
+- A rebuild sends titles whose text came from one of the optional readers back to that reader, and does not repeat
+  a read that found nothing.
+- The Status page names both titles when a plain subtitle job and a reader job run together.
 - Dolby Vision profile 5 pictures and clips go through FFmpeg's Vulkan tone-mapping filter. The image now carries a
   software Vulkan device for it (about 12 MB). Where no device works, the earlier conversion is used as before.
 - Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
@@ -39,6 +54,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- The Start page no longer says reading is unfinished because titles wait for a reader that is switched off.
 - Long Chinese, Japanese and Korean captions wrap between characters instead of shrinking to the smallest size.
 - A subtitle read that was left half-recorded is picked up again after minutes, not hours, for an ordinary-length
   title.
