@@ -93,6 +93,45 @@ file's state.
 CI also scans the built image for known vulnerabilities and fails on a high or critical finding that has a fix.
 What the two scanners cover, and what to do when one fails: `docs/qa/scanners.md`.
 
+## Review rules
+
+These apply to every review of a change here.
+
+- **Findings.** There is no cap on critical or high findings. A review lists at most five medium and low findings
+  together; the rest go in the pull request description as notes.
+- **Absence audit first.** Before the review reads any code, check every row of `docs/qa/THREAT_MODEL.md` and
+  `docs/qa/INVARIANTS.md` for a pointer to code and a pointer to a test (`python scripts/check_invariants.py` does
+  it). A row with a missing pointer is a finding.
+- **A failing test before each fix.** Every bug-fix test goes through an existing public entry point and is shown
+  failing before the fix, or with the fix reverted. The failing output goes in the pull request.
+- **A delta review reads the full files.** A review of the fix for an earlier review reads every file the fix changed
+  in full, not only the diff.
+- **Fix rounds go on until no blocker is left.** A blocker is a critical or high finding, or a failing required check.
+- **A release gate report comes first.** Before anyone is asked to sign off a release, a script writes the gate
+  report from the real results (every check run, both browser engines, the accessibility scan, the container gate, the
+  dependency scans, the browser pass below). While any part of it is partial or skipped, there is no sign-off.
+
+## Browser pass
+
+The browser pass is eleven user flows, each run at phone and at wide size on the generated demo media: first run,
+search and filter, the meme editor, copy and share, the strip editor, the clip editor, Saved, Settings, Status,
+keyboard and accessibility, and layout. They live in `tests/browser/test_flows_browser.py`, one test per flow, and the
+list is in `tests/browser/flow_catalog.py`.
+
+```
+pytest -m browser tests/browser/test_flows_browser.py --flow-report report-folder
+python scripts/flow_report.py report-folder        # writes report-folder/report.md; exits 1 on a failure or a missing flow
+```
+
+`--flow-report` names the folder for the results and the screenshots; without it they go to a temporary folder. The
+folder is not part of the repository. Screenshots show demo media only.
+
+To add a check to a flow, call `flow.check(name, condition, detail)` where the flow reaches that point; a false check
+is reported and the flow goes on, so one run shows every failure. To add a flow, add its id and title to
+`flow_catalog.py` and write `test_flow_<id with underscores>`; a test in the same file fails if the two lists differ.
+Wait on the page (an address, a response, an element), never for a fixed time. When a flow finds a defect that the
+other tests missed, add a check for it in the same pull request that fixes it, and name the issue in the check's text.
+
 ## Wording
 
 Every string a person sees follows `docs/design/copy-rules.md`: one name for each thing (line, frame, caption, meme,
@@ -139,6 +178,17 @@ Fixed, Removed, Security and Maintenance. A HashVer version is made from the com
 contain its own version. So the tagged commit still says `## Unreleased`, and the release notes are exactly that
 section (`scripts/changelog.py notes`). The next commit renames the section to the version and date and opens a new,
 empty `## Unreleased` (`scripts/changelog.py cut`). A section with no bullet points refuses to release.
+
+**The gate report.** Before the tag step, write the report for the exact commit:
+
+```
+python scripts/release_gate.py <commit> --out RELEASE_GATE.md --browser-report <folder> --gate-metrics gate-metrics.json     --dependency-report pip-audit.json --image-report trivy.json --scorecard scorecard.json
+```
+
+It reads the commit's check runs through `gh`, then each file given, and writes one row per gate: `pass`, `fail` or
+`NOT RUN`. A file that is not given or not there is `NOT RUN`, never a pass. The verdict is PASS only when every row
+passed (exit code 0); otherwise it is FAIL or PARTIAL and the release is not signed off. The report holds counts and
+pass or fail only, so it is safe to attach, but keep it out of git.
 
 **The steps** (a maintainer, on `main`, CI green, notes already merged under `## Unreleased`):
 
