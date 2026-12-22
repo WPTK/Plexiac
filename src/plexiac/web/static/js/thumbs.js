@@ -55,9 +55,9 @@ async function load(img) {
     img.addEventListener("error", read, { once: true });
     img.src = url;
     delete img.dataset.src;
-  } catch {
+  } catch (e) {
     // shortcut: any failure keeps the placeholder and is not retried until the results are reloaded
-    img.dataset.failed = "";
+    if (!e.aborted) img.dataset.failed = "";     // a cancelled load (the page was restored, the picture left) is not a failure
   } finally {
     running.delete(img);
     pump();

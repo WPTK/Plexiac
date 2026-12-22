@@ -18,14 +18,21 @@ export function busy(box, on) {
   if (on) box.setAttribute("aria-busy", "true"); else box.removeAttribute("aria-busy");
 }
 
-/** `box` waits until `image` has loaded or failed. */
+/**
+ * `box` waits until `image` has loaded or failed. A lazy image the browser has not started to fetch is not loading, and
+ * there is no event for the moment it starts, so its box only takes the look (data-waiting) and is never announced as
+ * busy: aria-busy is for a picture that is really on its way, and some screen readers skip a busy region.
+ */
 export function whileLoading(box, image) {
   if (image.complete) {                  // it settled before this script ran: a failure leaves no event to hear
     if (image.currentSrc && !image.naturalWidth) image.dataset.failed = "";
     return;
   }
-  busy(box, true);
-  const done = () => busy(box, false);
+  const mark = image.loading === "lazy"
+    ? (on) => (on ? box.setAttribute("data-waiting", "") : box.removeAttribute("data-waiting"))
+    : (on) => busy(box, on);
+  mark(true);
+  const done = () => mark(false);
   image.addEventListener("load", done, { once: true });
   image.addEventListener("error", done, { once: true });
 }

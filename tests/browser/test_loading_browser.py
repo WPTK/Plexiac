@@ -1,4 +1,4 @@
-# ruff: noqa: F811
+# ruff: noqa: F811  (the fixtures imported below from other test modules are used by name, which ruff reads as a redefinition)
 """The waiting state of every picture box (one mechanism: aria-busy on the box, data-failed on a picture that could not
 load) in a real browser. The answers are held back with page.route, so nothing here waits on the clock of a real render."""
 from __future__ import annotations
@@ -10,7 +10,7 @@ import pytest
 from playwright.sync_api import expect
 
 from .conftest import PHONE
-from .pages_saved import base_of, clear, go, make
+from .pages_saved import base_of, clear, go, make, seed
 from .search_support import wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
 from .test_saved_browser import saved_app_url  # noqa: F401  (a fixture)
 
@@ -57,6 +57,14 @@ def wait_for_picture(page) -> None:
         timeout=LATE)
 
 
+def slow_decode(page, ms: int = 1500) -> None:
+    """Picture decoding takes `ms` longer: the stage is only done once the page has decoded the picture, which a fast
+    machine hides. A test that reads the stage too early then reads it still busy."""
+    page.add_init_script(
+        "const decode = HTMLImageElement.prototype.decode;"
+        f"HTMLImageElement.prototype.decode = function () {{ return decode.call(this).then((v) => new Promise((r) => setTimeout(() => r(v), {ms}))); }};")
+
+
 def open_editor(page, base: str, t: int = 5000) -> None:
     Hold(page, "**/api/meme", open=True)
     page.goto(f"{base}/edit/1?t={t}", wait_until="domcontentloaded")
@@ -65,8 +73,9 @@ def open_editor(page, base: str, t: int = 5000) -> None:
 
 
 def forgive_failed(page) -> None:
-    """The requests this test made fail on purpose, and the browser logs each one."""
-    page.guard.problems.clear()
+    """The requests this test made fail on purpose, and the browser logs each one as a failed load. Only those messages
+    go: any other console fault the test caused stays and fails it."""
+    page.guard.problems[:] = [p for p in page.guard.problems if "Failed to load resource" not in p]
 
 
 def test_the_stage_shows_it_is_waiting_for_the_first_picture(page_phone, app_url):
@@ -91,9 +100,12 @@ def test_the_waiting_tint_is_lighter_than_the_picture_backdrop_in_both_modes(bro
         page.goto(f"{app_url}/edit/1?t=5000", wait_until="domcontentloaded")
         figure = page.locator("figure.pic")
         expect(figure).to_have_attribute("aria-busy", "true")
-        channels = [float(v) for v in re.findall(r"[\d.]+", figure.evaluate(BACKGROUND))[:3]]
-        assert min(channels) > 0, "black is the backdrop: a tint that stays black shows nothing"
+        tint = [float(v) for v in re.findall(r"[\d.]+", figure.evaluate(BACKGROUND))[:3]]
+        assert page.evaluate("() => matchMedia('(prefers-color-scheme: dark)').matches") == (scheme == "dark")
         hold.release()
+        expect(figure).not_to_have_attribute("aria-busy", "true", timeout=LATE)
+        backdrop = [float(v) for v in re.findall(r"[\d.]+", figure.evaluate(BACKGROUND))[:3]]
+        assert sum(tint) > sum(backdrop), "the waiting tint is lighter than the picture backdrop it gives way to"
     finally:
         context.close()
 
@@ -168,13 +180,14 @@ def test_a_waiting_box_is_an_outline_in_forced_colours(browser, app_url):
     context = browser.new_context(viewport=PHONE, forced_colors="active")
     page = context.new_page()
     try:
+        slow_decode(page)
         hold = Hold(page, "**/api/meme")
         page.goto(f"{app_url}/edit/1?t=5000", wait_until="domcontentloaded")
         figure = page.locator("figure.pic")
         expect(figure).to_have_attribute("aria-busy", "true")
         assert figure.evaluate("(el) => getComputedStyle(el).outlineStyle") == "dashed"
         hold.release()
-        wait_for_picture(page)
+        expect(figure).not_to_have_attribute("aria-busy", "true", timeout=LATE)    # the page has settled
         assert figure.evaluate("(el) => getComputedStyle(el).outlineStyle") == "none"
     finally:
         context.close()
@@ -182,6 +195,7 @@ def test_a_waiting_box_is_an_outline_in_forced_colours(browser, app_url):
 
 def test_the_pulse_starts_only_after_a_pause(page_phone, app_url):
     page = page_phone
+    slow_decode(page)
     hold = Hold(page, "**/api/meme")
     page.goto(f"{app_url}/edit/1?t=5000", wait_until="domcontentloaded")
     figure = page.locator("figure.pic")
@@ -189,7 +203,7 @@ def test_the_pulse_starts_only_after_a_pause(page_phone, app_url):
     assert figure.evaluate("(el) => getComputedStyle(el).animationDelay") == "0.4s"
     assert figure.evaluate("(el) => getComputedStyle(el).animationName") != "none"
     hold.release()
-    wait_for_picture(page)
+    expect(figure).not_to_have_attribute("aria-busy", "true", timeout=LATE)        # the page has settled
     assert figure.evaluate("(el) => el.getAnimations().length") == 0
 
 
@@ -246,33 +260,32 @@ def test_a_result_picture_that_is_slow_shows_the_waiting_tint(page_phone, wall_a
 def test_a_saved_thumbnail_that_fails_leaves_the_box_only(page_phone, saved_app_url):
     page = page_phone
     base = saved_app_url
-    if True:
-        page.goto(base + "/", wait_until="domcontentloaded")
-        clear(page)
-        make(page)
-        page.route("**/api/saved/*/thumb", lambda route: route.abort())
-        go(page, "/saved")
-        box = page.locator("#wall .hit .pic").first
-        page.wait_for_function("() => document.querySelector('#wall .hit img').hasAttribute('data-failed')", timeout=LATE)
-        expect(box).not_to_have_attribute("aria-busy", "true")
-        assert page.locator("#wall .hit img").first.evaluate("(i) => getComputedStyle(i).visibility") == "hidden"
-        forgive_failed(page)
+    page.goto(base + "/", wait_until="domcontentloaded")
+    clear(page)
+    make(page)
+    page.route("**/api/saved/*/thumb", lambda route: route.abort())
+    go(page, "/saved")
+    box = page.locator("#wall .hit .pic").first
+    page.wait_for_function("() => document.querySelector('#wall .hit img').hasAttribute('data-failed')", timeout=LATE)
+    expect(box).not_to_have_attribute("data-waiting", "")
+    assert page.locator("#wall .hit img").first.evaluate("(i) => getComputedStyle(i).visibility") == "hidden"
+    forgive_failed(page)
 
 
 def test_a_saved_thumbnail_waits_in_a_tinted_box(page_phone, saved_app_url):
     page = page_phone
     base = saved_app_url
-    if True:
-        page.goto(base + "/", wait_until="domcontentloaded")
-        clear(page)
-        make(page)
-        hold = Hold(page, "**/api/saved/*/thumb")
-        page.goto(base + "/saved", wait_until="domcontentloaded")
-        box = page.locator("#wall .hit .pic").first
-        expect(box).to_have_attribute("aria-busy", "true")
-        hold.release()
-        expect(box).not_to_have_attribute("aria-busy", "true")
-        assert base_of(page) == base
+    page.goto(base + "/", wait_until="domcontentloaded")
+    clear(page)
+    make(page)
+    hold = Hold(page, "**/api/saved/*/thumb")
+    page.goto(base + "/saved", wait_until="domcontentloaded")
+    box = page.locator("#wall .hit .pic").first
+    expect(box).to_have_attribute("data-waiting", "")
+    assert box.get_attribute("aria-busy") is None, "a lazy picture that may not have started is never announced as busy"
+    hold.release()
+    expect(box).not_to_have_attribute("data-waiting", "")
+    assert base_of(page) == base
 
 
 def test_a_made_gif_clears_the_stage_busy_mark(page_wide, scratch_app_url):
@@ -291,3 +304,58 @@ def test_a_made_gif_clears_the_stage_busy_mark(page_wide, scratch_app_url):
     expect(page.locator("#kind")).to_be_visible()
     expect(figure).not_to_have_attribute("aria-busy", "true", timeout=LATE)
     hold.release()
+
+
+def test_tiles_below_the_fold_are_not_marked_busy_and_keep_their_description(page_phone, saved_app_url):
+    """A lazy picture the browser has not started to fetch is not loading: no tile is marked busy for it, and each
+    tile's description is reachable by its name whether or not it has been scrolled to."""
+    page = page_phone
+    page.goto(saved_app_url + "/", wait_until="domcontentloaded")
+    seed(page, pieces=59)
+    go(page, "/saved?page=2")                                  # two loads: sixty tiles, a wall several screens long
+    tiles = page.locator("#wall .hit .pic")
+    page.wait_for_function("() => document.querySelectorAll('#wall .hit').length > 50")
+    height = page.viewport_size["height"]
+    below = page.evaluate("(h) => [...document.querySelectorAll('#wall .hit .pic')].filter((el) => el.getBoundingClientRect().top > h * 2).length", height)
+    assert below > 0, "the wall must hold tiles well below the screen"
+    assert page.evaluate("() => [...document.querySelectorAll('#wall .hit img')].some((i) => !i.complete)"), "some pictures have not started"
+    assert page.locator("#wall .pic[aria-busy]").count() == 0
+    last = page.locator("#wall .hit").last
+    alt = last.locator("img").get_attribute("alt")
+    assert alt
+    assert tiles.count() > below
+    assert last.get_by_role("img", name=alt).count() == 1, "the picture's description is in the accessibility tree"
+
+
+def test_a_picture_load_that_was_cancelled_is_not_marked_failed(page_phone, wall_app_url):
+    """Cancelling a load (a page restored from the back/forward cache cancels the ones in flight) is not a failure."""
+    page = page_phone
+    Hold(page, "**/api/frame*")
+    with page.expect_request("**/api/frame*", timeout=LATE):       # a load is in flight, and is held
+        page.goto(wall_app_url + "/search?q=you")
+    wait_wall(page)
+    started = page.evaluate("""async () => {
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return document.querySelectorAll('#wall img[data-failed]').length;
+    }""")
+    assert started == 0, "an aborted load is not a failed picture"
+    forgive_failed(page)
+
+
+def test_a_failed_content_image_keeps_its_description(page_phone, saved_app_url):
+    """Only picture boxes hide a failed picture; a content image outside them stays in the accessibility tree."""
+    page = page_phone
+    page.goto(saved_app_url + "/", wait_until="domcontentloaded")
+    clear(page)
+    entry = make(page)
+    hold = Hold(page, "**/api/saved/*/file")
+    page.goto(f"{base_of(page)}/saved/{entry}", wait_until="domcontentloaded")      # the scripts have run: they hear the failure
+    image = page.locator("figure.stage img")
+    for route in hold.held:
+        route.abort()
+    page.wait_for_function("() => document.querySelector('figure.stage img').hasAttribute('data-failed')", timeout=LATE)
+    alt = image.get_attribute("alt")
+    assert alt
+    assert page.get_by_role("img", name=alt).count() == 1
+    forgive_failed(page)
