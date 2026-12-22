@@ -27,9 +27,11 @@ from plexiac.models import MediaFacts
 MAX_PASSES = 3
 DEFAULT_BUDGET_MB = 1100          # sum of the estimates of large jobs; they run about 1.3x the measured memory
 SMALL_JOB_MB = 200                # a job this small may use this much more than the budget: a 1080p H.264 still or
-                                  # clip (170, 200), 480p, a probe. Two 2160p SDR GIF passes (the largest measured
-                                  # case, 416 MB each) plus one such job stay under the gate's 1 GiB FFmpeg memory
-                                  # limit; 1080p HEVC and HDR (about 230 to 300) do not fit that arithmetic
+                                  # clip (estimates 170, 200), 480p, a probe. Measured, not estimated: the gate caps the
+                                  # FFmpeg processes at 1024 MiB together. Two 2160p SDR GIF passes at 2 threads (the
+                                  # largest measured case, 416 MB each) take 832; an estimate of 200 is 1.2x (SAFETY) a
+                                  # measured peak of at most 167, so the sum is at most 999, under 1024. 1080p HEVC and
+                                  # HDR (estimates about 230 to 300) are over 200 and get no reserve
 
 # --- the estimate ------------------------------------------------------------------------------------------------
 
