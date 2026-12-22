@@ -10,7 +10,7 @@ First time here? Start with the [install guide](install.md).
 
 | Item | What it holds | Can it be rebuilt? |
 |---|---|---|
-| `plexiac.db` (and `plexiac.db-wal`, `plexiac.db-shm`) | The search index, your Plex connection (including its token), your settings, the list of saved pictures, search presets | The search index part is rebuilt by reading Plex and your subtitles again (hours to days for a big library). **The rest cannot be rebuilt.** |
+| `plexiac.db` (and `plexiac.db-wal`, `plexiac.db-shm`) | The search index, your Plex connection (including its token), what you chose in Settings and Options, the list of what is in Saved | The search index part is rebuilt by reading Plex and your subtitles again (hours to days for a big library). **The rest cannot be rebuilt.** |
 | `saved/` | Everything you made, kept in Saved | **No.** |
 | `cache/` | Pictures and clips made on demand, kept so repeats are instant | Yes, cut again whenever needed. Safe to delete. |
 | `fonts/` | Font files you added for captions in other scripts (see [install guide, problem 9](install.md#9-a-caption-in-chinese-japanese-or-korean-shows-boxes-or-the-editor-says-no-font-draws)) | **No**, keep your own copies. Optional folder; make it yourself. |

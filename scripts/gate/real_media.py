@@ -893,7 +893,8 @@ class Gate:
     def _plan_warm(self) -> None:
         """Decide, before the first request, which titles get a warm thumbnail: the first WARM_MAX of the sample, as many
         as the frame cap leaves room for after every first thumbnail, a still for a 2160p title (when the sample has
-        one) and a preview. Retries of a black first picture are not planned for; they take what they need."""
+        one) and a preview. Retries of a black first picture are not planned for, but they leave the same frames alone:
+        the 2160p still and the preview are kept out of their reach."""
         thumbs = min(len(self.sample), self.o.max_frames)
         self._warm_keep = (1 if any(_is_2160(i.get("resolution")) for i in self.sample) else 0) + RESERVED_PREVIEWS
         room = max(0, self.o.max_frames - thumbs - self._warm_keep)
