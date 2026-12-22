@@ -12,6 +12,10 @@ set -eu
 python -m ensurepip >/dev/null
 python -m pip install --quiet --no-cache-dir --root-user-action=ignore pytest pytest-asyncio
 cd /repo
+if [ -n "${PLEXIAC_SPEECH_SAMPLE:-}" ]; then
+    # for the log: what the speech program itself says about the recording, before any test judges it
+    python scripts/speech_probe.py "$PLEXIAC_SPEECH_SAMPLE" || true
+fi
 out=$(mktemp)
 status=0
 python -m pytest -q -p no:cacheprovider -rs -k real \
