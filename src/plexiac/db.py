@@ -160,6 +160,16 @@ CREATE TABLE link_deletes(
 
 MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3]
 
+# Every table belongs to exactly one class (tests/test_index_rebuild.py checks that against the live schema, so a
+# migration that adds a table must add it here).
+#   OWNER_TABLES: what the person made or chose, or what Plex said. A rebuild never writes these. `item` is mixed: its
+#     owner columns are everything except the index columns below.
+#   INDEX_TABLES: derived from the subtitles and rebuilt by reading them again (`job` is the reading queue).
+# item's index columns, the only ones a rebuild writes: n_cues, n_tokens, indexed_at, and sub_state/sub_detail/
+# sub_fingerprint of an item whose text has to be read again.
+OWNER_TABLES = ("meta", "library", "item", "preset", "probe", "cache_entry", "saved", "link_deletes")
+INDEX_TABLES = ("cue", "transcript", "doc", "vocab", "job")
+
 
 class UnsupportedSqlite(RuntimeError):
     pass

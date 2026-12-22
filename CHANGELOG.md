@@ -9,6 +9,15 @@ plus a "Maintenance" section for upkeep that users do not see.
 ### Added
 
 - The Status page says which colour path Dolby Vision profile 5 titles use.
+- Captions draw Arabic, Hebrew and monochrome emoji with real glyphs, in the right reading order.
+- Captions can use font files you put in a `fonts` folder inside the data folder, so Chinese, Japanese, Korean and
+  other scripts can be drawn. The editor says which caption characters no font can draw.
+- Reading subtitles waits until you press Start reading in setup, so nothing is fetched while you are still choosing
+  libraries and folders.
+- A new command, `plexiac rebuild-index`, throws away the search index and reads subtitles again without touching
+  Saved, your settings or your Plex sign-in. The Status page has a "Read all again" button for it.
+- Status can save a list of the titles that have no subtitles (or only pictures or captions), with the file name each
+  subtitle should have, for use with the subtitle tool you already run.
 - Error answers from the API now carry a short code next to the sentence, so a tool can tell a missing file from a
   missing title without reading the words.
 - A search for words close together stops when you type the next letter or leave the page. When it runs out of
@@ -25,9 +34,15 @@ plus a "Maintenance" section for upkeep that users do not see.
 - Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
 - A search for words close together has a time budget: half a second while you type, two seconds once submitted.
 - Thumbnails of 1080p or smaller video no longer wait behind two large 2160p renders.
+- Reading subtitles from Matroska and transport-stream video files is faster on slow storage: the file is fed to
+  FFmpeg in large pieces instead of FFmpeg's own small reads.
 
 ### Fixed
 
+- Long Chinese, Japanese and Korean captions wrap between characters instead of shrinking to the smallest size.
+- A subtitle read that was left half-recorded is picked up again after minutes, not hours, for an ordinary-length
+  title.
+- A damaged subtitle file in TTML form fails with the usual unrecognised-format message instead of a raw XML error.
 - A full data folder now says "The data folder is full" instead of a confusing error.
 - Two Plexiac processes starting together on an older database no longer fail on the upgrade.
 - A result picture that left the page just as it arrived no longer logs a failed load in Safari.
@@ -47,6 +62,13 @@ plus a "Maintenance" section for upkeep that users do not see.
 ### Maintenance
 
 - The container gate fails an image whose Vulkan tone-mapping self-test does not pass.
+- Property tests check search, cue lookup, typo correction and subtitle parsing against simple reference answers, and
+  send generated input to every route.
+- The real-library check retries a black first picture at the next spoken line, reports the first picture of each
+  title separately from the speed limits, and never reports a check it could not run as passed.
+- A nightly run soaks the built image under its 2 GB limit, watching memory and open files, and fuzzes the subtitle
+  readers. A red night opens an issue.
+- `bench/rebuild_bench.py` times a rebuild of a generated index and the searches that run meanwhile.
 - Every FFmpeg start now fixes its own thread counts (decode, filter, encode) instead of following the machine's
   processor count, so a render uses the same few threads on a small machine and a large one. The container gate
   records the most processes the container used and has a budget for it.

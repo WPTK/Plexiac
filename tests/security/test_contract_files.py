@@ -287,6 +287,7 @@ def test_every_argv_builder_is_exercised_by_the_whitelist_test() -> None:
     missing = sorted(b for b in builders if f"{b.replace('.', '.', 1)}(" not in exercised)
     assert not missing, f"argv builders that test_ffmpeg_contract.built_commands does not call: {missing}"
     assert extract.build_command("ffmpeg", Path("/m/a.mkv"), 1, None).count("-i") == 1
+    assert extract.build_command("ffmpeg", Path("/m/a.mkv"), 1, None, container="mpegts").count("-i") == 1
 
 
 def test_only_known_modules_write_an_input_flag() -> None:

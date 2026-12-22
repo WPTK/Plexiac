@@ -82,6 +82,11 @@ python scripts/dependency_audit.py        # known vulnerabilities in the Python 
 Browser tests need a browser: `python -m playwright install chromium`, or set `PLEXIAC_BROWSER_CHANNEL=msedge` or
 `chrome` to use one that is installed.
 
+Two slower checks run nightly and by hand, never on a pull request (`docs/qa/nightly.md`): `python scripts/fuzz_parse.py
+--seconds 60` throws mutated subtitle files at the readers, and `python scripts/soak.py URL CONTAINER OUT --minutes 5` drives
+a running container (started like the container gate's) for a while and fails on memory or open-file growth. Their logic is
+unit-tested in the ordinary run (`tests/test_fuzz_parse.py`, `tests/test_soak.py`).
+
 `pytest -m browser -n 4 --dist loadfile` runs the files side by side (needs pytest-xdist); a test must not depend on another
 file's state.
 

@@ -1,0 +1,92 @@
+"""Throw the search index away and queue every title to be read again, without touching anything the person owns.
+
+What is index and what is owner data is declared in `db.OWNER_TABLES` and `db.INDEX_TABLES`. The rebuild runs in
+place, in small transactions: a crash or a stop leaves a valid, partly reset index, and running it again finishes."""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from collections.abc import Callable
+from typing import Any
+
+from .. import settings
+from ..db import transaction
+from . import store
+
+# Items per transaction. `bench/rebuild_bench.py` tries 25, 50, 100, 200 and 400 on 2,000 generated items (about a
+# million lines, 118 MB). The longest single write grows with the chunk size and stays under a second up to 200 on
+# that data. The search times measured in the same process do not separate the sizes: the bench shares one interpreter
+# lock with the rebuild, so they say nothing for or against a smaller chunk. A larger chunk finishes sooner.
+# shortcut: one size picked from a generated index, rerun the bench on a bigger one before raising it.
+CHUNK = 50
+
+
+def requeue_lane(item: sqlite3.Row, job_lane: str | None) -> str | None:
+    """Where an item's text has to be read again: the lane of the job that reads it, or None when no job can.
+
+    THE one place that decides this. It looks only at what was recorded about the item (its state, the chosen track,
+    where its text came from), never at the index, which a rebuild has just emptied. A new way to get text (picture
+    recognition, closed captions, speech) adds its own branch here, and a test over every state keeps an item from
+    being left marked as read with no text and no job."""
+    if item["gone"]:
+        return None
+    if item["sub_state"] not in ("indexed", "none", "failed", "pending"):
+        return None               # bitmap, captions, foreign: decided from Plex's own metadata, not from the index
+    detail = json.loads(item["sub_detail"]) if item["sub_detail"] else {}
+    if not detail.get("track"):
+        return None               # nothing recorded to read (no subtitle track)
+    # A new source of text is added here: return its lane when `sub_source` (or the detail) names it.
+    return job_lane or ("embedded" if item["sub_source"] == "embedded" else "api")
+
+
+def _reset_chunk(con: sqlite3.Connection, engine: Any, ids: list[int]) -> int:
+    """One transaction. Returns how many items were queued to be read again."""
+    queued = 0
+    now = int(time.time())
+    with transaction(con):
+        for item_id in ids:
+            store.remove_item(con, engine, item_id)
+            item = con.execute("SELECT gone, sub_state, sub_source, sub_detail FROM item WHERE id = ?", (item_id,)).fetchone()
+            job = con.execute("SELECT lane, state FROM job WHERE item_id = ?", (item_id,)).fetchone()
+            lane = requeue_lane(item, job[0] if job else None)
+            if lane:
+                detail = json.loads(item["sub_detail"])
+                detail["state"] = lane
+                detail.pop("reason", None)
+                con.execute("UPDATE item SET sub_state = 'pending', sub_detail = ? WHERE id = ?", (json.dumps(detail), item_id))
+                con.execute("INSERT INTO job(item_id, lane, state, attempts, last_error, updated_at) VALUES (?, ?, 'pending', 0, NULL, ?) "
+                            "ON CONFLICT(item_id) DO UPDATE SET lane = excluded.lane, state = 'pending', attempts = 0, "
+                            "last_error = NULL, updated_at = excluded.updated_at", (item_id, lane, now))
+                queued += 1
+            elif not item["gone"] and (item["sub_state"] == "indexed" or (item["sub_state"] == "pending" and not (job and job[1] in ("pending", "running")))):
+                # Marked as read, or waiting, but nothing recorded says how to read it, so no job can. Not left
+                # that way: the next sync decides it afresh (its fingerprint no longer matches).
+                con.execute("UPDATE item SET sub_state = 'pending', sub_fingerprint = NULL WHERE id = ?", (item_id,))
+    return queued
+
+
+def rebuild_index(con: sqlite3.Connection, *, chunk: int = CHUNK, progress: Callable[[int, int], None] | None = None,
+                  engine: Any = None) -> dict[str, int]:
+    """Empty the index and queue every title for reading again. Returns {"items": n, "queued": n}.
+
+    Safe to stop at any point and to run again (it starts over and finishes). Searches are never blocked for longer
+    than one chunk. `progress(done, total)` runs after each chunk."""
+    if engine is None:
+        from .sqlite_engine import SqliteTextIndex
+        engine = SqliteTextIndex(con)
+    settings.reading_started(con)      # an install that only counted as started because of its jobs keeps counting
+    ids = [r[0] for r in con.execute("SELECT id FROM item ORDER BY id")]
+    queued = 0
+    for start in range(0, len(ids), chunk):
+        queued += _reset_chunk(con, engine, ids[start:start + chunk])
+        if progress:
+            progress(min(start + chunk, len(ids)), len(ids))
+    with transaction(con):
+        for table in ("cue", "transcript"):
+            con.execute(f"DELETE FROM {table} WHERE item_id NOT IN (SELECT id FROM item)")
+        for (orphan,) in con.execute("SELECT id FROM doc_docsize WHERE id NOT IN (SELECT id FROM item)").fetchall():
+            engine.delete(orphan)
+        store.refresh_vocab(con, engine)
+        settings.bump_generation(con)
+    return {"items": len(ids), "queued": queued}

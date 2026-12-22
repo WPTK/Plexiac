@@ -47,7 +47,7 @@ function joinSignals(a, b) {
   return c.signal;
 }
 
-async function request(url, { key, signal, method = "GET", body, headers = {}, retries = 3 } = {}, read) {
+async function request(url, { key, signal, method = "GET", body, headers = {}, retries = 3, onResponse } = {}, read) {
   const controller = new AbortController();
   if (key) {
     inflight.get(key)?.abort();
@@ -81,6 +81,7 @@ async function request(url, { key, signal, method = "GET", body, headers = {}, r
         throw new NetError(humanMessage(response.status, serverMessage),
           { status: response.status, retryAfter: Number.isFinite(retryAfter) ? retryAfter : null });
       }
+      onResponse?.(response);                  // a caller that wants a header, before the body is read
       try {
         return await read(response);
       } catch (cause) {
