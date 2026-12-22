@@ -76,6 +76,29 @@ WORKABLE = ("FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
 WAITING = WORKABLE + "WHERE j.state IN ('pending', 'running') "     # not yet read; finished and failed jobs are not
 REASONS = {"": "Reading at full speed.", "plex": "Reading slowly while Plex is playing.",
            "machine": "Reading slowly while the machine is busy.", "blind": "Reading slowly while Plex is out of sight."}
+
+
+def reader_on(lane: str, s: dict[str, Any]) -> bool:
+    """An optional reader works when its switch is on and this version has the reader."""
+    return bool(s[LANE_SETTING[lane]]) and lane in READERS
+
+
+def switched_off_readers(s: dict[str, Any]) -> list[str]:
+    return [lane for lane in READER_LANES if not reader_on(lane, s)]
+
+
+def _without(lanes: list[str]) -> str:
+    return "AND j.lane NOT IN (" + ", ".join("?" * len(lanes)) + ") " if lanes else ""
+
+
+def waiting_to_read(con: sqlite3.Connection) -> int:
+    """Jobs not yet read, for every page that says reading is unfinished. A job of an optional reader that is switched
+    off waits without end, so it is not counted: a finished library must not look unfinished. (The embedded lane keeps
+    counting when it is off, as it always has.)"""
+    off = switched_off_readers(settings.all(con))
+    return con.execute("SELECT COUNT(*) " + WAITING + _without(off), off).fetchone()[0]
+
+
 EMBEDDED_OFF = "Reading subtitles inside video files is switched off."
 EMPTY_READ = {"ocr": "Read the pictures and found no text.", "captions": "Read the captions and found no text.",
               "speech": "Listened and found no speech."}
@@ -175,7 +198,7 @@ class Crawler:
         try:
             s = settings.all(con)
             embedded_on = s["embedded_lane_enabled"]
-            readers = {lane: self._reader_on(lane, s) for lane in READER_LANES}
+            readers = {lane: reader_on(lane, s) for lane in READER_LANES}
             lanes = {lane: {"pending": 0, "running": 0, "done": 0, "failed": 0} for lane in LANES}
             for lane, state, n in con.execute("SELECT j.lane, j.state, COUNT(*) " + WORKABLE + "GROUP BY j.lane, j.state"):
                 lanes[lane][state] = n
@@ -245,7 +268,7 @@ class Crawler:
             if jobs:
                 break
         if not jobs:
-            await self._idle(con, decision, [lane for lane in READER_LANES if not self._reader_on(lane, s)])
+            await self._idle(con, decision, switched_off_readers(s))
             return
         self._announce(decision)
         await self._run_jobs(con, jobs, decision, decision.readrate, s)
@@ -253,13 +276,8 @@ class Crawler:
             await self._refresh_vocab()
 
     @staticmethod
-    def _reader_on(lane: str, s: dict[str, Any]) -> bool:
-        """An optional reader works when its switch is on and this version has the reader."""
-        return bool(s[LANE_SETTING[lane]]) and lane in READERS
-
-    @staticmethod
     def _lane_on(lane: str, s: dict[str, Any]) -> bool:
-        return Crawler._reader_on(lane, s) if lane in HEAVY else bool(s[LANE_SETTING[lane]])
+        return reader_on(lane, s) if lane in HEAVY else bool(s[LANE_SETTING[lane]])
 
     def _decision(self, s: dict[str, Any]) -> Decision:
         """The verdict of the last poll, with the numbers of the pace chosen now."""
@@ -322,8 +340,8 @@ class Crawler:
     async def _idle(self, con: sqlite3.Connection, decision: Decision, switched_off: list[str]) -> None:
         """Nothing was claimed. Jobs of an optional reader that is switched off wait without end, so they do not count
         as work: a finished library says so."""
-        skip = "AND j.lane NOT IN (" + ", ".join("?" * len(switched_off)) + ") " if switched_off else ""
-        if con.execute("SELECT 1 " + WAITING + "AND j.state = 'pending' " + skip + "LIMIT 1", switched_off).fetchone() is None:
+        if con.execute("SELECT 1 " + WAITING + "AND j.state = 'pending' " + _without(switched_off) + "LIMIT 1",
+                       switched_off).fetchone() is None:
             await self._refresh_vocab()
             self._set("idle", "Nothing is waiting to be indexed.")
         else:
