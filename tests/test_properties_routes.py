@@ -3,11 +3,14 @@ give a 5xx, and every 4xx answer carries the error shape (`error` sentence and a
 
 `test_web_bounds.py` already covers integers outside the allowed range; this file covers what it does not. The routes come
 from the app's own route table, so a new route is walked without editing this file. The only routes left out are the ones
-that render media, listed with the reason in `NOT_WALKED`. Plex is replaced by a transport that answers 503 and counts
-calls, so nothing here leaves the machine."""
+that render media, listed with the reason in `NOT_WALKED`. Plex and the share-link bucket are replaced by transports
+that answer 503, and a guard on the socket module fails the test on any connection to an address that is not loopback,
+so nothing here can leave the machine; the last test says how many tried."""
 from __future__ import annotations
 
+import ipaddress
 import re
+import socket
 from pathlib import Path
 from urllib.parse import quote
 
@@ -39,6 +42,18 @@ NOT_WALKED: dict[tuple[str, str], str] = {
     ("POST", "/api/meme"): "renders a picture with FFmpeg",
     ("POST", "/api/strip"): "renders a strip with FFmpeg",
     ("POST", "/api/clip"): "renders a clip with FFmpeg",
+}
+
+#: (method, path) -> why a 502 is allowed there: the route asks Plex (plex.tv or the server) and the answer says it
+#: did not answer. A 502 from any route outside this table fails the test.
+PLEX_502: dict[tuple[str, str], str] = {
+    ("POST", "/api/plex/pin"): "asks plex.tv for a sign-in code",
+    ("GET", "/api/plex/pin/{pin_id}"): "asks plex.tv whether the code was used",
+    ("GET", "/api/plex/servers"): "asks plex.tv for the account's servers",
+    ("POST", "/setup/connect/pin"): "page form of the sign-in code request",
+    ("POST", "/setup/connect/check"): "page form of the sign-in poll",
+    ("GET", "/setup/server"): "lists the account's servers",
+    ("POST", "/setup/server"): "lists the account's servers, then tests the chosen one",
 }
 
 #: Form and body keys worth sending: the ones the handlers read, found in the web package so a new key joins by itself.
@@ -74,6 +89,10 @@ def _walked() -> list[tuple[str, str]]:
 
 ROUTES = _walked()
 
+# One walk per route is 80 routes: a quarter of the profile's count keeps the default profile's run near 20 s here,
+# and the nightly profile still digs in proportion. The profile decides; this module only scales it.
+ROUTE_SETTINGS = settings(max_examples=max(5, settings().max_examples // 4))
+
 
 def _unwalked_is_current() -> list[tuple[str, str]]:
     return [k for k in NOT_WALKED if k not in ROUTES]
@@ -90,8 +109,50 @@ class Calls:
         return httpx.Response(503, json={})
 
 
+class OutsideGuard:
+    """Fails any socket connection to an address that is not loopback (a Unix socket is local) and counts the tries."""
+
+    def __init__(self) -> None:
+        self.tried: list[str] = []
+        self.mp = pytest.MonkeyPatch()
+        real_connect, real_connect_ex = socket.socket.connect, socket.socket.connect_ex
+
+        def local(address) -> bool:
+            if not isinstance(address, tuple):
+                return True
+            try:
+                return ipaddress.ip_address(str(address[0]).split("%")[0]).is_loopback
+            except ValueError:
+                return False
+
+        def connect(sock, address):
+            if not local(address):
+                self.tried.append(str(address[0]))
+                raise OSError("a connection outside this machine was refused by the test")
+            return real_connect(sock, address)
+
+        def connect_ex(sock, address):
+            if not local(address):
+                self.tried.append(str(address[0]))
+                return 1
+            return real_connect_ex(sock, address)
+
+        self.mp.setattr(socket.socket, "connect", connect)
+        self.mp.setattr(socket.socket, "connect_ex", connect_ex)
+
+    def close(self) -> None:
+        self.mp.undo()
+
+
 @pytest.fixture(scope="module")
-def world(tmp_path_factory):
+def outside():
+    guard = OutsideGuard()
+    yield guard
+    guard.close()
+
+
+@pytest.fixture(scope="module")
+def world(tmp_path_factory, outside):
     root = tmp_path_factory.mktemp("props")
     cfg = Config(root / "data", root, "127.0.0.1", 0)
     plex = Calls()
@@ -105,6 +166,7 @@ def world(tmp_path_factory):
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]), client_factory=no_client,
                      sync_library=no_sync, plextv_transport=httpx.MockTransport(plex),
                      plex_transport=httpx.MockTransport(plex))
+    app.state.links_transport = httpx.MockTransport(plex)       # the uploader builds its own client: give it this one too
     with TestClient(app, base_url="http://127.0.0.1", raise_server_exceptions=True, follow_redirects=False) as client:
         _add_item(app.state.con, "The Long Weekend", year=1999)
         yield client, app, plex
@@ -127,8 +189,8 @@ def _strategy(kind: str):
 
 def _check_answer(method: str, path: str, url: str, r: httpx.Response, *, plex_asked: bool = False) -> None:
     where = (method, path, url[:120], r.status_code)
-    # the one 5xx the app may answer: Plex was asked, did not answer, and the answer says so
-    if r.status_code == 502 and plex_asked:
+    # the one 5xx the app may answer: the route asks Plex, Plex did not answer, and the answer says so
+    if r.status_code == 502 and plex_asked and (method, path) in PLEX_502:
         if r.headers["content-type"].startswith("application/json"):
             assert r.json()["code"] == "bad_gateway", where
         else:
@@ -165,7 +227,7 @@ def test_every_route_param_never_gives_5xx(world, method, path):
     payload = st.dictionaries(st.sampled_from(sorted({*KEYS, *fields})), LOOSE, max_size=4).flatmap(
         lambda extra: st.fixed_dictionaries({}, optional=fields).map(lambda declared: {**extra, **declared}))
 
-    @settings(max_examples=25)
+    @ROUTE_SETTINGS
     @given(path_values=st.fixed_dictionaries(names), query_values=st.fixed_dictionaries({}, optional=query),
            body=payload, html=st.booleans())
     def run(path_values, query_values, body, html):
@@ -194,6 +256,25 @@ def test_every_route_is_walked_or_listed(world):
     assert all(NOT_WALKED.values())
     walked = [r for r in ROUTES if r not in NOT_WALKED]
     assert len(walked) + len(NOT_WALKED) == len(ROUTES)
+
+
+def test_nothing_left_the_machine(world, outside):
+    """Runs after the walks: no connection was tried to an address that is not loopback."""
+    assert outside.tried == []
+
+
+def test_the_guard_refuses_an_outside_address(outside):
+    with pytest.raises(OSError):
+        socket.socket().connect(("192.0.2.1", 9))
+    assert outside.tried == ["192.0.2.1"]
+    outside.tried.clear()
+
+
+def test_a_502_from_a_route_that_never_asks_plex_fails():
+    bad = httpx.Response(502, json={"error": "No.", "code": "bad_gateway"})
+    _check_answer("POST", "/api/plex/pin", "/api/plex/pin", bad, plex_asked=True)
+    with pytest.raises(AssertionError):
+        _check_answer("GET", "/api/search", "/api/search", bad, plex_asked=True)
 
 
 def test_the_checker_rejects_a_bad_answer():
