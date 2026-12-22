@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import json
 import signal
 import threading
 from collections.abc import Generator
@@ -19,6 +20,8 @@ from typing import Any
 
 import uvicorn
 from uvicorn.server import HANDLED_SIGNALS
+
+from plexiac.web import errors
 
 RETRY_AFTER_S = "5"
 
@@ -43,7 +46,7 @@ class Draining:
             await send(message)
 
         async def unavailable() -> None:
-            body = b'{"error": "Plexiac is shutting down. Try again in a moment."}'
+            body = json.dumps(errors.body(503, "Plexiac is shutting down. Try again in a moment.")).encode()
             await send({"type": "http.response.start", "status": 503,
                         "headers": [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
                                     (b"retry-after", RETRY_AFTER_S.encode()), (b"connection", b"close")]})

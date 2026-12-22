@@ -17,6 +17,7 @@ from plexiac.crawler.coverage import bucket_items, coverage
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.db import transaction
 from plexiac.index import timing
+from plexiac.web import errors
 from plexiac.web.params import Whole
 
 router = APIRouter()
@@ -25,8 +26,9 @@ router = APIRouter()
 class ApiError(Exception):
     """`field` names the input the message is about, so a form can put it next to that input."""
 
-    def __init__(self, status: int, message: str, field: str | None = None):
+    def __init__(self, status: int, message: str, field: str | None = None, *, code: str | None = None):
         self.status, self.message, self.field = status, message, field
+        self.body = errors.body(status, message, field, code=code)     # a code outside the closed set fails here
 
 
 def _con(request: Request) -> sqlite3.Connection:
@@ -83,7 +85,7 @@ def search(request: Request, q: str = "", prefix: bool = False, page: Whole = 1,
 def _item_row(con: sqlite3.Connection, item_id: int) -> sqlite3.Row:
     row = con.execute("SELECT * FROM item WHERE id = ? AND gone = 0", (item_id,)).fetchone()
     if row is None:
-        raise ApiError(404, "That title is gone. Search again.")
+        raise ApiError(404, "That title is gone. Search again.", code="title_gone")
     return row
 
 

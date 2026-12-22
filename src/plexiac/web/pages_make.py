@@ -273,7 +273,7 @@ async def editor_lines(request: Request, item: Whole, t: Whole | None = None, af
     try:
         return JSONResponse(await run_in_threadpool(work))
     except api.ApiError as e:
-        return JSONResponse({"error": e.message}, status_code=e.status)
+        return JSONResponse(e.body, status_code=e.status)
 
 
 # --- the old addresses ---------------------------------------------------------------------------------------------

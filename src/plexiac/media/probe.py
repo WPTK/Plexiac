@@ -59,12 +59,16 @@ def _ratio(text: str | None, default: float) -> float:
     return num / den if num > 0 and den > 0 else default
 
 
+class NoVideo(ValueError):
+    """The file has no video stream (audio only, or a cover picture alone)."""
+
+
 def facts_from_ffprobe(data: dict, *, path: str, fingerprint: str, fallback_duration_ms: int = 0) -> MediaFacts:
     """Turn ffprobe's JSON (`-show_streams -show_format`) into MediaFacts."""
     video = next((s for s in data.get("streams", [])
                   if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")), None)
     if video is None:
-        raise ValueError("the file has no video stream")
+        raise NoVideo("the file has no video stream")
     dv = next((d for d in video.get("side_data_list", []) if "dv_profile" in d), None)
     seconds = data.get("format", {}).get("duration") or video.get("duration")
     fps = _ratio(video.get("avg_frame_rate"), 0.0) or _ratio(video.get("r_frame_rate"), 0.0)

@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from plexiac import config, settings
+from plexiac.web import errors
 
 log = logging.getLogger(__name__)
 
@@ -245,7 +246,7 @@ class SecurityMiddleware:
 
     @staticmethod
     async def _refuse(scope: Scope, receive: Receive, send: Send, reason: str, nonce: str) -> None:
-        body = json.dumps({"error": reason}).encode()
+        body = json.dumps(errors.body(403, reason)).encode()
         await send({"type": "http.response.start", "status": 403, "headers": [
             (b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
             (b"content-security-policy", csp(nonce).encode()), (b"x-content-type-options", b"nosniff"),
@@ -259,7 +260,7 @@ class SecurityMiddleware:
         seen = "".join(c for c in seen[:80] if c.isprintable()) or "(none)"
         path = scope.get("path", "")
         if "/api/" in path[:len(scope.get("root_path", "")) + 5]:
-            body = json.dumps({"error": f"{HOST_REFUSAL} Host seen: {seen}.", "field": "host"}).encode()
+            body = json.dumps(errors.body(421, f"{HOST_REFUSAL} Host seen: {seen}.", "host")).encode()
             ctype = b"application/json"
         else:
             body = REFUSED_PAGE.format(message=html.escape(HOST_REFUSAL), seen=html.escape(seen)).encode()

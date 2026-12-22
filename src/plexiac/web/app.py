@@ -19,7 +19,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from plexiac import db, sysinfo
 from plexiac.config import Config
 from plexiac.crawler.worker import Crawler, Deps, default_client_factory, open_connection
-from plexiac.web import pages_admin, pages_make, pages_network, pages_saved, pages_search
+from plexiac.web import errors, pages_admin, pages_make, pages_network, pages_saved, pages_search
 from plexiac.web.api import ApiError, router
 from plexiac.web.api_media import router as media_router
 from plexiac.web.api_plex import router as plex_router
@@ -126,15 +126,14 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
 
     @app.exception_handler(ApiError)
     async def api_error(_: Request, e: ApiError) -> JSONResponse:
-        body = {"error": e.message, **({"field": e.field} if e.field else {})}
-        return JSONResponse(body, status_code=e.status)
+        return JSONResponse(e.body, status_code=e.status)
 
     @app.exception_handler(StarletteHTTPException)
     async def http_error(request: Request, e: StarletteHTTPException) -> Response:
         message = "There is nothing at this address." if e.status_code == 404 else str(e.detail)
         if wants_html(request):
             return error_page(request, e.status_code, message)
-        return JSONResponse({"error": message}, status_code=e.status_code)
+        return JSONResponse(errors.body(e.status_code, message), status_code=e.status_code)
 
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, e: RequestValidationError) -> Response:
@@ -142,7 +141,7 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         message = f"The value for '{where}' is not valid."
         if wants_html(request):
             return error_page(request, 422, message)
-        return JSONResponse({"error": message}, status_code=422)
+        return JSONResponse(errors.body(422, message), status_code=422)
 
     @app.exception_handler(Exception)
     async def crashed(request: Request, e: Exception) -> Response:
@@ -153,11 +152,24 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         if wants_html(request):
             response: Response = error_page(request, 500, message)
         else:
-            response = JSONResponse({"error": message}, status_code=500)
+            response = JSONResponse(errors.body(500, message), status_code=500)
         response.headers["content-security-policy"] = csp(csp_nonce(request))
         response.headers["x-content-type-options"] = "nosniff"
         response.headers["referrer-policy"] = "no-referrer"
         response.headers["cross-origin-resource-policy"] = "same-origin"
         return response
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(request: Request, e: sqlite3.OperationalError) -> Response:
+        """A full data folder is the owner's to fix and Plexiac keeps running, so say so plainly (507). Any other
+        database error is an unexpected one and goes on to `crashed`. Runs inside the security middleware, which adds
+        the headers."""
+        if e.sqlite_errorcode != sqlite3.SQLITE_FULL:
+            raise e
+        log.error("the data folder is full (%s %s)", request.method, request.url.path)
+        message = "The data folder is full. Free some space and try again; Plexiac keeps running."
+        if wants_html(request):
+            return error_page(request, 507, message)
+        return JSONResponse(errors.body(507, message), status_code=507)
 
     return app
