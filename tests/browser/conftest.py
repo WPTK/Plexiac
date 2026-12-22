@@ -12,6 +12,7 @@ import asyncio
 import contextlib
 import os
 import socket
+import sys
 import threading
 import time
 from collections.abc import Iterator
@@ -34,22 +35,17 @@ def engine_name() -> str:
     return (os.environ.get("PLEXIAC_BROWSER_ENGINE") or "chromium").strip().lower()
 
 
-_trace = None      # the run's configuration, when PLEXIAC_TEST_TRACE is set
-
-
 def pytest_configure(config):
-    global _trace
     config.addinivalue_line(
         "markers", "chromium_only(reason): depends on something Chromium-specific; skipped under another engine")
-    if os.environ.get("PLEXIAC_TEST_TRACE"):
-        _trace = config
 
 
 def pytest_runtest_logstart(nodeid):
-    """With PLEXIAC_TEST_TRACE set, one line as each test starts: the log of a run that hangs then names the test."""
-    reporter = _trace.pluginmanager.get_plugin("terminalreporter") if _trace is not None else None
-    if reporter is not None:
-        reporter.write_line(f"start {nodeid}")
+    """With PLEXIAC_TEST_TRACE set, one line as each test starts: the log of a run that hangs then names the test.
+    It writes to the process's own stderr, because an xdist worker has no terminal reporter; the worker id says which."""
+    if os.environ.get("PLEXIAC_TEST_TRACE"):
+        worker = os.environ.get("PYTEST_XDIST_WORKER", "main")
+        print(f"[{worker}] start {nodeid}", file=sys.__stderr__, flush=True)
 
 
 def pytest_collection_modifyitems(items):
@@ -87,25 +83,33 @@ def serve(data: Path, prepare=None) -> Iterator[str]:
     the setup check is forced to "done" by `demo.demo_app`, which only works on a directory `demo.build` made."""
     import uvicorn
 
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    app = demo.demo_app(data)
-    if prepare:
-        prepare(app)
+    # The listening socket is made here and handed to uvicorn, so the port is held from the moment it is chosen
+    # and several workers starting together can never be given the same one.
+    sock = socket.socket()
+    sock.bind(("127.0.0.1", 0))
+    sock.listen(128)
+    port = sock.getsockname()[1]
+    try:
+        app = demo.demo_app(data)
+        if prepare:
+            prepare(app)
+    except BaseException:
+        sock.close()
+        raise
     server = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    thread = threading.Thread(target=server.run, name="demo-server", daemon=True)
+    thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, name="demo-server", daemon=True)
     thread.start()
     deadline = time.monotonic() + 30
-    while not server.started:
-        if not thread.is_alive() or time.monotonic() > deadline:
-            raise RuntimeError("the demo server did not start")
-        time.sleep(0.05)
     try:
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                raise RuntimeError("the demo server did not start")
+            time.sleep(0.05)
         yield f"http://127.0.0.1:{port}"
     finally:
         server.should_exit = True
         thread.join(timeout=30)
+        sock.close()
 
 
 @pytest.fixture(scope="session")

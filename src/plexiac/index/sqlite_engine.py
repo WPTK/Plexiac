@@ -162,17 +162,32 @@ class SqliteTextIndex:
         if not stem:
             return False
         upper = stem[:-1] + chr(ord(stem[-1]) + 1)     # the first string after every term that starts with `stem`
-        return self.con.execute("SELECT 1 FROM temp.doc_terms WHERE term >= ? AND term < ? AND term != ? LIMIT 1",
-                                (stem, upper, textnorm.GAP)).fetchone() is not None
+        # The stored vocabulary first; a stem it lacks may still start a word newer than the last refresh.
+        for table in ("vocab", "temp.doc_terms"):
+            if self.con.execute(f"SELECT 1 FROM {table} WHERE term >= ? AND term < ? AND term != ? LIMIT 1",
+                                (stem, upper, textnorm.GAP)).fetchone():
+                return True
+        return False
 
     def has_term(self, term: str) -> bool:
         if term == textnorm.GAP:
             return False
-        return self.con.execute("SELECT 1 FROM temp.doc_terms WHERE term = ?", (term,)).fetchone() is not None
+        return self.term_docs(term) > 0
 
     def term_docs(self, term: str) -> int:
+        """Items the exact term occurs in, from the stored vocabulary table (see store.refresh_vocab).
+
+        Refresh rule: a count is as fresh as the last vocabulary refresh, which is at most 200 items behind while
+        the crawler runs and current when a pass ends. A word missing from the table is asked of the index itself,
+        so absent and brand-new words are exact (they have no or a short list of items to read). A count can lag
+        after items are removed; it only decides whether a word is rare or known and never changes which items match.
+        The vocabulary holds about 234,000 words on a large library, and reading a common word's list from the
+        index costs time in proportion to its length."""
         if term == textnorm.GAP:
             return 0
+        row = self.con.execute("SELECT docs FROM vocab WHERE term = ?", (term,)).fetchone()
+        if row:
+            return row[0]
         row = self.con.execute("SELECT doc FROM temp.doc_terms WHERE term = ?", (term,)).fetchone()
         return row[0] if row else 0
 
