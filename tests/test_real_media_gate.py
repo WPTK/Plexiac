@@ -917,9 +917,16 @@ def _jobs(db: Path, states: list[str]) -> None:
         con.close()
 
 
-def _gate_on(port: int, out: Path) -> dict:
-    code = rm.main([f"http://127.0.0.1:{port}", "--out", str(out), "--sample", "2", "--max-frames", "4", "--max-memes", "1",
-                    "--max-strips", "1", "--max-clips", "3"])
+# The plan's arithmetic for the demo (no 2160p title, so only a preview is kept back): with a sample of 2 and a cap of N
+# frames, 2 first thumbnails, then min(2, N - 2 - 1) warm thumbnails, then stills while used + 1 < N, then the preview.
+# N = 6 gives 2 thumbnails, 2 warm, 1 still, 1 preview; N = 4 gave no still, so the test no longer covered one.
+FULL_CAPS = ("--sample", "2", "--max-frames", "6", "--max-memes", "1", "--max-strips", "1", "--max-clips", "3")
+# The run that only shows the old notice fault needs no render: the smallest caps that still reach the notice check.
+NOTICE_ONLY_CAPS = ("--sample", "1", "--max-frames", "1", "--max-memes", "0", "--max-strips", "0", "--max-clips", "0")
+
+
+def _gate_on(port: int, out: Path, caps: tuple[str, ...] = FULL_CAPS) -> dict:
+    code = rm.main([f"http://127.0.0.1:{port}", "--out", str(out), *caps])
     card = json.loads((out / "scorecard.json").read_text(encoding="utf-8"))
     card["_code"] = code
     return card
@@ -951,7 +958,7 @@ def test_end_to_end_on_demo_data(tmp_path, monkeypatch):
         finished = _gate_on(port, tmp_path / "out2")
         # the old fault: the page counts every job, finished or not, as waiting
         monkeypatch.setattr(pages_search, "WAITING", "FROM job ")
-        faulty = _gate_on(port, tmp_path / "out3")
+        faulty = _gate_on(port, tmp_path / "out3", NOTICE_ONLY_CAPS)
         monkeypatch.undo()
     finally:
         server.should_exit = True
@@ -976,7 +983,8 @@ def test_end_to_end_on_demo_data(tmp_path, monkeypatch):
     assert by_["disabled_libraries_stay_out"]["status"] in ("na", "pass")      # the demo has no switched-off library
     assert by_["container_stable"]["status"] == "na"
     assert waiting["sample"] and waiting["strata"]["not_found"]       # a demo library has no 4K and no HDR
-    assert waiting["render_caps"]["used"]["frame"] <= 4
+    assert waiting["render_caps"]["used"]["frame"] <= 6
+    assert [f for f in waiting["frames"] if f["kind"] == "still" and f["status"] == 200]      # a still was taken
 
 
 def test_resolution_spellings_are_one_class():
