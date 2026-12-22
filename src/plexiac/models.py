@@ -8,6 +8,13 @@ FACETS = ("library", "kind", "show", "season", "decade", "year", "genre", "actor
           "studio", "resolution", "hdr", "watched", "sub_source", "title")
 MULTI_VALUED = frozenset({"genre", "actor", "director", "collection"})
 
+# The three optional ways to get text for a title with no usable subtitle track. A reader's name is also its job lane and
+# the `sub_source` of the text it makes. A title waiting for a reader keeps the state it had (what the person sees in
+# the coverage report) until the text exists; READER_STATE is that state, so a failed job or a rebuild can restore it.
+READER_SETTING = {"ocr": "read_pictures", "captions": "read_captions", "speech": "read_speech"}
+READER_STATE = {"ocr": "bitmap", "captions": "captions", "speech": "none"}
+READER_LANES = tuple(READER_SETTING)
+
 
 @dataclass(frozen=True)
 class Cue:
@@ -36,6 +43,7 @@ class TrackChoice:
     state: Literal["api", "embedded", "none", "bitmap", "captions", "foreign"]
     track: SubtitleTrack | None
     reason: str                      # one plain sentence, shown in the coverage report
+    reader: Literal["ocr", "captions", "speech"] | None = None   # the optional reader that can make text for this title
 
 
 @dataclass

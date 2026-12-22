@@ -1,0 +1,47 @@
+"""The ways the crawler gets a title's text, in one table.
+
+A reader takes a file on this machine and the track the sync recorded, and returns subtitle text as SRT bytes. Every way
+of reading therefore ends in the same parse, the same write and the same index. `READERS` holds the readers this
+version has; a lane (job kind) with no entry here has no way to run, so the crawler never claims its jobs and its
+setting cannot be switched on. The three optional readers (pictures, captions, speech) are added to the table, one
+each, by the steps that build them.
+"""
+from __future__ import annotations
+
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from plexiac.models import READER_SETTING
+
+# lane -> the setting that switches it on. The embedded lane keeps its older name; the others are in models.
+LANE_SETTING: dict[str, str] = {"embedded": "embedded_lane_enabled", **READER_SETTING}
+# These always take one job at a time, whatever the pace: each runs for minutes to hours on the processor.
+HEAVY = frozenset(READER_SETTING)
+
+
+@dataclass(frozen=True)
+class ReadOpts:
+    """What a read may use. `readrate` slows reading of the file while someone watches (times real time, None: as fast
+    as the disk allows). `threads` is how many the reader may use (one while reading is slowed). A reader starts its
+    child processes at low priority (`media.runner.spawn_low_priority`)."""
+    readrate: float | None
+    timeout_s: float
+    threads: int = 1
+
+
+Reader = Callable[[Any, Path, dict, ReadOpts], Awaitable[bytes]]     # (deps, file, the recorded track, opts) -> SRT bytes
+
+
+async def read_embedded(deps: Any, path: Path, track: dict, opts: ReadOpts) -> bytes:
+    return await deps.extract_embedded(path, track["index"], readrate=opts.readrate, timeout_s=opts.timeout_s)
+
+
+READERS: dict[str, Reader] = {"embedded": read_embedded}
+
+
+def readers_available() -> frozenset[str]:
+    """The optional readers (lane names) this version can run. Each step that builds a reader adds it to READERS, and it
+    shows here at once: the Settings switch is enabled and the crawler may claim the lane's jobs."""
+    return frozenset(lane for lane in READERS if lane in HEAVY)

@@ -10,6 +10,7 @@ import subprocess
 import sys
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from plexiac.media.admission import DEFAULT_BUDGET_MB, PROBE_MB, Admission
 
@@ -121,6 +122,15 @@ def _lower_priority(pid: int) -> None:
     if sys.platform != "win32":
         with contextlib.suppress(OSError, AttributeError):
             os.setpriority(os.PRIO_PROCESS, pid, 10)
+
+
+async def spawn_low_priority(*argv: str, low_priority: bool = True, **kwargs: Any) -> asyncio.subprocess.Process:
+    """Start a child process below normal priority. The one place a process is started and deprioritised: the FFmpeg
+    runner uses it, and so does every reader of the crawler that starts a child of its own."""
+    proc = await asyncio.create_subprocess_exec(*argv, **kwargs, **_process_kwargs(low_priority))
+    if low_priority:
+        _lower_priority(proc.pid)
+    return proc
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:
@@ -252,11 +262,9 @@ class Runner:
 
     async def _spawn(self, flight: _Flight, cmd: list[str], args: list[str], timeout_s: float,
                      capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None) -> bytes:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await spawn_low_priority(
             *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
-            stderr=subprocess.PIPE, **_process_kwargs(low_priority))
-        if low_priority:
-            _lower_priority(proc.pid)
+            stderr=subprocess.PIPE, low_priority=low_priority)
         if on_start is not None:
             with contextlib.suppress(Exception):      # a faulty observer must not fail the render
                 on_start(proc.pid)
