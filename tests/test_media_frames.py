@@ -432,6 +432,39 @@ async def test_dv5_without_a_signalled_transfer_is_rendered_by_one_job_not_two(t
     assert not any("zscale" in " ".join(a) for a in runner.started)
 
 
+async def test_a_failed_selftest_leaves_every_request_on_the_plain_path_with_one_start_each(tmp_path, sources) -> None:
+    """The start-up self-test fails (no Vulkan device): the context keeps dv5_placebo False, and every Dolby Vision
+    still after it is one FFmpeg start with no device options, no libplacebo and no second self-test."""
+    import types
+
+    from plexiac.web import media_wiring
+    class WritesFrame(CountingRunner):
+        async def probe_json(self, args, **kwargs):
+            return {"streams": [{"codec_type": "video", "codec_name": "hevc", "width": 640, "height": 360,
+                                 "avg_frame_rate": "25/1", "color_transfer": "smpte2084",
+                                 "side_data_list": [{"dv_profile": 5}]}], "format": {"duration": "12"}}
+
+        async def run(self, args, **kwargs):               # no FFmpeg: the command is what is under test
+            if "-frames:v" in args:
+                self.started.append(args)
+                Image.new("RGB", (178, 100)).save(args[-1], "JPEG")
+                return b""
+            return await super().run(args, **kwargs)
+
+    runner = WritesFrame(workers=2)
+    ctx, item = make_ctx(tmp_path, sources["h264"], runner=runner)
+    app = types.SimpleNamespace(state=types.SimpleNamespace(media=ctx))
+    await media_wiring._probe_vulkan(app, FailingPlaceboRunner(workers=1))
+    assert app.state.media.dv5_placebo is False and app.state.media is ctx
+    assert (await facts_of(ctx, item)).hdr == "DV5"
+    runner.started.clear()
+    for t_ms in (1000, 2000, 3000):
+        assert (await frames.still(ctx, item, t_ms, height=100)).approximate_colour is True
+    assert len(runner.started) == 3
+    flat = [" ".join(a) for a in runner.started]
+    assert not any("-init_hw_device" in a or "libplacebo" in a or "lavfi" in a for a in flat)
+
+
 class WeighingRunner(Runner):
     """Records the memory weight and the arguments of every start."""
 

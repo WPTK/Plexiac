@@ -185,7 +185,8 @@ def still_cmd(f, t_ms, out: str, *, height, crop, accurate=True, tonemap="hable"
   decided once at startup by `media/selftest.py` (`async def dv5_placebo_usable(runner) -> bool`: a one-frame
   libplacebo render of a generated source with a short timeout; any failure means False) and stored on the context as
   `dv5_placebo`; the Status page shows which path is in use. A render through the filter is estimated with
-  `admission.PLACEBO_MB` in place of `TONEMAP_MB` (a 2160p frame peaked near 600 MB, so it is admitted nearly alone).
+  `admission.PLACEBO_MB_PER_MPIXEL` (scaled by frame size) in place of `TONEMAP_MB`; a 2160p frame peaked near 600 MB, so
+  that size is raised to the whole budget and runs alone, which keeps it under the container gate's FFmpeg limit.
   `frames.py` and `clip.py` own the retry; a render without the filter is approximate.
 - The functions are pure: same inputs, same argument list. Table-test them.
 
