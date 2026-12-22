@@ -21,11 +21,12 @@ from test_crawler_worker import make, running, states, until
 RATE = speech.SAMPLE_RATE
 
 
-def wav(seconds: float) -> bytes:
-    """A WAV as FFmpeg writes it to a pipe: the data length is not known, so the header says so."""
+def wav(seconds: float, tags: int = 0) -> bytes:
+    """A WAV as FFmpeg writes it to a pipe: the data length is not known, so the header says so. `tags` is the size of
+    the metadata (LIST) chunk FFmpeg copies from the file's own tags."""
     n = int(seconds * RATE) * 2
     header = (b"RIFF" + struct.pack("<I", 0xFFFFFFFF) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, RATE, RATE * 2, 2, 16)
-              + b"LIST" + struct.pack("<I", 4) + b"INFO" + b"data" + struct.pack("<I", 0xFFFFFFFF))
+              + b"LIST" + struct.pack("<I", 4 + tags) + b"INFO" + bytes(tags) + b"data" + struct.pack("<I", 0xFFFFFFFF))
     return header + bytes(n)
 
 
@@ -139,8 +140,49 @@ async def test_the_reader_needs_the_audio_stream_the_sync_recorded():
         await speech.read_speech(None, Path("/m/a.mkv"), {"audio_index": None}, opts())
 
 
-def test_the_reader_is_in_the_table_and_the_switch_can_be_turned_on():
+def test_the_reader_is_in_the_table_and_the_switch_can_be_turned_on(monkeypatch):
+    monkeypatch.setattr(speech, "installed", lambda: True)
     assert readers.READERS["speech"] is speech.read_speech and "speech" in readers.readers_available()
+
+
+def test_the_switch_reads_not_in_this_version_when_the_program_or_a_model_is_missing(con, monkeypatch):
+    monkeypatch.setattr(speech, "installed", lambda: False)
+    assert "speech" not in readers.readers_available()
+    with pytest.raises(ValueError, match="cannot read titles this way yet"):
+        settings.set(con, "read_speech", True)
+
+
+def test_installed_needs_the_program_and_both_models(tmp_path, monkeypatch):
+    files = [tmp_path / n for n in ("program", "model", "vad")]
+    for name, f in zip(("PROGRAM", "MODEL", "VAD_MODEL"), files, strict=True):
+        monkeypatch.setattr(speech, name, str(f))
+    assert not speech.installed()
+    for f in files:
+        f.write_bytes(b"x")
+    assert speech.installed()
+    files[2].unlink()
+    assert not speech.installed()
+
+
+@pytest.mark.parametrize("tags", [0, 4, 600, 5000])
+def test_a_wav_with_long_metadata_still_counts_its_samples(tags):
+    assert speech.wav_samples(wav(3, tags)) == 3 * RATE
+
+
+async def test_a_title_with_long_metadata_is_read_not_called_silent():
+    class Tagged(Fake):
+        async def __call__(self, argv, stdin, timeout_s):
+            code, out, err = await Fake.__call__(self, argv, stdin, timeout_s)
+            return code, (wav(5, 600) if argv[0] != speech.PROGRAM else out), err
+
+    tagged = Tagged([5], ["[00:00:01.000 --> 00:00:02.000]   Heard.\n"])
+    srt = await go(tagged)
+    assert cues_of(srt) and len(tagged.of("program")) == 1
+
+
+async def test_output_the_reader_cannot_parse_is_an_error_not_silence():
+    with pytest.raises(speech.SpeechError, match="unexpected"):
+        await go(Fake([30], ["Hello there, no timestamps.\n"]))
 
 
 async def test_every_process_the_reader_starts_goes_through_the_low_priority_helper(monkeypatch):
@@ -238,7 +280,7 @@ async def test_a_title_with_only_music_keeps_its_label_and_is_not_read_again(con
 
 # ---- the real program (container job only) -----------------------------------------------------------------------
 
-real = pytest.mark.skipif(not (Path(speech.PROGRAM).is_file() and Path(speech.MODEL).is_file() and shutil.which("ffmpeg")),
+real = pytest.mark.skipif(not (speech.installed() and shutil.which("ffmpeg")),
                           reason="the speech program and its models are only in the built image")
 
 

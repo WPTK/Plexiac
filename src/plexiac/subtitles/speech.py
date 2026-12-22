@@ -44,6 +44,12 @@ class SpeechError(RuntimeError):
     """FFmpeg or the speech program is missing or failed."""
 
 
+def installed() -> bool:
+    """Whether the program and both model files are in this install. The Settings switch reads this, so a version
+    without them shows 'not in this version yet' instead of failing every job."""
+    return all(Path(p).is_file() for p in (PROGRAM, MODEL, VAD_MODEL))
+
+
 def audio_command(ffmpeg: str, path: Path, audio_index: int, start_s: int, readrate: float | None) -> list[str]:
     """One piece of the audio as WAV on stdout. The media is only an input. Seek options come before the thread count."""
     rate = ["-readrate", str(readrate)] if readrate is not None else []
@@ -71,9 +77,15 @@ async def run_process(argv: list[str], stdin: bytes | None, timeout_s: float) ->
 
 
 def wav_samples(wav: bytes) -> int:
-    """How many samples a WAV from a pipe holds: what follows the `data` chunk header (its length field is unknown)."""
-    at = wav.find(b"data", 0, 512)
-    return 0 if at < 0 else max(0, len(wav) - at - 8) // 2
+    """How many samples a WAV from a pipe holds: what follows the `data` chunk header (its length field is unknown).
+    The chunks are walked, because FFmpeg copies the file's own tags into a LIST chunk of any size before the data."""
+    at = 12                                   # after "RIFF", the size and "WAVE"
+    while at + 8 <= len(wav):
+        size = int.from_bytes(wav[at + 4:at + 8], "little")
+        if wav[at:at + 4] == b"data":
+            return max(0, len(wav) - at - 8) // 2
+        at += 8 + size + (size & 1)           # chunks are padded to an even length
+    return 0
 
 
 _LINE = re.compile(r"\[(\d+):(\d\d):(\d\d)[.,](\d{3}) --> (\d+):(\d\d):(\d\d)[.,](\d{3})\]\s*(.*)")
@@ -133,7 +145,11 @@ async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run =
         del wav
         if code != 0:
             raise SpeechError(f"the speech program exited with {code}: {_tail(err, path)}")
-        cues += [(a + start * 1000, b + start * 1000, t) for a, b, t in cues_from_output(out.decode("utf-8", "replace"))]
+        text = out.decode("utf-8", "replace")
+        found = cues_from_output(text)
+        if text.strip() and not any(_LINE.match(ln.strip()) for ln in text.splitlines()):
+            raise SpeechError("the speech program printed output in an unexpected form")   # never read as silence
+        cues += [(a + start * 1000, b + start * 1000, t) for a, b, t in found]
         if samples < (PIECE_S - 1) * SAMPLE_RATE:         # a short piece is the last one
             break
         start += PIECE_S
@@ -152,7 +168,7 @@ async def read_speech(deps: Any, path: Path, track: dict, opts: ReadOpts) -> byt
     audio_index = track.get("audio_index")
     if not isinstance(audio_index, int):
         raise SpeechError("no English audio stream was recorded for this title")
-    for needed in (PROGRAM, MODEL, VAD_MODEL):
-        if not Path(needed).is_file():
-            raise SpeechError("the speech program is not part of this install")
     return await transcribe(path, audio_index, opts)
+
+
+read_speech.installed = lambda: installed()         # type: ignore[attr-defined]  (the table in crawler/readers.py reads it)

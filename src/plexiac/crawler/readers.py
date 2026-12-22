@@ -58,4 +58,4 @@ READERS: dict[str, Reader] = {"embedded": read_embedded, "speech": read_speech}
 def readers_available() -> frozenset[str]:
     """The optional readers (lane names) this version can run. Each step that builds a reader adds it to READERS, and it
     shows here at once: the Settings switch is enabled and the crawler may claim the lane's jobs."""
-    return frozenset(lane for lane in READERS if lane in HEAVY)
+    return frozenset(lane for lane, reader in READERS.items() if lane in HEAVY and getattr(reader, "installed", lambda: True)())
