@@ -30,6 +30,8 @@ plus a "Maintenance" section for upkeep that users do not see.
   records the most processes the container used and has a budget for it.
 - Tests upgrade every earlier database version with data and pin the released database steps.
 - The browser tests in CI run four files at a time, and each test server holds its port from the moment it is chosen.
+- The browser tests wait for the page to change before they read it, everywhere: 43 places read too early once the
+  files ran side by side. A console error now names the request that failed.
 
 ## 2026.12.21.0135ec44d2ba (2026-12-21)
 
