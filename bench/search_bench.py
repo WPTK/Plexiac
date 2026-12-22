@@ -36,10 +36,12 @@ import numpy as np
 
 from plexiac import db, settings, textnorm
 from plexiac.index import store
+from plexiac.index.engine import Stop
 from plexiac.index.search import Searcher
 from plexiac.index.speller import Speller, candidates
 from plexiac.index.sqlite_engine import SqliteTextIndex
 from plexiac.models import Cue
+from plexiac.web.threads import ThreadConnections
 
 STAGES = ("match", "rank", "facets", "locate", "total")
 BATCH = 100        # items per transaction while building; the crawler uses one per item (shortcut: faster build)
@@ -360,12 +362,33 @@ def stats(values: list[float]) -> dict[str, float]:
     return {"p50": float(np.percentile(a, 50)), "p95": float(np.percentile(a, 95)), "max": float(a.max())}
 
 
-def run_queries(data_dir: Path) -> dict:
-    """Runs in a fresh process: the first search here is a cold start (facets and vocabulary not yet loaded)."""
-    con = db.connect(data_dir / "plexiac.db")
+def record(by_class: dict, total: Counter, empty: Counter, cls: str, r) -> None:
+    c = by_class.setdefault(cls, {s: [] for s in STAGES})
+    for s in STAGES:
+        c[s].append(r.timings_ms[s])
+    total[cls] += 1
+    empty[cls] += r.total_items == 0
+
+
+def run_queries(data_dir: Path, warm_common: int = 0) -> dict:
+    """Runs in a fresh process: the first search here is a cold start (facets and vocabulary not yet loaded).
+    With `warm_common` the searcher pins the matches of that many commonest words first, as the app does after a quiet
+    index change; `warm_common_s` is how long that took (one background thread)."""
+    path = data_dir / "plexiac.db"
+    con = db.connect(path)
     gap_ms = settings.get(con, "scene_gap_ms")
     engine = SqliteTextIndex(con)
-    searcher = Searcher(con, engine)
+    warm_s = None
+    if warm_common:
+        readers = ThreadConnections(lambda: db.connect(path, readonly=True))
+        searcher = Searcher(con, engine, connections=readers.get, engine_factory=SqliteTextIndex,
+                            warm_common=warm_common, warm_quiet_s=0.0)
+        t0 = time.perf_counter()
+        searcher.warm()
+        searcher.wait_warm(600)
+        warm_s = time.perf_counter() - t0
+    else:
+        searcher = Searcher(con, engine)
     # shortcut: the first query is a fixed word, not drawn from the data; fine for a cold-start number
     t0 = time.perf_counter()
     first = searcher.search("the", {})
@@ -379,19 +402,20 @@ def run_queries(data_dir: Path) -> dict:
     empty: Counter[str] = Counter()
     total: Counter[str] = Counter()
     worst_suggest_ms = 0.0
+    bounded = Searcher(con, engine)
+    bounded.warm()
     for q in queries:
         r = searcher.search(q["q"], q["filters"], prefix=q["prefix"])
-        c = by_class.setdefault(q["cls"], {s: [] for s in STAGES})
-        for s in STAGES:
-            c[s].append(r.timings_ms[s])
-        total[q["cls"]] += 1
-        empty[q["cls"]] += r.total_items == 0
+        record(by_class, total, empty, q["cls"], r)
         if q["cls"] == "typo":
             t0 = time.perf_counter()
             list(candidates(textnorm.words(q["q"]), engine, speller))
             worst_suggest_ms = max(worst_suggest_ms, (time.perf_counter() - t0) * 1000)
+        if q["cls"] == "near_common":      # the same question with the submitted budget, on a searcher with no cached match
+            record(by_class, total, empty, "near_common_submitted",
+                   bounded.search(q["q"], q["filters"], prefix=q["prefix"], stop=Stop.submitted()))
     con.close()
-    return {"cold_first_query_ms": cold_first_ms, "speller_load_ms": speller_load_ms,
+    return {"warm_common_s": warm_s, "cold_first_query_ms": cold_first_ms, "speller_load_ms": speller_load_ms,
             "worst_suggestion_ms": worst_suggest_ms, "peak_rss_mb_search": peak_rss_mb(),
             "classes": {cls: {"n": total[cls], "empty": empty[cls], "stages": {s: stats(v[s]) for s in STAGES}}
                         for cls, v in by_class.items()}}
@@ -418,6 +442,7 @@ def markdown(result: dict) -> str:
               f"| peak RSS, build | {b['peak_rss_mb_build']} MB |",
               f"| peak RSS, search | {q['peak_rss_mb_search']} MB |",
               f"| cold first query | {q['cold_first_query_ms']:.1f} ms |",
+              *([f"| common words warmed in advance | {q['warm_common_s']:.2f} s |"] if q.get("warm_common_s") else []),
               f"| speller load | {q['speller_load_ms']:.1f} ms |",
               f"| worst suggestion | {q['worst_suggestion_ms']:.1f} ms |",
               "| queries with no result | " + ", ".join(f"{k} {c['empty']}/{c['n']}" for k, c in q["classes"].items()) + " |"]
@@ -434,11 +459,13 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--json", type=Path, help="also write the result as JSON")
     p.add_argument("--md", type=Path, help="also write the Markdown table to this file")
     p.add_argument("--seed", type=int, default=SEED)
+    p.add_argument("--warm-common", type=int, default=0, metavar="N",
+                   help="pin the matches of the N commonest words before the queries, as the app does (0 = off)")
     p.add_argument("--query-only", action="store_true", help=argparse.SUPPRESS)   # the fresh-process half
     args = p.parse_args(argv)
 
     if args.query_only:
-        print(json.dumps(run_queries(args.data_dir)))
+        print(json.dumps(run_queries(args.data_dir, args.warm_common)))
         return 0
     if args.synthetic is None and args.corpus is None:
         p.error("give --synthetic N or --corpus PATH")
@@ -450,7 +477,8 @@ def main(argv: list[str] | None = None) -> int:
     items = synthetic_items(args.synthetic, args.seed) if args.synthetic is not None \
         else corpus_items(args.corpus, args.limit, args.seed)
     built = build(data_dir, items, settings.DEFAULTS["scene_gap_ms"])
-    done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--query-only", "--data-dir", str(data_dir)],
+    done = subprocess.run([sys.executable, str(Path(__file__).resolve()), "--query-only", "--data-dir", str(data_dir),
+                           "--warm-common", str(args.warm_common)],
                           capture_output=True, text=True, check=False)
     if done.returncode != 0:
         print(done.stderr, file=sys.stderr)

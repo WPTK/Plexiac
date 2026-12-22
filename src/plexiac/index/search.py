@@ -15,9 +15,10 @@ import numpy as np
 from .. import settings, textnorm
 from ..models import Hit, SearchResult
 from . import locator
-from .engine import Stop, TextIndex
+from .engine import Stop, TextIndex, was_interrupted
 from .facets import ItemFacets
 from .speller import Speller, candidates, did_you_mean
+from .sqlite_engine import STOP_CHECK_STEPS
 from .store import vocab_generation
 
 K1 = 1.2
@@ -62,7 +63,8 @@ class Searcher:
 
     def __init__(self, con: sqlite3.Connection, engine: TextIndex, *, clock: Callable[[], float] = time.monotonic,
                  connections: Callable[[], sqlite3.Connection] | None = None,
-                 engine_factory: Callable[[sqlite3.Connection], TextIndex] | None = None):
+                 engine_factory: Callable[[sqlite3.Connection], TextIndex] | None = None,
+                 warm_common: int = 0, warm_quiet_s: float = 5.0):
         self._con, self._engine = con, engine
         self._connections, self._engine_factory = connections, engine_factory
         self._local = threading.local()
@@ -80,6 +82,16 @@ class Searcher:
         self._reload_idle.set()
         self._reload_wake = threading.Event()
         self._reload_thread: threading.Thread | None = None
+        # Matches of the `warm_common` commonest words, computed in the background after a quiet index change and kept
+        # apart from the 64-entry cache so typing cannot push them out. Needs `connections` and `engine_factory`.
+        self._warm_common, self._warm_quiet_s = warm_common, warm_quiet_s
+        self._pinned: dict[tuple, _Match] = {}
+        self._last_search = float("-inf")       # time.monotonic() of the latest search request
+        self._closing = threading.Event()
+        self._warm_idle = threading.Event()
+        self._warm_idle.set()
+        self._warm_wake = threading.Event()
+        self._warm_thread: threading.Thread | None = None
 
     @property
     def con(self) -> sqlite3.Connection:
@@ -108,6 +120,7 @@ class Searcher:
         from the table already loaded (an item the old table does not know is dropped from the match). Two cases
         still load on the spot: no connection factory, and an empty table, because answering from it would say
         "nothing found" for the first search after the first sync."""
+        self._last_search = time.monotonic()
         with self._lock:
             now = self._clock()
             if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
@@ -119,6 +132,7 @@ class Searcher:
                 self._facets = ItemFacets.load(self.con)
                 self._drop_matches()
                 self._generation = generation
+                self._request_warm()
             elif changed and not self._reloading:
                 self._reloading = True
                 self._reload_idle.clear()
@@ -146,6 +160,7 @@ class Searcher:
                     self._facets = facets
                     self._drop_matches()
                     self._generation = generation
+                    self._request_warm()
             finally:
                 with self._lock:
                     self._reloading = False
@@ -158,13 +173,113 @@ class Searcher:
     def _drop_matches(self) -> None:
         """Forget every cached match. Call with `_lock` held."""
         self._cache.clear()
+        self._pinned.clear()
         self._epoch += 1
+
+    def _request_warm(self) -> None:
+        """Ask for a warm-up pass of the commonest words (call with `_lock` held, after `_drop_matches`)."""
+        if not self._warm_common or self._connections is None or self._engine_factory is None \
+                or self._closing.is_set():
+            return
+        self._warm_idle.clear()
+        if self._warm_thread is None or not self._warm_thread.is_alive():
+            self._warm_thread = threading.Thread(target=self._warm_loop, name="common-warm", daemon=True)
+            self._warm_thread.start()
+        self._warm_wake.set()
+
+    def wait_warm(self, timeout: float) -> bool:
+        """Wait until no warm-up pass is queued or running; False on timeout."""
+        return self._warm_idle.wait(timeout)
+
+    def close(self) -> None:
+        """Stop the warm-up thread (before the read connections are closed)."""
+        self._closing.set()
+        self._warm_wake.set()
+        thread = self._warm_thread
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(10)
+        self._warm_idle.set()
+
+    def _warm_loop(self) -> None:
+        while True:
+            self._warm_wake.wait()
+            if self._closing.is_set():
+                return
+            self._warm_wake.clear()
+            try:
+                self._warm_pass()
+            except Exception:
+                log.exception("Warming the commonest words failed; the first search for each is slower")
+            finally:
+                if not self._warm_wake.is_set():
+                    self._warm_idle.set()
+
+    def _quiet(self) -> bool:
+        """Wait until no search arrived for `warm_quiet_s`; False when the searcher is closing."""
+        while not self._closing.is_set():
+            idle = time.monotonic() - self._last_search
+            if idle >= self._warm_quiet_s:
+                return True
+            self._closing.wait(self._warm_quiet_s - idle)
+        return False
+
+    def _warm_pass(self) -> None:
+        """Match the commonest words once and pin the answers. Reads only, on a read connection, so it never holds the
+        write lock. It starts when the index generation did not move for `warm_quiet_s`, and before each word it
+        waits until no search arrived for that long. A word's match is abandoned, by a progress handler on this
+        pass's own connection, when a search arrives or the searcher closes, and is retried once it is quiet again,
+        so a search never waits for the pass. A pass made stale by an index change stores nothing; the reload that
+        follows asks for a new one. A vocabulary refresh alone starts no pass: the commonest words rarely change
+        between refreshes, and a pinned match whose key carries an old vocabulary generation is simply never used."""
+        con = self._connections()
+        engine = self._engine_factory(con)
+        while True:
+            generation = settings.generation(con)
+            if self._closing.wait(self._warm_quiet_s):
+                return
+            if settings.generation(con) == generation:
+                break
+        with self._lock:
+            if generation != self._generation:
+                return
+            epoch = self._epoch
+        terms = [r[0] for r in con.execute("SELECT term FROM vocab ORDER BY docs DESC LIMIT ?", (self._warm_common,))]
+        near_distance = settings.get(con, "near_distance")
+        vocab_gen = vocab_generation(con)
+        for term in terms:
+            while True:
+                if not self._quiet():
+                    return
+                with self._lock:
+                    if epoch != self._epoch:
+                        return
+                started = time.monotonic()
+                con.set_progress_handler(lambda since=started: self._closing.is_set() or self._last_search > since,
+                                         STOP_CHECK_STEPS)
+                try:
+                    ids, counts = engine.match_phrase([term], False)
+                    break
+                except sqlite3.OperationalError as e:
+                    if not was_interrupted(e):
+                        raise
+                finally:
+                    con.set_progress_handler(None, 0)
+            if not len(ids):
+                continue
+            match = _Match("exact", [term], ids, counts)
+            with self._lock:
+                if epoch != self._epoch:
+                    return
+                for exact in (False, True):         # a found word is answered the same with or without `exact`
+                    self._pinned[((term,), False, near_distance, vocab_gen, exact)] = match
 
     def _cached(self, key: tuple, compute: Callable[[], _Match]) -> _Match:
         """The cached match for `key`, or a new one. A match is kept only when the cache was not dropped while it
         was being computed (one made from the index as it was before a swap must not outlive the swap) and only when
         it is complete (an answer cut short by a time limit belongs to that request, not to the next one)."""
         with self._lock:
+            if key in self._pinned:
+                return self._pinned[key]
             if key in self._cache:
                 self._cache.move_to_end(key)
                 return self._cache[key]
@@ -258,7 +373,8 @@ class Searcher:
         """What the filter sheet lists: every title (a show, or a film with its year) that has a matching line, with
         how many lines match (how many titles when the match is a near one, which has no line count). Other filters
         apply, but the kind and the title filters do not, so the sheet can offer the other choices. Returns
-        {"unit": "lines" | "titles", "titles": [{"value", "kind", "lines"}, ...], "totals": {"all", "movie", "episode"}}."""
+        {"unit": "lines" | "titles", "titles": [{"value", "kind", "lines"}, ...], "totals": {"all", "movie", "episode"},
+        "incomplete": the near search was cut short, so titles may be missing}."""
         facets = self._refresh()
         match, matched, _score, occurrences = self._match_rows(facets, self._words(text), prefix, exact, stop)
         others = facets.mask({k: v for k, v in filters.items() if k not in ("title", "kind")})
@@ -274,21 +390,23 @@ class Searcher:
             totals[kind] = sum(e["lines"] for e in entries if e["kind"] == kind)
         return {"unit": "lines" if counted else "titles",
                 "titles": entries[:TITLE_LIST_MAX], "totals": totals,
-                "cut": len(entries) > TITLE_LIST_MAX, "chosen_lines": chosen_lines, "limit": TITLE_LIST_MAX}
+                "cut": len(entries) > TITLE_LIST_MAX, "chosen_lines": chosen_lines, "limit": TITLE_LIST_MAX,
+                "incomplete": match.incomplete}
 
     def lines(self, text: str, item_id: int, *, prefix: bool = False, exact: bool = False, limit: int = 36,
               stop: Stop | None = None) -> dict:
-        """Every matching line of one item, the first `limit`: {"mode", "used_text", "total", "lines": [Occurrence]}.
+        """Every matching line of one item, the first `limit`: {"mode", "used_text", "total", "lines": [Occurrence],
+        "incomplete"}.
         The words are resolved exactly as for a search, so the lines are the ones the title's cell counted."""
         self._refresh()
         words = self._words(text)
-        out = {"mode": "none", "used_text": "", "total": 0, "lines": []}
+        out = {"mode": "none", "used_text": "", "total": 0, "lines": [], "incomplete": False}
         if not words:
             return out
         near_distance = settings.get(self.con, "near_distance")
         match = self._resolve(words, prefix, near_distance, exact, stop)
         if match.mode == "none":
-            return out
+            return {**out, "incomplete": match.incomplete}
         max_span = settings.get(self.con, "max_cue_span")
         if match.mode == "near":
             total, found = locator.locate_near(self.con, item_id, match.words, near_distance, limit=limit)
@@ -298,7 +416,8 @@ class Searcher:
             if not found:
                 total, found = locator.locate(self.con, item_id, match.words, prefix=match.prefix, max_span=None,
                                               limit=limit)
-        return {"mode": match.mode, "used_text": " ".join(match.words), "total": total, "lines": found}
+        return {"mode": match.mode, "used_text": " ".join(match.words), "total": total, "lines": found,
+                "incomplete": match.incomplete}
 
     def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False, page: int = 1,
                page_size: int = 20, more_per_item: int = 10, exact: bool = False,
