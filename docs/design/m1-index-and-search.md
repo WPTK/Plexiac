@@ -362,6 +362,7 @@ call carries everything the search page draws; the page never makes a second cal
   "used_text": "dont know",     // the words that were searched (after correction)
   "corrected": [],              // [{"from": "typed", "to": "searched"}] when mode is "corrected"
   "truncated": false,           // the query was longer than 200 characters or 32 words and was cut (at a space)
+  "incomplete": false,          // the words-close-together search hit its time limit (2 s here): some matches may be missing
   "suggestion": null,           // or {"text": "definitely not", "changes": [{"from": "definately", "to": "definitely"}],
                                 //     "total_items": 60}: a query that finds more items than the typed one (same
                                 //     filters); the typed query's results above are never changed by it
