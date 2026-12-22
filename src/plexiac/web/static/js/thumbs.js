@@ -12,6 +12,8 @@ let settled = false;                 // no swap of the results for SETTLE_MS
 let settleTimer = 0;
 const queue = [];                    // images waiting for a slot
 const running = new Map();           // img -> AbortController
+const urls = new WeakMap();          // img -> the temporary address it shows
+const reading = new WeakSet();       // pictures the browser has not finished reading yet
 
 const observer = "IntersectionObserver" in window
   ? new IntersectionObserver((entries) => {
@@ -46,11 +48,11 @@ async function load(img) {
     const blob = await fetchBlob(img.dataset.src, { signal: controller.signal, retries: 3 });
     if (!img.isConnected) return;
     const url = URL.createObjectURL(blob);
-    // The address is given back when the browser has finished reading it, never before: the picture may leave the page
-    // while it is still being read, and withdrawing the address then is a failed load (WebKit says so in the console).
-    const release = () => URL.revokeObjectURL(url);
-    img.addEventListener("load", release, { once: true });
-    img.addEventListener("error", release, { once: true });
+    urls.set(img, url);
+    reading.add(img);
+    const read = () => { reading.delete(img); if (!img.isConnected) release(img); };
+    img.addEventListener("load", read, { once: true });
+    img.addEventListener("error", read, { once: true });
     img.src = url;
     delete img.dataset.src;
   } catch {
@@ -59,6 +61,16 @@ async function load(img) {
     running.delete(img);
     pump();
   }
+}
+
+// A picture's temporary address lives as long as the picture is on the page, so that opening or saving the picture
+// from the browser's own menu works, and is given back once the picture has left AND the browser has finished reading
+// it: withdrawing an address that is still being read is a failed load (WebKit says so in the console).
+function release(img) {
+  const url = urls.get(img);
+  if (!url) return;
+  urls.delete(img);
+  URL.revokeObjectURL(url);
 }
 
 function scan(root) {
@@ -79,6 +91,7 @@ function dropped(root) {
     const waiting = queue.indexOf(img);
     if (waiting >= 0) queue.splice(waiting, 1);
     running.get(img)?.abort();
+    if (!reading.has(img)) release(img);
   }
 }
 
