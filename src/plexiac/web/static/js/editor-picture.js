@@ -5,6 +5,7 @@
 // stands in for the picture; the exact one is asked for on release.
 
 import { cancel, fetchBlob } from "./net.js";
+import { busy } from "./ui.js";
 
 const DEBOUNCE_MS = 150;
 
@@ -38,6 +39,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
       shown = number;
       if (fail.contains(document.activeElement)) document.getElementById("caption")?.focus({ preventScroll: true });
       fail.hidden = true;
+      busy(figure, false);
       onChange?.(blob);
       firstDone();
       settle(null, blob);
@@ -45,6 +47,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
       if (error.aborted || number !== latest) return;
       failed = number;
       fail.hidden = false;
+      busy(figure, false);
       firstDone();
       settle(error);
     }
@@ -55,6 +58,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
     request(request, { now = false } = {}) {
       last = request;
       const number = ++latest;
+      busy(figure, true);
       clearTimeout(timer);
       if (now) run(number, request);
       else timer = setTimeout(() => run(number, request), DEBOUNCE_MS);
@@ -64,6 +68,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange }) {
       clearTimeout(timer);
       latest++;
       cancel("render");
+      busy(figure, true);
       if (img.getAttribute("src") !== url) img.src = url;
     },
     retry() { if (last) this.request(last, { now: true }); },
