@@ -42,6 +42,8 @@ build/
 .hypothesis/
 soak-out/
 fuzz-out/
+audit-out/
+browser-pass/
 
 # Other toolchains
 node_modules/
