@@ -255,7 +255,8 @@ def test_n_lines_opens_that_title_with_a_chip_that_removes_it(page_wide, wall_ap
     assert page.locator("#wall .hit").count() > 1
     page.go_back()
     page.wait_for_function("() => new URL(location.href).searchParams.has('item')")
-    assert page.locator("#wall .hit").count() == n
+    expect(page.locator("#wall .hit")).to_have_count(n)             # Back reloads the page: the address comes first
+    expect(page.locator(".chips .chip")).to_have_count(1)
     shot(page, "search-lines-wide")
 
 
@@ -298,6 +299,7 @@ def test_show_more_appends_the_next_page_and_shows_the_count(page_wide, wall_app
     expect(page.locator(".more .count")).to_have_text("10 of 17")
     page.wait_for_function("() => document.activeElement === document.querySelectorAll('#wall .hit')[5].querySelector('a.go')")
     page.get_by_role("link", name="Show more").click()
+    expect(page.locator("#wall .hit")).to_have_count(15)            # the link is the new one only when the answer is in
     page.get_by_role("link", name="Show more").click()
     expect(page.locator("#wall .hit")).to_have_count(17)
     expect(page.locator(".more a")).to_have_count(0)
@@ -460,7 +462,7 @@ def test_without_script_filter_is_a_plain_page_and_show_more_is_a_link(no_script
     assert page.locator("#wall .hit").count() == 5
     page.get_by_role("link", name="Show more").click()
     page.wait_for_url(re.compile(r"page=2"), wait_until="commit")
-    assert page.locator("#wall .hit").count() == 10
+    expect(page.locator("#wall .hit")).to_have_count(10)            # the address is committed before the wall is there
     page.get_by_role("link", name="Filter").click()
     page.wait_for_url(re.compile(r"/search/filter\?q=you"), wait_until="commit")
     page.locator("label", has_text="Shows").click()
@@ -468,4 +470,5 @@ def test_without_script_filter_is_a_plain_page_and_show_more_is_a_link(no_script
     page.get_by_role("button", name=re.compile(r"Show \d+")).click()
     page.wait_for_url(re.compile(r"/search\?"), wait_until="commit")
     assert "f.title=" in page.url and "f.kind=episode" in page.url
-    assert page.locator(".chips .chip").count() == 2 and page.locator("#wall .hit").count() >= 1
+    expect(page.locator(".chips .chip")).to_have_count(2)
+    expect(page.locator("#wall .hit")).not_to_have_count(0)
