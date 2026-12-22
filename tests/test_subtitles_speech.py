@@ -23,13 +23,9 @@ from test_crawler_worker import make, running, states, until
 RATE = speech.SAMPLE_RATE
 
 
-def wav(seconds: float, tags: int = 0) -> bytes:
-    """A WAV as FFmpeg writes it to a pipe: the data length is not known, so the header says so. `tags` is the size of
-    the metadata (LIST) chunk FFmpeg copies from the file's own tags."""
-    n = int(seconds * RATE) * 2
-    header = (b"RIFF" + struct.pack("<I", 0xFFFFFFFF) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, RATE, RATE * 2, 2, 16)
-              + b"LIST" + struct.pack("<I", 4 + tags) + b"INFO" + bytes(tags) + b"data" + struct.pack("<I", 0xFFFFFFFF))
-    return header + bytes(n)
+def pcm(seconds: float) -> bytes:
+    """Bare samples as FFmpeg sends them: 16-bit, one channel."""
+    return bytes(int(seconds * RATE) * 2)
 
 
 class Fake:
@@ -45,7 +41,7 @@ class Fake:
             return 0, self.lines.pop(0).encode(), b""
         if self.ffmpeg_code:
             return self.ffmpeg_code, b"", b"/m/Private Name.mkv: Invalid data found"
-        return 0, wav(self.pieces.pop(0)), b""
+        return 0, pcm(self.pieces.pop(0)), b""
 
     def of(self, which):
         return [c for c in self.calls if (c[0][0] == speech.PROGRAM) == (which == "program")]
@@ -107,12 +103,15 @@ async def test_the_flags_come_from_the_experiment_and_the_voice_filter_is_always
     assert argv[0] == "/usr/local/bin/whisper-cli" and argv[argv.index("-m") + 1] == "/opt/models/ggml-base.en-q5_1.bin"
     assert "-mc" not in argv                                      # no context reset: it made the program invent sentences
     assert argv[argv.index("-f") + 1] == "-" and stdin.startswith(b"RIFF")          # WAV on standard input, no audio file
+    # the header carries both real lengths (the whole file less 8, and the samples): never the "unknown" FFmpeg pipes
+    assert struct.unpack("<I", stdin[4:8])[0] == len(stdin) - 8 and stdin[36:40] == b"data"
+    assert struct.unpack("<I", stdin[40:44])[0] == len(stdin) - 44 == 30 * RATE * 2
     assert "--vad" in argv and argv[argv.index("-vm") + 1] == "/opt/models/ggml-silero-v5.1.2.bin"
     for flag, value in (("-nth", "0.6"), ("-lpt", "-1.0"), ("-et", "2.4"), ("-t", "2")):
         assert argv[argv.index(flag) + 1] == value
     assert "-sns" in argv and "-of" not in argv and not any(a.startswith("-o") for a in argv)
     (ffargv, _, _), = fake.of("ffmpeg")
-    assert ffargv[ffargv.index("-readrate") + 1] == "4.0" and ffargv[-3:] == ["-f", "wav", "pipe:1"]
+    assert ffargv[ffargv.index("-readrate") + 1] == "4.0" and ffargv[-3:] == ["-f", "s16le", "pipe:1"]
     assert ffargv[ffargv.index("-map") + 1] == "0:1" and "-vn" in ffargv and ffargv[ffargv.index("-ar") + 1] == "16000"
     assert ffargv.index("-ss") < ffargv.index("-threads") < ffargv.index("-i")        # seek options come first
 
@@ -166,20 +165,12 @@ def test_installed_needs_the_program_and_both_models(tmp_path, monkeypatch):
     assert not speech.installed()
 
 
-@pytest.mark.parametrize("tags", [0, 4, 600, 5000])
-def test_a_wav_with_long_metadata_still_counts_its_samples(tags):
-    assert speech.wav_samples(wav(3, tags)) == 3 * RATE
-
-
-async def test_a_title_with_long_metadata_is_read_not_called_silent():
-    class Tagged(Fake):
-        async def __call__(self, argv, stdin, timeout_s):
-            code, out, err = await Fake.__call__(self, argv, stdin, timeout_s)
-            return code, (wav(5, 600) if argv[0] != speech.PROGRAM else out), err
-
-    tagged = Tagged([5], ["[00:00:01.000 --> 00:00:02.000]   Heard.\n"])
-    srt = await go(tagged)
-    assert cues_of(srt) and len(tagged.of("program")) == 1
+def test_the_header_written_for_the_program_is_a_plain_complete_wav():
+    """FFmpeg sends bare samples, so nothing of the file's own (its tags, a length it could not know) is in the header."""
+    made = speech.wav_of(pcm(3) + b"\x01")                        # a stray odd byte is not a sample
+    assert len(made) == 44 + 3 * RATE * 2
+    assert struct.unpack("<4sI4s4sIHHIIHH4sI", made[:44]) == (
+        b"RIFF", len(made) - 8, b"WAVE", b"fmt ", 16, 1, 1, RATE, RATE * 2, 2, 16, b"data", 3 * RATE * 2)
 
 
 async def test_output_the_reader_cannot_parse_is_an_error_not_silence():

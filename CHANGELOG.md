@@ -77,6 +77,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Maintenance
 
+- The three new readers are tested against the real programs inside the built image: Tesseract on a hand-made
+  Blu-ray picture subtitle track, FFmpeg on generated closed captions, and the speech program on a short recording.
 - The manual browser pass is now eleven browser tests that run at phone and wide size in both engines and write a
   report with pictures. The review rules are written down in CONTRIBUTING.
 - One script, `scripts/release_gate.py`, collects every release check into one report and refuses to call a release

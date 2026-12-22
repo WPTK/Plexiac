@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import re
 import shutil
+import struct
 import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -51,11 +52,12 @@ def installed() -> bool:
 
 
 def audio_command(ffmpeg: str, path: Path, audio_index: int, start_s: int, readrate: float | None) -> list[str]:
-    """One piece of the audio as WAV on stdout. The media is only an input. Seek options come before the thread count."""
+    """One piece of the audio as bare samples on stdout (16-bit, one channel, SAMPLE_RATE). The media is only an input.
+    Seek options come before the thread count."""
     rate = ["-readrate", str(readrate)] if readrate is not None else []
     return ffmpeg_argv(ffmpeg, [*rate, "-ss", str(start_s), "-t", str(PIECE_S), *input_threads(1), "-i", str(path),
                                 "-map", f"0:{audio_index}", "-vn", "-sn", "-ar", str(SAMPLE_RATE), "-ac", "1",
-                                "-c:a", "pcm_s16le", *output_threads(1), "-f", "wav", "pipe:1"])
+                                "-c:a", "pcm_s16le", *output_threads(1), "-f", "s16le", "pipe:1"])
 
 
 def speech_command(threads: int) -> list[str]:
@@ -76,16 +78,13 @@ async def run_process(argv: list[str], stdin: bytes | None, timeout_s: float) ->
     return proc.returncode if proc.returncode is not None else -1, out, err
 
 
-def wav_samples(wav: bytes) -> int:
-    """How many samples a WAV from a pipe holds: what follows the `data` chunk header (its length field is unknown).
-    The chunks are walked, because FFmpeg copies the file's own tags into a LIST chunk of any size before the data."""
-    at = 12                                   # after "RIFF", the size and "WAVE"
-    while at + 8 <= len(wav):
-        size = int.from_bytes(wav[at + 4:at + 8], "little")
-        if wav[at:at + 4] == b"data":
-            return max(0, len(wav) - at - 8) // 2
-        at += 8 + size + (size & 1)           # chunks are padded to an even length
-    return 0
+def wav_of(pcm: bytes) -> bytes:
+    """The samples FFmpeg sent, as a complete WAV. The header is written here, with both of its lengths, and not by
+    FFmpeg: on a pipe FFmpeg cannot go back to fill the lengths in and writes "unknown" in their place, and the speech
+    program then reads the file as holding no audio and answers with nothing, as it does for silence."""
+    pcm = pcm[:len(pcm) - len(pcm) % 2]
+    fmt = struct.pack("<IHHIIHH", 16, 1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16)
+    return b"".join((b"RIFF", struct.pack("<I", 36 + len(pcm)), b"WAVEfmt ", fmt, b"data", struct.pack("<I", len(pcm)), pcm))
 
 
 _LINE = re.compile(r"\[(\d+):(\d\d):(\d\d)[.,](\d{3}) --> (\d+):(\d\d):(\d\d)[.,](\d{3})\]\s*(.*)")
@@ -135,14 +134,14 @@ async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run =
     start = 0
     while True:
         now = opts.now()
-        code, wav, err = await run(audio_command(ffmpeg, path, audio_index, start, now.readrate), None, _left(deadline))
+        code, pcm, err = await run(audio_command(ffmpeg, path, audio_index, start, now.readrate), None, _left(deadline))
         if code != 0:
             raise SpeechError(f"ffmpeg exited with {code}: {_tail(err, path)}")
-        samples = wav_samples(wav)
+        samples = len(pcm) // 2
         if samples == 0:
             break
-        code, out, err = await run(speech_command(now.threads), wav, _left(deadline))
-        del wav
+        code, out, err = await run(speech_command(now.threads), wav_of(pcm), _left(deadline))
+        del pcm
         if code != 0:
             raise SpeechError(f"the speech program exited with {code}: {_tail(err, path)}")
         text = out.decode("utf-8", "replace")

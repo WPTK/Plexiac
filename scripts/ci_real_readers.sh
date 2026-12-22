@@ -13,13 +13,17 @@ python -m ensurepip >/dev/null
 python -m pip install --quiet --no-cache-dir --root-user-action=ignore pytest pytest-asyncio
 cd /repo
 if [ -n "${PLEXIAC_SPEECH_SAMPLE:-}" ]; then
-    # for the log: what the speech program itself says about the recording, before any test judges it
-    python scripts/speech_probe.py "$PLEXIAC_SPEECH_SAMPLE" || true
+    # for the log: what the speech program itself says about the recording, before any test judges it (the recording
+    # goes into a Matroska file first: the app's guard refuses a bare audio file)
+    probe=$(mktemp -d)
+    ffmpeg -nostdin -loglevel error -i "$PLEXIAC_SPEECH_SAMPLE" -c:a aac -b:a 96k "$probe/speech.mkv"
+    python scripts/speech_probe.py "$probe/speech.mkv" || true
 fi
 out=$(mktemp)
 status=0
 python -m pytest -q -p no:cacheprovider -rs -k real \
-    tests/test_subtitles_ocr.py tests/test_subtitles_captions.py tests/test_subtitles_speech.py >"$out" 2>&1 || status=$?
+    tests/test_subtitles_ocr.py tests/test_subtitles_pgs_real.py tests/test_subtitles_captions.py \
+    tests/test_subtitles_speech.py >"$out" 2>&1 || status=$?
 cat "$out"
 if grep -q "^SKIPPED" "$out"; then
     echo "a real-program test was skipped inside the image" >&2

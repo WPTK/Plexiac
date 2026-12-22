@@ -214,7 +214,7 @@ async def test_fewer_pages_than_pictures_is_an_error():
 async def test_each_page_is_matched_to_its_picture_in_both_forms_tesseract_has_printed(printed):
     async def tess(argv, threads):
         return printed
-    out = await read([inked(0), inked(1_000_000)], tess)
+    out = await read([inked(0), inked(1_000_000, shift=5)], tess)      # shifted: an identical picture is a repeat
     assert [c.text for c in parse(out, "srt")] == ["first", "second"]
 
 
