@@ -116,6 +116,14 @@ WRITE_ALLOWLIST: dict[tuple[str, str, str, str], str] = {
      'probe.unlink()'): 'removes that probe file',
     ('startup.py', 'check_folder', '.write_bytes',
      "probe.write_bytes(b'x')"): 'a probe file in the data folder, removed at once',
+    ('subtitles/captions.py', 'read_captions', '.unlink',
+     'link.unlink()'): 'removes the random-name link the caption reader made in its own private temporary folder',
+    ('subtitles/captions.py', 'read_captions', 'os.symlink',
+     'os.symlink(path, link)'): 'makes a link TO the media file inside a private temporary folder; the media folder is never written',
+    ('subtitles/captions.py', 'read_captions', 'shutil.rmtree',
+     'shutil.rmtree(folder, ignore_errors=True)'): 'removes that private temporary folder (a folder made by mkdtemp, never the media folder)',
+    ('subtitles/captions.py', 'read_captions', 'tempfile.mkdtemp',
+     "tempfile.mkdtemp(prefix='plexiac-cc-')"): 'a private (owner only) folder in the system temporary folder, for the link',
     ('web/api_media.py', '_save_upload_gated', '.mkdir',
      'cfg.saved_dir.mkdir(parents=True, exist_ok=True)'): 'the saved-gallery folder',
     ('web/api_media.py', '_save_upload_gated', '.unlink',
@@ -293,7 +301,7 @@ def test_every_argv_builder_is_exercised_by_the_whitelist_test() -> None:
 def test_only_known_modules_write_an_input_flag() -> None:
     """A module that builds `-i` for the first time has to be added to the contract by hand."""
     known = {"media/chains.py", "media/clip.py", "media/probe.py", "media/selftest.py", "media/runner.py",
-             "subtitles/extract.py", "demo.py"}
+             "subtitles/extract.py", "subtitles/captions.py", "demo.py"}
     flag = re.compile(r"""["']-i["']|["']-["']\s*\+\s*["']i["']|\bf["']-\{?i""")
     holders = {p.relative_to(PACKAGE).as_posix() for p in PACKAGE.rglob("*.py") if flag.search(p.read_text(encoding="utf-8"))}
     assert flag.search("['-i', x]") and flag.search('["-i"]') and flag.search('"-" + "i"')

@@ -622,7 +622,7 @@ class Crawler:
             threads = 2 if lane in HEAVY and self._decision(s).action == "full" else 1
             # A heavy reader is slowed while it runs (`ReadOpts.live`), so its limit is the stale sweep's: the slowest pace.
             limit = lane_limit_s(lane, SLOWEST_RATE if lane in HEAVY else readrate, row["duration_ms"] or 0)
-            data = await reader(self._deps, path, track, ReadOpts(readrate, limit, threads, self._read_now))
+            data = await reader(self._deps, path, {**track, "media": media}, ReadOpts(readrate, limit, threads, self._read_now))
             source = lane
         codec = track.get("codec") if lane == "api" else "srt"        # every other reader hands back SRT
         return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source
