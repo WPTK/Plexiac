@@ -16,6 +16,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
   vocabulary.
 - Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
+- Reading subtitles from Matroska and transport-stream video files is faster on slow storage: the file is fed to
+  FFmpeg in large pieces instead of FFmpeg's own small reads.
 
 ### Fixed
 
