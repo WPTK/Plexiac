@@ -17,6 +17,7 @@ from plexiac.crawler.coverage import bucket_items, coverage
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.db import transaction
 from plexiac.index import timing
+from plexiac.index.engine import Stop
 from plexiac.web import errors
 from plexiac.web.params import Whole
 
@@ -74,7 +75,7 @@ def search(request: Request, q: str = "", prefix: bool = False, page: Whole = 1,
     if page < 1 or not 1 <= page_size <= 100:
         raise ApiError(400, "page must be 1 or more and page_size between 1 and 100.")
     result = request.app.state.searcher.search(q, parse_filters(request), prefix=prefix, page=page,
-                                               page_size=page_size, exact=exact)
+                                               page_size=page_size, exact=exact, stop=Stop.submitted())
     payload = dataclasses.asdict(result)
     items = _item_summaries(_read(request), [h["item_id"] for h in payload["hits"]])
     for hit in payload["hits"]:
