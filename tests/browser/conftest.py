@@ -182,6 +182,11 @@ class Guard:
         page.on("console", self._on_console)
         page.on("response", self._on_response)
         page.on("pageerror", lambda e: self.problems.append(f"page error: {e}"))
+        # Not problems by themselves (a test may end a request on purpose): the report of a problem lists them, because
+        # "a request failed" in the console does not say which request, or where the page was.
+        self._ended: list[str] = []
+        page.on("requestfailed", lambda r: self._ended.append(
+            f"{r.method} {r.url} ({r.resource_type}): {r.failure}  [page at {page.url}]"))
 
     def _on_response(self, response) -> None:
         request = response.request
@@ -222,7 +227,8 @@ class Guard:
     def check(self) -> None:
         where = dict(self._sources)
         assert not self.problems, "browser reported problems:\n" + "\n".join(
-            f"{text}  [source: {where.get(text) or 'none given'}]" for text in self.problems)
+            f"{text}  [source: {where.get(text) or 'none given'}]" for text in self.problems) + (
+            "\nrequests that ended without an answer, the last twelve:\n" + "\n".join(self._ended[-12:]) if self._ended else "")
 
 
 def _page(browser, **options) -> Iterator:
