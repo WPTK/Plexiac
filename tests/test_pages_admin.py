@@ -663,6 +663,26 @@ async def test_the_details_hold_the_cache_the_saved_store_the_workers_and_the_ve
         assert banned not in details
 
 
+@pytest.mark.parametrize(("usable", "words"), [(True, "Vulkan tone mapping"),
+                                                (False, "Basic conversion, colours may be off")])
+async def test_the_details_say_which_path_dolby_vision_5_takes(site, usable, words):
+    from types import SimpleNamespace
+
+    class Cache:
+        def usage(self):
+            return {"bytes": 0, "cap": 1, "entries": 0}
+
+    class Runner:
+        def stats(self):
+            return {}
+    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner(), dv5_placebo=usable)
+    try:
+        details = (await site.get("/status/details")).text
+    finally:
+        site.app.state.media = None
+    assert f"<dt>Dolby colour</dt><dd>{words}</dd>" in details
+
+
 async def test_settings_count_links_to_status(site):
     con = site.app.state.con
     lib = add_library(con)

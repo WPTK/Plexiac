@@ -11,6 +11,19 @@ CURVES = frozenset({"hable", "mobius", "reinhard"})
 DEINTERLACE = "bwdif=mode=send_frame:parity=auto:deint=interlaced"
 PLACEBO = ("libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:"
            "format=yuv420p")
+# The libplacebo filter refuses a software Vulkan device when it makes its own; FFmpeg's own device creation
+# allows it, so the command creates the device and hands it to the filter. Global options, written before the input.
+VULKAN_DEVICE = ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]
+
+
+def uses_placebo(f: MediaFacts, *, dv5_placebo: bool, no_tonemap: bool = False) -> bool:
+    """True when the libplacebo filter is in the chain. The one place that decides it."""
+    return f.hdr == "DV5" and dv5_placebo and not no_tonemap
+
+
+def device_args(f: MediaFacts, *, dv5_placebo: bool, no_tonemap: bool = False) -> list[str]:
+    """The Vulkan device options when the chain needs them, else nothing (the command is then unchanged)."""
+    return list(VULKAN_DEVICE) if uses_placebo(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap) else []
 
 
 def _seconds(ms: int) -> str:
@@ -59,7 +72,7 @@ def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonema
         parts.append(f"scale=-2:{height}")
     if no_tonemap:
         pass
-    elif f.hdr == "DV5" and dv5_placebo:
+    elif uses_placebo(f, dv5_placebo=dv5_placebo):
         parts.append(PLACEBO)
     elif f.hdr == "DV5" or f.hdr in TONEMAPPED:
         parts.append(f"zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=tonemap={tonemap}:desat=0,"
@@ -70,7 +83,8 @@ def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonema
 
 def input_threads(n: int) -> list[str]:
     """The decoder thread count of the next `-i`. Order of one input's options, for every builder:
-    [seek options] -threads N [reserved: hardware-decoding options] [the guard's whitelist pair] -i file."""
+    [seek options] -threads N [Vulkan device options when the libplacebo filter is used: `device_args`, then any future
+    hardware-decoding options] [the guard's whitelist pair] -i file."""
     return ["-threads", str(n)]
 
 
@@ -87,7 +101,8 @@ def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: s
     before, after = seek_args(f, t_ms, accurate=accurate)
     vf = video_filters(f, height=height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                        no_tonemap=no_tonemap)
-    return [*before, *input_threads(threads), "-i", f.path, *after,
+    return [*before, *input_threads(threads), *device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap),
+            "-i", f.path, *after,
             "-map", "0:v:0", "-an", "-sn", "-dn",
             "-vf", vf + ",scale=out_range=pc",      # JPEG is full range; newer encoders refuse limited range
             "-fps_mode", "passthrough",             # else a keyframe seek makes FFmpeg pad the timeline with copies

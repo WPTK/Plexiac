@@ -122,3 +122,13 @@ def test_the_test_job_keeps_the_audit_report_and_both_browser_jobs_keep_the_brow
         assert " --flow-report browser-pass" in job, name
         assert re.search(r"if: always\(\)\n\s+run: python scripts/flow_report.py browser-pass", job), name
         assert re.search(rf"if: always\(\)\n\s+with:\n\s+name: browser-pass-{engine}\n\s+path: browser-pass/", job), name
+
+
+def test_the_image_ships_one_software_vulkan_driver_and_holds_it_to_two_threads() -> None:
+    """The Dolby Vision tone-mapping filter needs a Vulkan device. The image carries the software one only (the hardware
+    drivers would add about 70 MB that nothing uses), and the driver would otherwise start a thread for every processor
+    the host shows, whatever the container's own limit."""
+    shipped = (ROOT / "Dockerfile").read_text(encoding="utf-8").rsplit("\nFROM ", 1)[1]
+    assert "mesa-vulkan-drivers" in shipped
+    assert "grep -v '^lvp_icd.json$' | xargs -r rm -f" in shipped, "the other drivers' entries are not removed"
+    assert "LP_NUM_THREADS=2" in shipped

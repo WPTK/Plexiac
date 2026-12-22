@@ -89,10 +89,11 @@ CHECKS: list[str] = [
     "seed_subtitle_ingest", "shape_interlaced", "shape_anamorphic", "shape_vfr", "meme_renders", "search_hit_still_matches",
     "gif_palette_from_clip_m20", "gif_palette_from_clip_m1", "still_colour_matches_scene", "limits_endpoint",
     "all_formats_valid", "pressure_ran", "small_behind_large_ran", "cancel_had_live_ffmpeg", "sigterm_had_live_ffmpeg", "shutdown_answers", "sampler_healthy",
-    "read_only_root",
+    "read_only_root", "vulkan_tone_mapping_usable",
 ]
 
 P95 = 0.95
+VULKAN_WAIT_S = 30.0        # how long the start-up self-test of the Vulkan filter may take before the gate calls it failed
 MIN_CONCURRENT_FFMPEG = 2   # memory admission lets two 2160p HDR renders run together and makes a third wait
 MAX_SAMPLE_AGE_S = 3.0      # the newest sampler line may be this much older than the end of the run
 MAX_SAMPLE_GAP_S = 5.0      # and no two neighbouring lines may be further apart than this
@@ -603,6 +604,15 @@ class Gate:
         j = json.loads(body)
         self.detail["limits"] = j
         self.ok("limits_endpoint", st == 200 and "runner" in j, f"status {st}, runner {j.get('runner')}")
+        # The app tests its Vulkan tone-mapping filter once, in the background, when it starts. The image ships a software
+        # Vulkan device for it, so inside the container (read-only root, no privileges, 2 GB) the answer must be yes.
+        end = time.monotonic() + VULKAN_WAIT_S
+        while j.get("dv5_placebo") is not True and time.monotonic() < end:
+            time.sleep(1)
+            j = json.loads(self.get("/api/media/limits")[2])
+        usable = j.get("dv5_placebo") is True
+        self.ok("vulkan_tone_mapping_usable", usable, "the app's self-test of the Vulkan tone-mapping filter passed" if usable else
+                f"the self-test had not passed after {VULKAN_WAIT_S:g} s: the image has no usable Vulkan device")
 
     def thumbs(self) -> None:
         long_id = self.item("long_letterbox.mkv")
