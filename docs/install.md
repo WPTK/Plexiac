@@ -279,6 +279,8 @@ in order:
    Plexiac has to read each such file once from start to finish with FFmpeg. That is slow and puts load on your disks
    and processor, so it runs one file or a few at a time and is polite: it slows down when people are watching in
    Plex, while Plex is converting a video for a device (a *transcode*), or when the machine is busy. It never stops.
+   The first read of a file is bounded by how fast your storage can be read from start to finish, so a network share is
+   slower than a local disk. For Matroska and transport-stream files Plexiac reads in large pieces to make the most of it.
 
 How long it takes depends on the number of titles and how fast your disks and network are. As a rough guide, step 1
 is quick and step 2 can take hours or days for a big library. The **Status** page shows a

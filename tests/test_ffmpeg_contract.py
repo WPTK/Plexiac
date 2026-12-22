@@ -106,6 +106,7 @@ async def collect(spy: Spy) -> list[tuple[str, list[str]]]:
         await call()
         labelled.append((label, spy.commands[-1]))
     labelled.append(("subtitles", extract.build_command("ffmpeg", Path("/media/film.mkv"), 2, 4.0)))
+    labelled.append(("subtitles piped", extract.build_command("ffmpeg", Path("/media/film.mkv"), 2, 4.0, container="matroska")))
     return labelled
 
 
@@ -115,7 +116,7 @@ def inputs(cmd: list[str]) -> list[int]:
 
 async def test_every_command_carries_the_whitelists_before_each_input(spy: Spy) -> None:
     commands = await collect(spy)
-    assert {label for label, _ in commands} == {"still", "clip", "crop", "selftest", "probe", "subtitles"}
+    assert {label for label, _ in commands} == {"still", "clip", "crop", "selftest", "probe", "subtitles", "subtitles piped"}
     for label, cmd in commands:
         positions = inputs(cmd)
         assert positions, (label, cmd)
