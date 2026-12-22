@@ -282,10 +282,9 @@ async def test_the_one_caller_refuses_a_path_outside_the_media_folder_before_any
     So this tests the caller: a path outside the media folder never reaches extract_embedded, piped or direct."""
     from types import SimpleNamespace
 
-    from test_crawler_support import FakeDeps
-
     from plexiac.crawler.worker import Crawler
     from plexiac.plex.sync import local_path
+    from test_crawler_support import FakeDeps
     reached = []
 
     async def recorder(path, *args, **kw):
