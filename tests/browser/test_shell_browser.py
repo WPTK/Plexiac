@@ -95,7 +95,7 @@ def test_a_sheet_opens_and_closes_by_button_escape_and_backdrop_and_focus_return
         else:
             page.mouse.click(5, 5)      # the sheet is a panel at the right on a wide screen; (5, 5) is the backdrop
         expect(sheet).to_be_hidden()
-        assert page.evaluate("document.activeElement.id") == "opener", how
+        expect(opener).to_be_focused()      # the app's close handler gives it back, a task after the sheet is hidden
 
 
 def test_a_sheet_is_a_bottom_sheet_on_a_phone(page_phone, app_url):
