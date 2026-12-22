@@ -63,6 +63,9 @@ export function createOptions({ sheet, itemId, href, position, size, file, offse
   }
 
   async function setCrop(mode) {
+    const buttons = [...sheet.querySelectorAll("[data-crop]")];
+    const focused = buttons.find((b) => b === document.activeElement);
+    for (const b of buttons) b.disabled = true;   // detection takes a while: no second press queues behind the first
     try {
       const answer = await fetchJSON(href(`/api/items/${itemId}/crop`), { method: "PUT", body: { mode }, retries: 0, key: "crop" });
       problem.hidden = true;
@@ -72,6 +75,9 @@ export function createOptions({ sheet, itemId, href, position, size, file, offse
       problem.textContent = "Couldn't change black bars";
       problem.hidden = false;
       announce("Couldn't change black bars");
+    } finally {
+      for (const b of buttons) b.disabled = false;
+      focused?.focus();
     }
   }
 

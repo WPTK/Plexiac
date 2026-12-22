@@ -833,3 +833,21 @@ def test_never_crop_changes_the_status_and_asks_for_the_picture_again(page_phone
     sheet.locator("[data-crop=never]").click()
     expect(sheet.locator("#bars")).to_have_text("Not cropped")
     assert asked, "the picture is asked for again"
+
+
+def test_detect_again_disables_the_black_bar_buttons_until_the_answer_comes(page_phone, app_url):
+    page = page_phone
+    open_editor(page, app_url)
+    page.locator("[data-open-sheet=options]").click()
+    sheet = page.locator("#options")
+    expect(sheet).to_be_visible()
+    held = []
+    page.route("**/api/items/*/crop", lambda route: held.append(route) if route.request.method == "PUT" else route.continue_())
+    sheet.locator("[data-crop=detect]").click()
+    expect(sheet.locator("[data-crop=detect]")).to_be_disabled()
+    expect(sheet.locator("[data-crop=never]")).to_be_disabled()
+    page.wait_for_timeout(100)
+    assert len(held) == 1
+    page.unroute("**/api/items/*/crop")
+    expect(sheet.locator("[data-crop=detect]")).to_be_enabled()
+    expect(sheet.locator("[data-crop=never]")).to_be_enabled()
