@@ -142,3 +142,24 @@ def test_nearest_hue_is_by_direction(gate):
     assert gate.nearest_hue(120, 190, pal) == 1
     assert gate.nearest_hue(60, 120, pal) == 2
     assert gate.nearest_hue(130, 70, pal) == 3
+
+
+def test_thumbnail_median_behind_large_renders_has_a_5_second_budget(gate):
+    b = next(b for b in gate.BUDGETS if b["name"] == "thumb_wait_behind_4k_median")
+    assert b["limit"] == 5.0 and b["unit"] == "s"
+    rows = {r["name"]: r for r in gate.evaluate(full(gate, thumb_wait_behind_4k_median=5.0))}
+    assert rows["thumb_wait_behind_4k_median"]["status"] == "pass"
+    rows = {r["name"]: r for r in gate.evaluate(full(gate, thumb_wait_behind_4k_median=5.01))}
+    assert rows["thumb_wait_behind_4k_median"]["status"] == "fail"
+    del_row = {r["name"]: r for r in gate.evaluate({k: v for k, v in full(gate).items() if k != "thumb_wait_behind_4k_median"})}
+    assert del_row["thumb_wait_behind_4k_median"]["status"] == "not_run"      # a skipped step is a failure
+
+
+def test_small_behind_verdict(gate):
+    ok = [200] * 12
+    assert gate.small_behind_verdict(ok, [True] * 12)[0]
+    assert gate.small_behind_verdict(ok, [True] * 7 + [False] * 5)[0]
+    assert not gate.small_behind_verdict(ok, [True] * 6 + [False] * 6)[0]          # waited behind nothing: the median proves nothing
+    assert not gate.small_behind_verdict([200] * 11, [True] * 11)[0]
+    assert not gate.small_behind_verdict([200] * 11 + [429], [True] * 12)[0]
+    assert not gate.small_behind_verdict([200] * 11 + ["dropped"], [True] * 12)[0]
