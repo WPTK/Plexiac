@@ -435,3 +435,30 @@ async def test_a_reader_starts_its_children_through_the_one_low_priority_helper(
         assert started[0][1]["creationflags"] == runner.WINDOWS_BELOW_NORMAL
     await runner.spawn_low_priority("tool", low_priority=False)
     assert "creationflags" not in started[1][1] and lowered == [4242]      # normal priority when asked
+
+
+async def test_a_reader_started_at_full_speed_slows_to_one_thread_when_someone_starts_watching(con, tmp_path, monkeypatch):
+    lib = add_library(con)
+    reader_item(con, lib, "Spoken", "speech")
+    release, started, seen, reader_now = asyncio.Event(), asyncio.Event(), [], []
+
+    async def reader(deps, path, track, opts):
+        reader_now.append(opts.now)
+        seen.append(opts.now())              # what it was told at the start
+        started.set()
+        await release.wait()
+        return b"srt"
+
+    monkeypatch.setitem(readers.READERS, "speech", reader)
+    settings.set(con, "read_speech", True)
+    con.execute("INSERT OR REPLACE INTO meta(key, value) VALUES (?, ?)", ("setting:sessions_poll_s", "0.05"))
+    client = FakeClient()
+    fake = FakeDeps()
+    async with running(make(tmp_path / "plexiac.db", fake, client)):
+        await asyncio.wait_for(started.wait(), 10)
+        assert seen[0].threads == 2 and seen[0].readrate is None
+        client.sessions_list = [{"state": "playing", "transcode": False}]
+        await until(lambda: reader_now[0]().threads == 1)
+        assert reader_now[0]().readrate is not None
+        release.set()
+        await until(lambda: len(fake.indexed) == 1)

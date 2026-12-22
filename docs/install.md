@@ -298,7 +298,8 @@ Status page and are never read. See troubleshooting problem 4.
 *Closed captions* and *Speech*. All three are off, and each says in one sentence what it costs: it is slow, it uses the
 processor of this machine, and the text it makes can contain mistakes (speech is approximate). Nothing leaves the machine
 and nothing is downloaded while Plexiac runs. When a switch is on, its titles are read one at a time and only after the
-plain subtitles above are done, so reading never competes with them. The number of titles waiting for each way is shown
+plain subtitles above are done, so reading never competes with them. A title takes minutes to hours to read, and the
+plain subtitles of titles added in the meantime wait until it ends. The number of titles waiting for each way is shown
 next to its switch, and nowhere else: Status keeps counting a title in its own state until text exists. A switch is greyed
 out, with the words "Not in this version yet.", for a way this version of Plexiac does not have.
 

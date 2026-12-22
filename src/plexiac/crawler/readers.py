@@ -22,6 +22,12 @@ HEAVY = frozenset(READER_SETTING)
 
 
 @dataclass(frozen=True)
+class ReadNow:
+    readrate: float | None
+    threads: int
+
+
+@dataclass(frozen=True)
 class ReadOpts:
     """What a read may use. `readrate` slows reading of the file while someone watches (times real time, None: as fast
     as the disk allows). `threads` is how many the reader may use (one while reading is slowed). A reader starts its
@@ -29,6 +35,12 @@ class ReadOpts:
     readrate: float | None
     timeout_s: float
     threads: int = 1
+    live: Callable[[], ReadNow] | None = None
+
+    def now(self) -> ReadNow:
+        """The pace allowed right now. A reader that runs for minutes or hours asks again between its steps, so a
+        stream that starts meanwhile slows it at once; `readrate` and `threads` are only what it started with."""
+        return self.live() if self.live else ReadNow(self.readrate, self.threads)
 
 
 Reader = Callable[[Any, Path, dict, ReadOpts], Awaitable[bytes]]     # (deps, file, the recorded track, opts) -> SRT bytes

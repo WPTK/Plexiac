@@ -19,7 +19,7 @@ from typing import Any
 
 from plexiac import settings
 from plexiac.config import Config
-from plexiac.crawler.readers import HEAVY, LANE_SETTING, READERS, ReadOpts
+from plexiac.crawler.readers import HEAVY, LANE_SETTING, READERS, ReadNow, ReadOpts
 from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
 from plexiac.models import READER_LANES, READER_STATE
@@ -160,6 +160,7 @@ class Crawler:
         self._sessions: list[dict] = []
         self._load: float | None = None
         self._smoother = Smoother()
+        self._latest: dict[str, Any] = {}        # the settings of the last decision, for `_read_now`
         self._pace_seen: str | None = None
         self._sessions_at = float("-inf")
         self._retry_at: dict[int, float] = {}
@@ -279,8 +280,14 @@ class Crawler:
     def _lane_on(lane: str, s: dict[str, Any]) -> bool:
         return reader_on(lane, s) if lane in HEAVY else bool(s[LANE_SETTING[lane]])
 
+    def _read_now(self) -> ReadNow:
+        """The read rate and thread count that fit the level now, for a reader already running (`ReadOpts.live`)."""
+        d = self._decision(self._latest)
+        return ReadNow(d.readrate, 2 if d.action == "full" else 1)
+
     def _decision(self, s: dict[str, Any]) -> Decision:
         """The verdict of the last poll, with the numbers of the pace chosen now."""
+        self._latest = s
         return Decision.of(s["reading_pace"], self._smoother.action, self._smoother.why)
 
     async def _run_jobs(self, con: sqlite3.Connection, jobs: list[Claim], decision: Decision, readrate: float | None,
@@ -564,7 +571,7 @@ class Crawler:
                 raise RuntimeError(path_failure_reason(self._cfg, mappings, locations))
             threads = 2 if lane in HEAVY and self._decision(s).action == "full" else 1
             data = await reader(self._deps, path, track, ReadOpts(
-                readrate, lane_limit_s(lane, readrate, row["duration_ms"] or 0), threads))
+                readrate, lane_limit_s(lane, readrate, row["duration_ms"] or 0), threads, self._read_now))
             source = lane
         codec = track.get("codec") if lane == "api" else "srt"        # every other reader hands back SRT
         return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source
