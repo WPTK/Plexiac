@@ -9,8 +9,9 @@ It is admitted when the estimate fits in what is free and fewer than `max_jobs` 
    free memory only grows, and it fits at the latest when nothing else is running.
 3. A small job (an estimate of `SMALL_JOB_MB` or less: a probe, a thumbnail of 1080p H.264 or smaller) may also use a reserve of
    that size above the budget, so it never waits behind large renders for memory they could not have used. Large
-   jobs see exactly the budget; a small job takes nothing from them.
-4. A job larger than the whole budget is clamped to the budget: it waits until nothing else runs and then runs alone.
+   jobs see exactly the budget; a small job takes nothing from them. The reserve is off while a job holds the whole
+   budget, so nothing ever runs beside it.
+4. A job larger than the whole budget is clamped to the budget: it waits until nothing else runs and then runs alone: nothing, small jobs included, starts beside it.
    It is never rejected for its size.
 """
 from __future__ import annotations
@@ -111,6 +112,7 @@ class Admission:
         self.max_jobs = max_jobs
         self.used_mb = 0
         self.running = 0
+        self.whole_budget = 0              # running jobs holding the whole budget (every oversize job is clamped to it)
         self.peak_mb = 0
         self._line: deque[_Waiter] = deque()
 
@@ -118,13 +120,14 @@ class Admission:
         return len(self._line)
 
     def _fits(self, w: _Waiter) -> bool:
-        reserve = SMALL_JOB_MB if w.weight <= SMALL_JOB_MB else 0
+        reserve = SMALL_JOB_MB if w.weight <= SMALL_JOB_MB and not self.whole_budget else 0
         return self.running < self.max_jobs and self.used_mb + w.weight <= self.budget_mb + reserve
 
     def _grant(self, w: _Waiter) -> None:
         w.granted = True
         self.used_mb += w.weight
         self.running += 1
+        self.whole_budget += w.weight >= self.budget_mb
         self.peak_mb = max(self.peak_mb, self.used_mb)
         w.wake.set()
 
@@ -182,4 +185,5 @@ class Admission:
     def release(self, weight_mb: int) -> None:
         self.used_mb -= weight_mb
         self.running -= 1
+        self.whole_budget -= weight_mb >= self.budget_mb
         self._pump()

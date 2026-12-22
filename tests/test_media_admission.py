@@ -166,12 +166,12 @@ async def test_oversize_job_runs_alone_and_is_not_rejected(fleet: Fleet) -> None
     free(fleet, "w100-s")
     await settle()
     assert fleet.started == ["w100-s", "w5000-big"]
-    late = job(runner, 500, "late")                       # arrives while it runs: waits, never shares the budget
+    late = job(runner, 100, "late")                       # arrives while it runs: even a small job waits
     await settle()
     assert fleet.count == 1 and fleet.live == 5000
     free(fleet, "w5000-big")
     await settle()
-    free(fleet, "w500-late")
+    free(fleet, "w100-late")
     await asyncio.gather(small, big, late)
     assert fleet.live_peak == 5000 and runner.admission.used_mb == 0
 
