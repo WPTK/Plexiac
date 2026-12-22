@@ -38,7 +38,7 @@ class FakeCrawler:
             self.stopped = True
             raise
 
-    def pause(self):
+    def pause(self, reason=None):
         self.paused = True
 
     def resume(self):
@@ -158,7 +158,8 @@ async def test_offset_is_written_and_checked(env):
 
 async def test_status_pause_resume(env):
     client, _, _, crawler = env
-    assert (await client.get("/api/status")).json()["crawler"] == {"state": "running"}
+    assert (await client.get("/api/status")).json()["crawler"] == {"state": "paused"}     # a fresh install waits for the first Resume
+    assert (await client.post("/api/crawler/resume")).json() == {"state": "running"}
     assert (await client.post("/api/crawler/pause")).json() == {"state": "paused"}
     assert crawler.paused
     assert (await client.post("/api/crawler/resume")).json() == {"state": "running"}

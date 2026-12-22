@@ -16,9 +16,9 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from plexiac import db, sysinfo
+from plexiac import db, settings, sysinfo
 from plexiac.config import Config
-from plexiac.crawler.worker import Crawler, Deps, default_client_factory, open_connection
+from plexiac.crawler.worker import WAITING_FOR_START, Crawler, Deps, default_client_factory, open_connection
 from plexiac.web import errors, pages_admin, pages_make, pages_network, pages_saved, pages_search
 from plexiac.web.api import ApiError, router
 from plexiac.web.api_media import router as media_router
@@ -72,6 +72,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         app.state.sync_library = sync_library or _default_sync_library
         app.state.sync = {"running": False, "error": None, "stats": None}
         app.state.sync_task = None
+        app.state.rebuild = {"running": False, "done": 0, "total": 0, "error": None, "stop": False}
+        app.state.rebuild_task = None
         # 4. the searcher: per-thread read connections, warmed up in the background
         app.state.readers = readers = ThreadConnections(lambda: db.connect(cfg.db_path, readonly=True))
         app.state.searcher = (searcher_factory(app.state.con) if searcher_factory
@@ -98,11 +100,14 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             app.state.media_ready = True
             # 6. the crawler
             app.state.crawler = crawler or Crawler(cfg, con_factory, client_factory, deps=Deps.default())
+            if not settings.reading_started(app.state.con):       # a fresh install reads only once the person says so
+                app.state.crawler.pause(WAITING_FOR_START)
             crawler_task = asyncio.create_task(app.state.crawler.run())
             yield
         finally:
             app.state.media_ready = False
-            for task in (crawler_task, app.state.sync_task):
+            app.state.rebuild["stop"] = True          # the rebuild stops at its next chunk; running it again finishes it
+            for task in (crawler_task, app.state.sync_task, app.state.rebuild_task):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):

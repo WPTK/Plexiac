@@ -20,6 +20,9 @@ class IdleCrawler:
     async def run(self) -> None:
         await asyncio.Event().wait()
 
+    def pause(self, reason=None) -> None:
+        pass
+
     def status(self) -> dict:
         return {"state": "idle", "reason": "Nothing is waiting to be indexed."}
 

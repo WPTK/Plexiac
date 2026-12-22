@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from pathlib import Path
 from typing import Any
 
 NO_SOURCE = "none"   # the key used for items with no subtitle source (sub_source is NULL)
@@ -49,3 +50,69 @@ def bucket_items(con: sqlite3.Connection, library_id: int, sub_state: str, sourc
                       "season": r["season"], "episode": r["episode"], "year": r["year"],
                       "reason": detail.get("reason")})
     return items
+
+
+# ==== The list a separate subtitle downloader can use ===================================================================
+EXPORT_STATES = ("none", "bitmap", "captions", "foreign", "failed")
+EXPORT_HEADER = ("file", "sidecar", "show", "title", "season", "episode")
+SIDECAR_SUFFIX = ".en.srt"   # shortcut: English only, as the rest of the app reads; when the wanted language is a setting, use it here
+_FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _relative(path: Path, roots: list[str]) -> str:
+    """`path` below the first root that holds it, with forward slashes. A path under no root gives only its file
+    name, so a folder outside the media folder is never written into a list that may be shared."""
+    for root in roots:
+        try:
+            return path.relative_to(root).as_posix()
+        except ValueError:
+            continue
+    return path.name
+
+
+def sidecar_name(file: str) -> str:
+    """The name a subtitle file next to `file` must have for Plex to serve it: the video's name, then `.en.srt`."""
+    head, _, name = file.rpartition("/")
+    stem = name.rpartition(".")[0] or name
+    return f"{head}/{stem}{SIDECAR_SUFFIX}" if head else f"{stem}{SIDECAR_SUFFIX}"
+
+
+def safe_cell(value: Any) -> Any:
+    """A text cell that a spreadsheet would read as a formula gets a leading quote; numbers and blanks pass."""
+    if isinstance(value, str) and value.startswith(_FORMULA_START):
+        return "'" + value
+    return "" if value is None else value
+
+
+def export_chunk(con: sqlite3.Connection, cfg: Any, state: str, library_id: int | None, after: int,
+                 limit: int = 500) -> tuple[list[tuple[Any, ...]], int, bool]:
+    """Up to `limit` rows of the list for one state, in item order after id `after`: (rows, last id seen, more).
+    Titles with no file are left out: a downloader cannot use them. All libraries means the ones turned on."""
+    from plexiac import settings
+    from plexiac.plex import sync
+    mappings = [tuple(m) for m in settings.get(con, "path_mappings")]
+    roots = [str(r) for r in ([cfg.media_root] if getattr(cfg, "media_root", None) else [])] + [t for _, t in mappings]
+    sql = ("SELECT i.id, i.title, i.show_title, i.season, i.episode, i.media FROM item i "
+           "JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND i.sub_state = ? AND i.id > ?")
+    args: list[Any] = [state, after]
+    if library_id is None:
+        sql += " AND l.enabled = 1"
+    else:
+        sql += " AND i.library_id = ?"
+        args.append(library_id)
+    sql += " ORDER BY i.id LIMIT ?"
+    args.append(limit + 1)
+    fetched = con.execute(sql, args).fetchall()
+    more = len(fetched) > limit
+    rows: list[tuple[Any, ...]] = []
+    last = after
+    for r in fetched[:limit]:
+        last = r["id"]
+        plex_path = json.loads(r["media"] or "{}").get("file")
+        local = sync.local_path(cfg, mappings, plex_path) if plex_path else None
+        if local is None:
+            continue
+        file = _relative(local, roots)
+        rows.append(tuple(safe_cell(v) for v in (file, sidecar_name(file), r["show_title"], r["title"],
+                                                  r["season"], r["episode"])))
+    return rows, last, more

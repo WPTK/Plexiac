@@ -433,6 +433,7 @@ def _write(con: sqlite3.Connection, specs: list[Spec], folder: Path) -> None:
             index_item(con, engine, item_id, s.cues, gap_ms=gap)
         con.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     ("setting:path_mappings", json.dumps([[PLEX_PREFIX, str(folder)]])))
+        settings.mark_reading_started(con)         # the demo is a finished read: its server does not wait for Start
         refresh_vocab(con, engine)
 
 

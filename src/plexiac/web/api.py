@@ -145,6 +145,8 @@ async def crawler_pause(request: Request) -> dict:
 
 @router.post("/api/crawler/resume")
 async def crawler_resume(request: Request) -> dict:
+    with transaction(_con(request)):
+        settings.mark_reading_started(_con(request))
     request.app.state.crawler.resume()
     return request.app.state.crawler.status()
 
@@ -244,6 +246,8 @@ async def start_sync(request: Request) -> dict:
     app = request.app
     if app.state.sync["running"]:
         raise ApiError(409, "A sync is already running.")
+    if app.state.rebuild["running"]:
+        raise ApiError(409, "Plexiac is reading every title again.")
     try:
         client = app.state.client_factory()
     except Exception as e:

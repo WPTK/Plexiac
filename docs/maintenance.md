@@ -111,13 +111,25 @@ docker compose start
 
 ## Rebuild the index
 
-You rarely need this. When titles are added or changed in Plex, press **Sync now** on the **Status** page: Plexiac
-reads only what is new or changed. To read a title's subtitles again after you replaced them, **Sync now** also picks
-up the change.
+You rarely need this. When titles are added or changed in Plex, press **Sync libraries** on the **Status** page:
+Plexiac reads only what is new or changed.
 
-A full rebuild means starting the database from scratch. That also forgets your Plex connection, your settings and the
-list of saved pictures (the saved files stay in `saved/` but are no longer listed), so only do this when search itself
-is broken. Rename the old files rather than deleting them, so you can put them back:
+If search itself seems broken, rebuild the index. This throws away everything Plexiac read from subtitles and reads
+every title again. Everything in Settings, Saved and Options stays, and so do your Plex sign-in, each title's timing
+nudge and each library's on/off switch. Search finds nothing until reading catches up, which takes hours on a big
+library. **Status** has a **Read all again** button for it, or from the command line:
+
+```
+docker compose exec plexiac plexiac rebuild-index --yes
+```
+
+Without `--yes` the command only says what it would do. It runs while Plexiac is up or down, and in small steps, so
+search and reading carry on meanwhile. If it is stopped half way, run it again and it finishes. It does not write
+`saved/` or any file in the media folder. It needs some free space in the data folder for the write-ahead log.
+
+Starting completely over is a different thing: it also forgets your Plex connection, your settings and the list of
+saved pictures (the saved files stay in `saved/` but are no longer listed). Only do that when the database file
+itself is damaged. Rename the old files rather than deleting them, so you can put them back:
 
 ```
 docker compose stop

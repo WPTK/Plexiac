@@ -137,3 +137,31 @@ def test_a_long_title_read_at_the_slowest_level_is_not_taken_for_dead(path, con)
     set_job(path, item, "running", 3000)
     assert Crawler._requeue_stale(con, frozenset()) == 0
     assert states(path)[item] == "running"
+
+
+def test_a_long_title_is_not_reclaimed_before_its_own_limit(path, con):
+    """A 6 hour title read at the slowest level may take over 3 hours: 10,000 s in, it is still healthy."""
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("UPDATE item SET duration_ms = ? WHERE id = ?", (6 * 3600 * 1000, item))
+    set_job(path, item, "running", 10_000)
+    assert Crawler._requeue_stale(con, frozenset()) == 0
+    assert states(path)[item] == "running"
+
+
+def test_a_short_title_is_reclaimed_after_its_own_limit(path, con):
+    """A one hour title needs at most about 48 minutes: left 3,000 s ago, it is returned, not kept for 2.7 hours."""
+    item = add_item(con, add_library(con), "A", lane="embedded")
+    con.execute("UPDATE item SET duration_ms = ? WHERE id = ?", (3600 * 1000, item))
+    set_job(path, item, "running", 3_000)
+    assert Crawler._requeue_stale(con, frozenset()) == 1
+    assert states(path)[item] == "pending"
+
+
+def test_unknown_length_keeps_the_long_limit(path, con):
+    unknown, known = (add_item(con, add_library(con, t), t, lane="embedded") for t in "UK")
+    con.execute("UPDATE item SET duration_ms = 0 WHERE id = ?", (unknown,))
+    con.execute("UPDATE item SET duration_ms = ? WHERE id = ?", (3600 * 1000, known))
+    set_job(path, unknown, "running", worker.STALE_RUNNING_S - 60)
+    set_job(path, known, "running", worker.STALE_RUNNING_S - 60)
+    assert Crawler._requeue_stale(con, frozenset()) == 1
+    assert states(path) == {unknown: "running", known: "pending"}

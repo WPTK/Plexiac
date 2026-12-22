@@ -13,6 +13,7 @@
     <li><span class="who">{{ r.name }}{% if r.episode %} <span class="num">{{ r.episode }}</span>{% endif %}{% if r.sub %} <span class="dim">{{ r.sub }}</span>{% endif %}</span>{% if r.reason %}<span class="why">{{ r.reason }}</span>{% endif %}</li>
     {% endfor %}
   </ol>
+  {% if save_url %}<p class="acts"><a class="btn" href="{{ save_url }}" download>Save list</a></p>{% endif %}
   {% if prev_url or next_url %}
   <nav class="acts" aria-label="Pages">
     {% if prev_url %}<a class="btn" href="{{ prev_url }}" rel="prev">Previous</a>{% endif %}
