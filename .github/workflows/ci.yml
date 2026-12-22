@@ -190,10 +190,17 @@ jobs:
       - uses: actions/checkout@v7.0.1
       - name: Build the image
         run: docker build --build-arg PLEXIAC_VERSION="$(sh scripts/hashver.sh)" -t plexiac:gate .
-      - name: Fixture cache key (script text and the image's FFmpeg version)
+      - name: Take the short recording the speech program ships with (the speech reader's fixture is made from it)
+        run: |
+          mkdir -p "$RUNNER_TEMP/speech"
+          docker build --target whisper-build -t plexiac:whisper-build .
+          id=$(docker create plexiac:whisper-build)
+          docker cp "$id:/w/samples/jfk.wav" "$RUNNER_TEMP/speech/jfk.wav"
+          docker rm "$id" >/dev/null
+      - name: Fixture cache key (the fixture scripts, the recording and the image's FFmpeg version)
         id: key
         run: |
-          key=$(docker run --rm -v "$PWD/scripts:/s:ro" --entrypoint python plexiac:gate /s/build_ci_fixtures.py --key)
+          key=$(docker run --rm -v "$PWD/scripts:/s:ro" -v "$RUNNER_TEMP/speech:/speech:ro" --entrypoint python plexiac:gate /s/build_ci_fixtures.py --key --speech-sample /speech/jfk.wav)
           echo "key=$key" >> "$GITHUB_OUTPUT"
       - uses: actions/cache@v6.1.0
         id: fixtures
@@ -204,7 +211,7 @@ jobs:
         if: steps.fixtures.outputs.cache-hit != 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/fixtures"
-          docker run --rm -u 0:0 -v "$PWD/scripts:/s:ro" -v "$RUNNER_TEMP/fixtures:/out" --entrypoint python plexiac:gate /s/build_ci_fixtures.py /out
+          docker run --rm -u 0:0 -v "$PWD/scripts:/s:ro" -v "$RUNNER_TEMP/fixtures:/out" -v "$RUNNER_TEMP/speech:/speech:ro" --entrypoint python plexiac:gate /s/build_ci_fixtures.py /out --speech-sample /speech/jfk.wav
           sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/fixtures"
       - name: Boot the image with a 2 GB limit and a read-only root, and enforce the budgets
         run: |
