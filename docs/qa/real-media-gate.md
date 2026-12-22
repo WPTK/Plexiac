@@ -91,7 +91,10 @@ with the reason). Only `fail` fails the gate. A budget with nothing to measure i
 5. **Frames.** For each sampled item at the hit's own time: a 240 px thumbnail (`h=240&accurate=false`), an accurate
    still, and a preview (`accurate=false`). Each must be 200, an image by its magic bytes, complete (the format's end
    marker is there), with width and height read from the header, and not blank when Pillow is importable (otherwise
-   `blank_picture_check` is `skip`). A second identical request must not be slower than the larger of twice the first and one second (a busy instance
+   `blank_picture_check` is `skip`). When the picture at a title's first spoken line is a decodable black frame, the gate tries the title's next spoken lines
+   (up to four lines in all, each one counted against the frame cap) and uses the first that is not black for the other pictures. A picture that
+   cannot be decoded, or is one flat colour that is not black, is never retried. A title whose every tried line is black still fails, and the
+   record says how many were tried. A second identical request must not be slower than the larger of twice the first and one second (a busy instance
    may slow a cached answer a little; a repeat that renders again is far slower), return the same bytes and ETag, and say so if the response carries a cache header. The app sends no cache-hit header on the frame route (only `ETag` and `Cache-Control`), so the gate cannot read a hit directly: with the one second floor, a fast first answer can no longer show a re-render by time alone, and the same bytes and ETag are the evidence that remains. A `x-plexiac-cache` or `x-cache` header, if one ever appears, is read and a miss fails.
 6. **Renders.** A meme, a 2-panel strip, and a 2-second clip in GIF, WebP and MP4 for a lower-resolution item and, if
    the sample has one, a 2160p item. The container's magic bytes must match the format, the file must be complete and
@@ -109,13 +112,19 @@ must be at most the limit". All values are generous first guesses, **to be calib
 
 | Budget | Limit |
 |---|---|
-| Thumbnail, p95 of the first requests | 5 s |
+| First picture taken from a title, slowest | 20 s |
+| Thumbnail after a title's first picture, p95 | 5 s |
 | Accurate still, p95 | 8 s |
 | Accurate still from a 2160p source, slowest | 15 s |
 | 2 s clip from a source of 1080p or less, slowest | 20 s |
 | 2 s clip from a 2160p source, slowest | 60 s |
 | Search, server's own total time, p95, leaving out the first query | 500 ms |
 | Responses with a 5xx status | 0 |
+
+The first picture of a title (its first look at the file, which may mean a disk waking) is timed on its own against
+`first_picture_max`, so one slow first look no longer fails the thumbnail or still p95. That budget is new and
+its limit is a first guess from earlier runs: the owner decides whether to keep it. The thumbnail p95 now covers
+only thumbnails taken after a title's first picture, which are the ones taken for a retry (below); it reads `na` when no title needed one.
 
 Calibration: after the first real run, set each limit to about twice the slowest value in `scorecard.json`
 (`measurements`), and say so in the pull request. Tighten freely; never loosen without telling the owner. With
