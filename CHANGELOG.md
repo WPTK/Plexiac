@@ -61,6 +61,11 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Maintenance
 
+- The manual browser pass is now eleven browser tests that run at phone and wide size in both engines and write a
+  report with pictures. The review rules are written down in CONTRIBUTING.
+- One script, `scripts/release_gate.py`, collects every release check into one report and refuses to call a release
+  ready while any part is missing or only partly done. CI keeps the files it reads: the dependency audit, the image
+  scan, the container gate's figures and the browser pass.
 - The container gate fails an image whose Vulkan tone-mapping self-test does not pass.
 - Property tests check search, cue lookup, typo correction and subtitle parsing against simple reference answers, and
   send generated input to every route.
