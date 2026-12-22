@@ -25,6 +25,15 @@ from test_crawler_worker import make, running, states, until
 from test_db_upgrade import _build
 from test_index_support import GAP_MS, say
 
+
+@pytest.fixture(autouse=True)
+def only_the_plumbing(monkeypatch):
+    """These tests are about the plumbing, with fakes in the table: the real readers (each has its own test file) are left out."""
+    for lane in [lane for lane in readers.READERS if lane != "embedded"]:
+        monkeypatch.delitem(readers.READERS, lane)
+
+
+
 # ---- the settings ------------------------------------------------------------------------------------------------
 
 def test_every_reader_is_off_by_default_and_each_has_one_setting(con):
@@ -54,7 +63,7 @@ def test_a_reader_added_to_the_table_can_be_switched_on(con, monkeypatch):
         settings.set(con, "read_pictures", True)
 
 
-def test_the_embedded_reader_is_the_only_one_in_the_table():
+def test_the_table_holds_the_embedded_reader():
     assert set(readers.READERS) == {"embedded"}
 
 

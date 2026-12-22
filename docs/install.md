@@ -303,6 +303,12 @@ plain subtitles of titles added in the meantime wait until it ends. The number o
 next to its switch, and nowhere else: Status keeps counting a title in its own state until text exists. A switch is greyed
 out, with the words "Not in this version yet.", for a way this version of Plexiac does not have.
 
+**Closed captions** are read with the FFmpeg that is already in the image, by decoding the whole video, so a two-hour 1080p
+recording takes roughly ten minutes. Pictures taller than 1080 lines are skipped with a reason. Only the first caption
+service (CC1) is read: captions lag the speech by a second or more, are often in upper case, and if a file carries two
+caption channels their words are mixed. The reader opens the file for reading only, through a link in a private
+temporary folder that is removed when it ends.
+
 ## 8. The Status page
 
 Open **Status** from the menu. What you see:
@@ -317,7 +323,7 @@ Open **Status** from the menu. What you see:
   - **Waiting to be read**: in the queue; the crawl has not reached them yet.
   - **No subtitles**: no subtitle track found. Add subtitles in Plex.
   - **Picture subtitles only**: the subtitles are images; they cannot be searched.
-  - **Closed captions only**: only captions hidden in the video's picture data were found.
+  - **Closed captions only**: only captions hidden in the video's picture data were found. With *Closed captions* on in Settings they are read and the title becomes searchable.
   - **Other language only**: only subtitles in a language other than the one you want.
   - **Could not be read**: something went wrong with these files; the list of problems below says what.
   The **Share** column is each state's part of the library.

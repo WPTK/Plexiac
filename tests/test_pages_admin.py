@@ -928,6 +928,14 @@ async def test_read_all_again_refuses_another_site(site):
     assert r.status_code == 403 and not site.app.state.rebuild["running"]
 
 
+@pytest.fixture(autouse=True)
+def readers_not_built_here(monkeypatch):
+    """Settings is tested with only the embedded reader in the table; each real reader has its own test file."""
+    from plexiac.crawler import readers
+    for lane in [lane for lane in readers.READERS if lane != "embedded"]:
+        monkeypatch.delitem(readers.READERS, lane)
+
+
 # ---- the optional readers ----------------------------------------------------------------------------------------
 
 def _readers_html(html: str) -> str:
@@ -946,7 +954,7 @@ async def test_readers_section_has_three_switches_off_and_disabled_while_this_ve
     for lane in ("ocr", "captions", "speech"):          # each switch is named by its label and described by its sentence
         assert re.search(rf'<label for="rd-{lane}">.*?id="rd-{lane}"[^>]*aria-describedby="rd-{lane}-d"', section)
         assert f'<p id="rd-{lane}-d"' in section
-    assert "wrong" in section and "mistakes" in section and "approximate" in section      # each names its mistakes
+    assert "wrong" in section and "lag speech" in section and "approximate" in section      # each names its mistakes
 
 
 async def test_a_reader_this_version_has_can_be_switched_on_and_the_waiting_count_shows_only_here(site, monkeypatch):

@@ -570,7 +570,7 @@ class Crawler:
                 from plexiac.plex.sync import path_failure_reason
                 raise RuntimeError(path_failure_reason(self._cfg, mappings, locations))
             threads = 2 if lane in HEAVY and self._decision(s).action == "full" else 1
-            data = await reader(self._deps, path, track, ReadOpts(
+            data = await reader(self._deps, path, {**track, "media": media}, ReadOpts(
                 readrate, lane_limit_s(lane, readrate, row["duration_ms"] or 0), threads, self._read_now))
             source = lane
         codec = track.get("codec") if lane == "api" else "srt"        # every other reader hands back SRT

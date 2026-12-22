@@ -773,7 +773,7 @@ SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading pace saved.",
 # The optional readers, in the order the page lists them: label, and one sentence that names the cost and the mistakes.
 READERS_TEXT = {
     "ocr": ("Picture subtitles", "Reads subtitles that are drawn, not typed. Slow, uses the processor, and some words will be wrong."),
-    "captions": ("Closed captions", "Reads the captions a recording carries. Slow, uses the processor, and the words can have mistakes."),
+    "captions": ("Closed captions", "Reads recorded captions. Slow, and uses the processor. Words lag speech, are often upper case, and caption channels get mixed."),
     "speech": ("Speech", "Listens to titles with no subtitles. Very slow, uses the processor, and the words are approximate."),
 }
 READER_UNAVAILABLE = "Not in this version yet."
