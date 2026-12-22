@@ -79,6 +79,7 @@ class Fake:
         self.black_first_n = 0         # the first N spoken lines of every title are black frames
         self.first_request_delay = 0.0   # seconds the first frame request of each title takes
         self.warm_delay = 0.0          # seconds every later frame request of a title takes
+        self.slow_items: set[int] = set()   # titles whose first frame request takes 0.3 s more, whatever the others do
         self.fail_first = False        # the first frame request of each title answers 500 (after its delay)
         self.frame_ts: list[int] = []  # the t of every frame request, in order
         self.rate_limit_first = 0      # answer this many frame requests with 429 first
@@ -199,8 +200,8 @@ class Fake:
             self.frame_ts.append(t)
             first = item_id not in self.frame_first
             self.frame_first.add(item_id)
-        if first and self.first_request_delay:
-            threading.Event().wait(self.first_request_delay)
+        if first and (self.first_request_delay or item_id in self.slow_items):
+            threading.Event().wait(self.first_request_delay + (0.3 if item_id in self.slow_items else 0))
         if first and self.fail_first:
             return h._json({"error": "boom"}, 500)
         if not first and self.warm_delay:
@@ -499,9 +500,61 @@ def test_a_slow_warm_thumbnail_fails_the_budget(fake, tmp_path, monkeypatch):
 
 
 def test_warm_thumbnails_stay_inside_the_frame_cap(fake, tmp_path):
+    _code, card = run(fake, tmp_path, "--max-frames", "6")
+    assert card["render_caps"]["used"]["frame"] == 6
+    assert 1 <= sum(len(f["warm_s"]) for f in frames_of(card, "thumb")) <= 2     # the rest is kept for a still and a preview
+
+
+def test_a_cap_with_no_room_for_a_warm_thumbnail_leaves_thumb_p95_unmeasured_and_says_so(fake, tmp_path):
     _code, card = run(fake, tmp_path, "--max-frames", "3")
     assert card["render_caps"]["used"]["frame"] == 3
-    assert sum(len(f["warm_s"]) for f in frames_of(card, "thumb")) == 1
+    assert sum(len(f["warm_s"]) for f in frames_of(card, "thumb")) == 0
+    row = check(card, "warm_thumbnails")
+    assert row["status"] == "skip" and "no warm thumbnail could run" in row["detail"]
+    budget = next(b for b in card["budgets"] if b["name"] == "thumb_p95")
+    assert budget["value"] is None and budget["status"] != "pass"
+
+
+def test_warm_thumbnails_that_all_fail_fail_the_run_instead_of_reading_na(fake, tmp_path):
+    first_seen: set[int] = set()
+    orig_get = fake.get
+
+    def get(h, path, q):         # every thumbnail after a title's first one answers 500
+        if path == "/api/frame" and q.get("h") == "240":
+            item = int(q["item"])
+            if item in first_seen:
+                return h._json({"error": "boom"}, 500)
+            first_seen.add(item)
+        return orig_get(h, path, q)
+    fake.get = get
+    code, card = run(fake, tmp_path, "--max-frames", "10")
+    assert code == 1 and check(card, "warm_thumbnails")["status"] == "fail"
+    assert next(b for b in card["budgets"] if b["name"] == "thumb_p95")["value"] is None
+
+
+def _warm_titles(card: dict) -> list[int]:
+    return [f["item_id"] for f in frames_of(card, "thumb") if f["warm_s"]]
+
+
+def test_which_titles_get_a_warm_thumbnail_does_not_depend_on_who_finishes_first(fake, tmp_path):
+    for slow in ({1}, {2}):
+        fake.slow_items = slow
+        fake.frame_seen.clear()
+        fake.frame_first.clear()
+        _code, card = run(fake, tmp_path, "--sample", "4", "--concurrency", "2", "--max-frames", "8")
+        order = [i["item_id"] for i in card["sample"]]
+        warm = _warm_titles(card)
+        assert len(warm) == 2 and sorted(warm) == sorted(order[:2]), (slow, order, warm)
+
+
+def test_the_2160p_still_and_a_preview_survive_the_warm_thumbnails(fake, tmp_path):
+    _code, card = run(fake, tmp_path, "--sample", "12", "--max-frames", "26")
+    sample = card["sample"]
+    assert any(i["resolution"] == "4K" for i in sample)
+    assert card["measurements"]["still_2160p_max"] is not None
+    assert len(frames_of(card, "preview")) >= 1
+    assert card["render_caps"]["used"]["frame"] == 26
+    assert isinstance(card["measurements"]["thumb_p95"], float)
 
 
 def test_a_failed_first_request_is_not_a_slow_first_picture(fake, tmp_path):
@@ -529,6 +582,9 @@ def test_a_retry_the_cap_blocked_is_not_reported_as_black(fake, tmp_path):
     _code, card = run(fake, tmp_path, "--max-frames", "2")
     frames = check(card, "frames_are_real_pictures")
     assert frames["status"] == "pass" and "not retried: frame cap" in frames["detail"]
+    blank = check(card, "blank_picture_check")
+    assert blank["status"] == "warn" and "none is blank" not in blank["detail"]
+    assert "2 of 2 first pictures were black" in blank["detail"] and "not checked" in blank["detail"]
     assert all(f["notes"] == ["not retried: frame cap"] and not f["problems"] for f in frames_of(card, "thumb"))
 
 
