@@ -10,8 +10,10 @@ else is a failure, and so is a call over --timeout seconds or a call that alloca
 Before fuzzing, the self-test checks that the reader came from this checkout's src and replays the inputs that once broke the
 readers (random bytes with a TTML hint among them); a reader that fails it stops the run.
 
-Standard library plus the app itself. The per-input time limit runs the call in a worker thread and waits on it, so it works
-on Windows (no signal.alarm). A call that hangs cannot be killed: it is reported and the run stops. See docs/qa/nightly.md.
+Standard library plus the app itself. Every call runs in the reader process of plexiac.subtitles.isolated, which is stopped by
+its own process id when the time is up: a reader that holds the interpreter lock (a regular expression that takes minutes) cannot
+hang the run, and nothing needs signal.alarm, so it works on Windows. The input is saved before the call and removed when
+the call is fine; a hang is reported, the input stays, the run stops and exits 1. See docs/qa/nightly.md.
 """
 from __future__ import annotations
 
@@ -20,13 +22,10 @@ import json
 import random
 import sys
 import tempfile
-import threading
 import time
-import tracemalloc
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 # The checkout's own src goes first, so an editable install of some other tree (or an old installed copy) can never be
 # the code under test; the self-test checks where the reader really came from.
@@ -34,10 +33,12 @@ SRC = Path(__file__).resolve().parents[1] / "src"
 if SRC.is_dir():
     sys.path.insert(0, str(SRC))
 from plexiac.subtitles import parse as _parse_module  # noqa: E402
-from plexiac.subtitles.parse import _FORMATS, decode, parse  # noqa: E402
+from plexiac.subtitles.isolated import ParseWorker, ReaderStopped, SubtitleReadError  # noqa: E402
+from plexiac.subtitles.parse import _FORMATS  # noqa: E402
+
+READER = "plexiac.subtitles.parse:parse"      # the reader under test, as the reader process imports it
 
 # What `parse` documents: cues, or ValueError. Nothing else may come out.
-DOCUMENTED = (ValueError,)
 SLOW_S = 0.05            # an input at least this slow is run again under tracemalloc
 TRACED_SLOWDOWN = 10     # the traced run gets this many times the time limit
 
@@ -125,69 +126,62 @@ def regression_inputs() -> Iterator[tuple[bytes, str | None]]:
         yield rng.randbytes(rng.randrange(1, 200)), "ttml"
 
 
-def _call(parse_fn: Any, data: bytes, hint: str | None, strip_sdh: bool, timeout: float) -> tuple[str | None, float]:
-    """One call in a worker thread: (how it failed or None, seconds it took)."""
-    box: dict[str, str] = {}
-
-    def work() -> None:
-        try:
-            decode(data)
-            parse_fn(data, hint, strip_sdh=strip_sdh)
-        except DOCUMENTED:
-            pass
-        except BaseException as e:      # every other kind of failure is the finding
-            box["error"] = f"{type(e).__name__}: {str(e)[:200]}"
-
-    t = threading.Thread(target=work, daemon=True)
-    t0 = time.monotonic()
-    t.start()
-    t.join(timeout)
-    if t.is_alive():
-        return f"took longer than {timeout:g} s and was abandoned", timeout
-    return box.get("error"), time.monotonic() - t0
-
-
-def check_one(parse_fn: Any, data: bytes, hint: str | None, strip_sdh: bool, timeout: float, memory_mib: float = 200.0) -> str | None:
+def check_one(worker: ParseWorker, data: bytes, hint: str | None, strip_sdh: bool, timeout: float, memory_mib: float = 200.0) -> str | None:
     """None when the input is handled as documented; otherwise one sentence saying how it was not.
 
-    The time limit is judged on an untraced call, because tracemalloc slows a call several times over and would turn a slow
-    but fine input into a false alarm. Memory is judged on a second, traced call, only for an input whose first call took
-    SLOW_S or more: allocating a few hundred MiB cannot happen faster than that."""
-    why, elapsed = _call(parse_fn, data, hint, strip_sdh, timeout)
-    if why or elapsed < SLOW_S:
-        return why
-    tracemalloc.start()
+    The call runs in the worker's reader process and is stopped there at `timeout`, whatever the reader is doing. The time
+    limit is judged on an untraced call, because tracemalloc slows a call several times over and would turn a slow but
+    fine input into a false alarm. A call that finished but took longer than `timeout` is a failure too. Memory is judged
+    on a second, traced call, only for an input whose first call took SLOW_S or more: allocating a few hundred MiB cannot
+    happen faster than that."""
+    t0 = time.monotonic()
     try:
-        why, _ = _call(parse_fn, data, hint, strip_sdh, timeout * TRACED_SLOWDOWN)
-        peak = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    if why:
-        return why
-    if peak > memory_mib * 2**20:
+        worker.run(data, hint, strip_sdh, limit_s=timeout)
+    except ValueError:         # the documented answer
+        pass
+    except ReaderStopped:
+        return f"took longer than {timeout:g} s and the reader process was stopped"
+    except SubtitleReadError as e:
+        return f"{e} {getattr(e, 'detail', '')}".strip()
+    elapsed = time.monotonic() - t0
+    if elapsed > timeout:
+        return f"took {elapsed:.1f} s, over the limit of {timeout:g} s"
+    if elapsed < SLOW_S:
+        return None
+    try:
+        _, peak = worker.run(data, hint, strip_sdh, trace=True, limit_s=timeout * TRACED_SLOWDOWN)
+    except ValueError:
+        return None
+    except ReaderStopped:
+        return f"took longer than {timeout * TRACED_SLOWDOWN:g} s traced and the reader process was stopped"
+    except SubtitleReadError as e:
+        return f"{e} {getattr(e, 'detail', '')}".strip()
+    if peak is not None and peak > memory_mib * 2**20:
         return f"allocated {peak / 2**20:.0f} MiB at its peak, over {memory_mib:g} MiB"
     return None
 
 
-def self_test() -> list[str]:
+def self_test(worker: ParseWorker) -> list[str]:
     """Problems found replaying the inputs that once broke a reader; empty when all are handled."""
     problems = []
     where = Path(_parse_module.__file__).resolve()
     if SRC.resolve() not in where.parents:
         problems.append(f"the reader under test is {where}, not the one in this checkout ({SRC}); run from the checkout with its src first on the path")
     for data, hint in regression_inputs():
-        why = check_one(parse, data, hint, False, 5.0, memory_mib=1e9)
+        why = check_one(worker, data, hint, False, 5.0, memory_mib=1e9)
         if why:
             problems.append(f"{hint} {data[:40]!r}: {why}")
     return problems
 
 
-def save(out: Path, seed: int, n: int, data: bytes, hint: str | None, strip_sdh: bool, why: str) -> None:
+def save(out: Path, seed: int, n: int, data: bytes, hint: str | None, strip_sdh: bool, why: str) -> Path:
+    """Write the input and what is known about it; returns the stem of the two files."""
     out.mkdir(parents=True, exist_ok=True)
-    stem = f"fail-{seed}-{n}"
-    (out / f"{stem}.bin").write_bytes(data)
-    (out / f"{stem}.json").write_text(json.dumps({"seed": seed, "input_number": n, "hint": hint, "strip_sdh": strip_sdh, "why": why,
-                                                  "bytes": len(data)}, indent=1), encoding="utf-8")
+    stem = out / f"fail-{seed}-{n}"
+    stem.with_suffix(".bin").write_bytes(data)
+    stem.with_suffix(".json").write_text(json.dumps({"seed": seed, "input_number": n, "hint": hint, "strip_sdh": strip_sdh,
+                                                     "why": why, "bytes": len(data)}, indent=1), encoding="utf-8")
+    return stem
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -199,12 +193,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--memory-mib", type=float, default=200.0)
     ap.add_argument("--out", type=Path, default=Path(tempfile.gettempdir()) / "plexiac-fuzz")
     ap.add_argument("--skip-self-test", action="store_true", help="for the tests of this script only")
+    ap.add_argument("--reader", default=READER, help="module:function of the reader to fuzz; for the tests of this script only")
     a = ap.parse_args(argv)
     seed = a.seed if a.seed is not None else random.SystemRandom().randrange(2**31)
     warnings.filterwarnings("ignore")      # pysubs2 warns about lines it may have skipped; random bytes hit that all the time
     print(f"fuzz_parse: seed {seed}", flush=True)
+    worker = ParseWorker(a.reader, limit_s=a.timeout)
+    try:
+        return _run(a, seed, worker)
+    finally:
+        worker.close()
+
+
+def _run(a: argparse.Namespace, seed: int, worker: ParseWorker) -> int:
     if not a.skip_self_test:
-        problems = self_test()
+        problems = self_test(worker)
         for p in problems:
             print(f"self-test failure: {p}")
         if problems:
@@ -216,13 +219,18 @@ def main(argv: list[str] | None = None) -> int:
         if time.monotonic() - started >= a.seconds or (a.max_inputs is not None and n > a.max_inputs):
             break
         count = n
-        why = check_one(parse, data, hint, strip_sdh, a.timeout, a.memory_mib)
-        if why:
-            failures += 1
-            print(f"FAIL input {n} (seed {seed}, hint {hint}, strip_sdh {strip_sdh}, {len(data)} bytes): {why}", flush=True)
-            save(a.out, seed, n, data, hint, strip_sdh, why)
-            if "abandoned" in why or failures >= 20:
-                break      # a hung call keeps running in its thread; more calls would only pile up behind it
+        # Saved before the call and removed when it is fine: a run that dies or is cancelled mid-call leaves the input behind.
+        stem = save(a.out, seed, n, data, hint, strip_sdh, "the call did not finish")
+        why = check_one(worker, data, hint, strip_sdh, a.timeout, a.memory_mib)
+        if not why:
+            stem.with_suffix(".bin").unlink(missing_ok=True)
+            stem.with_suffix(".json").unlink(missing_ok=True)
+            continue
+        failures += 1
+        print(f"FAIL input {n} (seed {seed}, hint {hint}, strip_sdh {strip_sdh}, {len(data)} bytes): {why}", flush=True)
+        save(a.out, seed, n, data, hint, strip_sdh, why)
+        if "stopped" in why or failures >= 20:
+            break      # a hang is the finding; more inputs would only wait behind the next one
     seconds = time.monotonic() - started
     print(json.dumps({"seed": seed, "inputs": count, "failures": failures, "seconds": round(seconds, 1),
                       "inputs_per_second": round(count / seconds, 1) if seconds else None}))
