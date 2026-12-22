@@ -314,3 +314,28 @@ def test_a_hostile_file_name_is_escaped_in_the_log(data_dir: Path, caplog: pytes
         assert userfonts._loads(data_dir / "bad\x1b[2Jname.ttf") is False    # the name alone is enough; no file needed
     log = "\n".join(r.getMessage() for r in caplog.records)
     assert "bad" in log and "\x1b" not in log
+
+
+def test_a_font_over_the_size_limit_is_skipped_and_the_log_says_so(
+        data_dir: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    put(data_dir, "big.ttf", "中")
+    put(data_dir, "small.ttf", "")
+    monkeypatch.setattr(userfonts, "MAX_BYTES", len(make_font("")) + 1)
+    with caplog.at_level(logging.WARNING, logger="plexiac.fonts"):
+        assert userfonts.faces()[1] == ["user:small.ttf"]
+    log = "\n".join(r.getMessage() for r in caplog.records)
+    assert "big.ttf" in log and "larger than" in log
+
+
+def test_no_log_line_carries_a_path(data_dir: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    put(data_dir, "big.ttf", "中")
+    (data_dir / "fonts" / "broken.ttf").write_bytes(b"not a font")
+    for i in range(userfonts.MAX_FILES):
+        put(data_dir, f"z{i}.ttf", "")
+    monkeypatch.setattr(userfonts, "MAX_BYTES", len(make_font("")) + 1)
+    with caplog.at_level(logging.WARNING, logger="plexiac.fonts"):
+        userfonts.faces()
+    assert len(caplog.records) >= 2
+    for record in caplog.records:
+        text = record.getMessage()
+        assert str(data_dir) not in text and os.sep not in text and "/" not in text, text
