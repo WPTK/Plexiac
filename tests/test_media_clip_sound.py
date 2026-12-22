@@ -256,7 +256,21 @@ def test_silent_command_lines_match_the_ones_before_the_change() -> None:
                 now[k + "/webp"] = clip.webp_cmd(f, 5000, 4000, "o.webp", **kw)
                 now[k + "/palette"] = clip.gif_palette_cmd(f, 5000, 4000, "p.png", **kw)
                 now[k + "/gif"] = clip.gif_render_cmd(f, 5000, 4000, "p.png", "o.gif", **kw)
-    assert now == golden
+    assert {k: strip_threads(v) for k, v in now.items()} == {k: strip_threads(v) for k, v in golden.items()}
+
+
+def strip_threads(cmd: list[str]) -> list[str]:
+    """`cmd` without its thread options, so the golden keeps proving the rest of each command line is unchanged."""
+    out: list[str] = []
+    skip = False
+    for arg in cmd:
+        if skip:
+            skip = False
+        elif arg in ("-threads", "-filter_threads", "-filter_complex_threads"):
+            skip = True
+        else:
+            out.append(arg)
+    return out
 
 
 @pytest.mark.parametrize("changes", [{}, {"interlaced": True}, {"codec": "mpeg2video"}])

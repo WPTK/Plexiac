@@ -45,6 +45,9 @@ BUDGETS: list[dict[str, Any]] = [
     {"name": "memory_peak", "limit": 1.6, "unit": "GiB", "what": "container memory.peak over the whole run"},
     {"name": "ffmpeg_rss_sum_max", "limit": 1024, "unit": "MiB", "what": "largest total of all FFmpeg/ffprobe RSS at one sample"},
     {"name": "ffmpeg_rss_single_max", "limit": 640, "unit": "MiB", "what": "largest RSS of any single FFmpeg/ffprobe process"},
+    # shortcut: provisional limit, not yet calibrated. Set it to about 2x the highest pids_peak of three runs on the
+    # CI runner and one on a many-core host (docs/qa/container-gate.md), then keep it with the container's pids_limit.
+    {"name": "pids_peak", "limit": 256, "unit": "count", "what": "most processes and threads in the container at once (cgroup pids)"},
     {"name": "app_rss_idle", "limit": 160, "unit": "MiB", "what": "app process RSS at idle"},
     {"name": "thumb_cold_p95_long", "limit": 0.5, "unit": "s", "what": "cold preview thumbnail p95, long fixture"},
     {"name": "thumb_first_long", "limit": 0.5, "unit": "s", "what": "very first preview thumbnail of the long item"},
@@ -194,15 +197,18 @@ def markdown(report: dict[str, Any]) -> str:
 def summarise_samples(samples: list[dict[str, Any]]) -> dict[str, float | None]:
     """Reduce the in-container sampler lines to the run-wide figures. Empty input gives Nones (not run)."""
     if not samples:
-        return {"ffmpeg_rss_sum_max": None, "ffmpeg_rss_single_max": None, "memory_peak": None, "oom_kill": None}
+        return {"ffmpeg_rss_sum_max": None, "ffmpeg_rss_single_max": None, "memory_peak": None, "oom_kill": None,
+                "pids_peak": None}
     sums = [sum(s["ffmpeg"]) for s in samples]
     singles = [max(s["ffmpeg"]) for s in samples if s["ffmpeg"]] or [0]
     peaks = [s["peak"] for s in samples if s.get("peak") is not None]
     cur = [s["cur"] for s in samples if s.get("cur") is not None]
     ooms = [s["oom_kill"] for s in samples if s.get("oom_kill") is not None]
     peak = max(peaks) if peaks else (max(cur) if cur else None)
+    pids = [s[k] for s in samples for k in ("pids_peak", "pids") if s.get(k) is not None]    # pids.peak is missing before Linux 6.1
     return {"ffmpeg_rss_sum_max": max(sums) / 1024, "ffmpeg_rss_single_max": max(singles) / 1024,
-            "memory_peak": peak / 2**30 if peak is not None else None, "oom_kill": float(max(ooms)) if ooms else None}
+            "memory_peak": peak / 2**30 if peak is not None else None, "oom_kill": float(max(ooms)) if ooms else None,
+            "pids_peak": float(max(pids)) if pids else None}
 
 
 def ffmpeg_left_after(samples: list[dict[str, Any]], t_signal: float, grace_s: float = 10.0) -> int:
