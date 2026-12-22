@@ -161,3 +161,12 @@ async def test_a_late_detection_does_not_overwrite_never(tmp_path, letterbox, ga
     await running
     assert stored(ctx) == probe.NO_CROP
     assert (await probe.crop_state(ctx, item))["state"] == "uncropped"
+
+
+async def test_detect_again_starts_eight_samples_and_no_more(tmp_path, letterbox) -> None:
+    runner = Counting()
+    ctx, item = make_ctx(tmp_path, letterbox, auto_crop=True, runner=runner)
+    await probe.set_crop(ctx, item, "never")
+    assert runner.samples == 0
+    state = await probe.set_crop(ctx, item, "detect")
+    assert state["state"] == "cropped" and runner.samples == probe.CROP_SAMPLES

@@ -148,6 +148,9 @@ async def stored_crop(ctx: MediaContext, item_id: int) -> str | None    # for pr
 - `probe.crop` stores `''` when detection ran and found nothing to crop; `NULL` means not checked yet. A new file
   fingerprint resets both. A sample that could not run (an FFmpeg error or a timeout) is not a vote for "no bars":
   detection raises, `crop` returns None for this request and stores nothing, so the next request tries again.
+- The person can overwrite the stored answer for one file version: `probe.set_crop(ctx, item, "never")` stores `''` and `"detect"` clears it and detects again;
+  `probe.crop_state` reads it (`cropped`, `uncropped`, `unknown`, `off`) without detecting. Routes: `GET` and `PUT /api/items/{id}/crop`. A detection fills an empty
+  answer only (`_save_crop` writes `WHERE crop IS NULL`), so one that was running cannot undo the person's answer. "Never" follows the file version like a detected answer: a new file resets it. The scrub thumbnails (`GET /api/frame`) may show the old crop for up to a day from the browser cache; the main picture is a POST and does not.
 - **Previews never wait for detection.** `frames.still(..., accurate=False)` and `frames.strip` call `stored_crop`: the
   stored answer, or no crop at once plus a request to `ctx.crops` (`media/background.py`, `BackgroundCrops`). That
   runs one detection at a time, one flight per item through `ctx.flights`, drops a request when the FFmpeg queue has
