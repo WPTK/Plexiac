@@ -5,6 +5,7 @@ import codecs
 import html
 import itertools
 import re
+import xml.etree.ElementTree as ET
 
 import pysubs2
 from charset_normalizer import from_bytes
@@ -57,19 +58,24 @@ def _strip_sdh(text: str) -> str:
     return "\n".join(kept)
 
 
+# What pysubs2 lets out for text that is not the format asked for: its own error, and, from the TTML reader only, the XML parse error,
+# a missing "end" attribute (KeyError) and a time it cannot read (NotImplementedError). Nothing wider is caught.
+_NOT_THIS_FORMAT = (pysubs2.exceptions.Pysubs2Error, ET.ParseError, KeyError, NotImplementedError)
+
+
 def _load(text: str, codec_hint: str | None) -> pysubs2.SSAFile:
     """Parse as the hint says; if that finds nothing (a wrong hint), detect the format from the content."""
     fmt = _FORMATS.get((codec_hint or "").lower())
     if fmt is not None:
         try:
             subs = pysubs2.SSAFile.from_string(text, format_=fmt)
-        except pysubs2.exceptions.Pysubs2Error:
+        except _NOT_THIS_FORMAT:
             subs = None
         if subs:
             return subs
     try:
         return pysubs2.SSAFile.from_string(text)
-    except pysubs2.exceptions.Pysubs2Error:
+    except _NOT_THIS_FORMAT:
         raise ValueError("unrecognised subtitle format") from None
 
 
