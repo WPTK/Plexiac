@@ -111,3 +111,37 @@ def test_the_image_ships_one_software_vulkan_driver_and_holds_it_to_two_threads(
     assert "mesa-vulkan-drivers" in shipped
     assert "grep -v '^lvp_icd.json$' | xargs -r rm -f" in shipped, "the other drivers' entries are not removed"
     assert "LP_NUM_THREADS=2" in shipped
+
+
+# ---- what the optional readers need in the image -------------------------------------------------------------------------
+
+def _stages() -> dict[str, str]:
+    """The Dockerfile's stages by name; the last one, which ships, is 'final'."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    parts = re.split(r"^FROM \S+(?: AS (\S+))?\n", text, flags=re.M)[1:]
+    return {name or "final": body for name, body in zip(parts[0::2], parts[1::2], strict=True)}
+
+
+def test_the_image_carries_text_recognition_with_english_data_only() -> None:
+    shipped = _stages()["final"]
+    assert re.search(r"apt-get install -y --no-install-recommends [^\n&]*\btesseract-ocr tesseract-ocr-eng\b", shipped)
+    assert "tessdata/osd.traineddata" in shipped, "the page-direction data the reader never uses is not removed"
+
+
+def test_the_speech_program_is_built_from_pinned_sources_and_sits_where_the_reader_looks() -> None:
+    from plexiac.subtitles import speech
+    stages = _stages()
+    build, shipped = stages["whisper-build"], stages["final"]
+    # three downloads (the source and two model files), each checked against a digest written in this file
+    assert len(re.findall(r"^ARG \w+_SHA256=[0-9a-f]{64}$", build, flags=re.M)) == 3
+    assert build.count("curl -fsSL") == 3 == build.count("sha256sum -c -")
+    assert "refs/heads" not in build and "/resolve/main/" not in build, "a download names a branch, not a fixed revision"
+    for path in (speech.PROGRAM, speech.MODEL, speech.VAD_MODEL):
+        folder, name = path.rsplit("/", 1)
+        assert name in build and folder in shipped, path
+    assert "ldconfig" in shipped and f"ln -s /usr/local/lib/whisper/whisper-cli {speech.PROGRAM}" in shipped
+
+
+def test_the_shipped_stage_fetches_nothing_but_its_packages() -> None:
+    shipped = _stages()["final"]
+    assert not re.search(r"\b(curl|wget|git clone|pip install)\b|https?://(?!127\.0\.0\.1)", shipped)   # its own health check aside

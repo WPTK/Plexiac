@@ -4,6 +4,8 @@ job only."""
 from __future__ import annotations
 
 import json
+import os
+import re
 import shutil
 import struct
 from pathlib import Path
@@ -295,3 +297,22 @@ async def test_real_whisper_hears_nothing_in_silence(tmp_path):
     srt = await speech.transcribe(clip, 0, opts(timeout_s=300))
     assert srt == b""
 
+
+
+SAMPLE = os.environ.get("PLEXIAC_SPEECH_SAMPLE")        # a WAV of recorded English speech, handed in by the container job
+
+
+@real
+@pytest.mark.skipif(not SAMPLE, reason="no recorded speech was handed in (PLEXIAC_SPEECH_SAMPLE)")
+async def test_real_whisper_writes_the_words_of_recorded_speech(tmp_path):
+    """The whole path on a real voice: FFmpeg decodes the audio of a media file, the program hears it through the voice
+    filter and prints timed lines, and those lines come back as SRT. The recording is the eleven-second public-domain
+    speech that ships with the speech program's source; the container job takes it from the build stage."""
+    import subprocess
+    clip = tmp_path / "speech.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-loglevel", "error", "-i", SAMPLE, "-c:a", "aac", "-b:a", "96k", str(clip)],
+                   check=True)
+    cues = parse(await speech.transcribe(clip, 0, opts(timeout_s=600)), "srt")
+    heard = re.sub(r"[^a-z ]", "", " ".join(c.text for c in cues).lower())
+    assert "ask not what your country can do for you" in heard, heard
+    assert cues and cues[0].start_ms < 3000 and cues[-1].end_ms <= 12_000, [(c.start_ms, c.end_ms) for c in cues]

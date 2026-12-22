@@ -61,8 +61,8 @@ jobs:
     # the ones that ship.
     container: python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
     steps:
-      - name: Install FFmpeg, git and Node
-        run: apt-get update && apt-get install -y --no-install-recommends ffmpeg git nodejs
+      - name: Install FFmpeg, Tesseract, git and Node
+        run: apt-get update && apt-get install -y --no-install-recommends ffmpeg tesseract-ocr tesseract-ocr-eng git nodejs
       - uses: actions/checkout@v7.0.1
       - name: Let git read the checkout inside the container (the attribution test runs git)
         run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
@@ -116,7 +116,7 @@ jobs:
   image:
     name: container build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20      # the build compiles the speech program (a few minutes) and runs the readers' real tests
     env:
       # The scanner, by digest: a tag can be moved, a digest cannot. Raise the tag and the digest together.
       TRIVY: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
@@ -132,6 +132,18 @@ jobs:
           if docker run --rm --entrypoint python plexiac:ci -m pip --version; then
             echo "::error::pip is in the image. The app installs nothing at run time; see the Dockerfile."; exit 1
           fi
+      - name: The optional readers' real programs work inside the image (text recognition, closed captions, speech)
+        run: |
+          docker run --rm --entrypoint tesseract plexiac:ci --list-langs | tee langs.txt
+          grep -qx eng langs.txt && ! grep -qx osd langs.txt
+          # the recorded speech is the short public-domain sample in the speech program's own source (the build stage)
+          docker build --target whisper-build -t plexiac:whisper-build .
+          mkdir -p "$RUNNER_TEMP/speech"
+          id=$(docker create plexiac:whisper-build)
+          docker cp "$id:/w/samples/jfk.wav" "$RUNNER_TEMP/speech/jfk.wav"
+          docker rm "$id" >/dev/null
+          docker run --rm -u 0:0 -e CI=true -e PLEXIAC_SPEECH_SAMPLE=/speech/jfk.wav \
+            -v "$PWD:/repo:ro" -v "$RUNNER_TEMP/speech:/speech:ro" --entrypoint sh plexiac:ci /repo/scripts/ci_real_readers.sh
       - name: Scan the image for known vulnerabilities (the full list, kept as an artifact)
         run: |
           mkdir -p scan-out "$RUNNER_TEMP/trivy"
@@ -149,7 +161,7 @@ jobs:
   gate:
     name: container gate (2 GB)
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25      # five more than before: the build now compiles the speech program
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Build the image
