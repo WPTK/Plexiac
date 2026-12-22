@@ -447,3 +447,28 @@ def test_the_gif_mark_sits_on_the_picture_whatever_its_shape(browser, saved_app_
         assert abs((t[2] - t[0]) / (t[3] - t[1]) - 16 / 9) < 0.02, "the tile keeps its shape"
     finally:
         context.close()
+
+
+def test_back_to_saved_returns_to_the_same_scroll(page_wide, saved_app_url):
+    """The page is complete at load (every loaded page is drawn in one answer), so the browser's own scroll restoration
+    applies. Measured, not built: if this fails, Saved needs its own scroll memory."""
+    page = page_wide
+    page.goto(saved_app_url + "/", wait_until="domcontentloaded")
+    clear(page)
+    for i in range(80):
+        make(page, title=f"P{i}", caption=f"C{i}")
+    page.goto(saved_app_url + "/saved")
+    page.locator("#more").click()
+    page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 72")
+    page.evaluate("window.scrollTo(0, 1800)")
+    page.wait_for_function("() => Math.round(scrollY) === 1800")
+    target = page.evaluate("""() => { const a = [...document.querySelectorAll('#wall .hit a')]
+        .find((x) => { const b = x.getBoundingClientRect(); return b.top > 100 && b.bottom < innerHeight - 100; });
+        return a.getAttribute('href'); }""")
+    with page.expect_navigation():
+        page.locator(f"#wall a[href='{target}']").first.click()
+    page.go_back()
+    page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 72")
+    page.wait_for_function("() => document.readyState === 'complete'")
+    after = page.evaluate("Math.round(scrollY)")
+    assert abs(after - 1800) <= 4, f"scroll came back to {after}, not 1800"
