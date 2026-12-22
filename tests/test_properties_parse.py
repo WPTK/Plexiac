@@ -13,6 +13,9 @@ from plexiac.models import Cue
 from plexiac.subtitles.parse import _FORMATS, parse
 from plexiac.textnorm import display_text
 
+# pysubs2 warns about a line it may have skipped; random bytes hit that all the time and it is not a fault here
+pytestmark = pytest.mark.filterwarnings("ignore::pysubs2.warnings.PossibleMissedSubtitleWarning")
+
 HINTS = [None, *sorted(_FORMATS)]
 SEEDS = [
     b"1\n00:00:01,000 --> 00:00:02,000\nHello there\n\n2\n00:00:03,000 --> 00:00:04,000\nGeneral Kenobi\n",
@@ -118,10 +121,14 @@ def test_well_formed_files_keep_every_distinct_cue(rows, kind, shuffled):
     assert {c.text for c in cues} == {t for _, t in spoken}
 
 
-@pytest.mark.parametrize("data", [b"\x00", b"<tt", b"<?xml"], ids=["nul", "cut-tag", "cut-declaration"])
-@pytest.mark.parametrize("hint", ["ttml", None])
-def test_text_that_is_not_xml_is_an_unrecognised_format(data, hint):
+# Only the cases that fail without the fix: the TTML reader is reached by the hint; the same inputs with no hint
+# are read by another format's reader and passed either way, so they are left out.
+NOT_XML = [(b"\x00", "nul"), (b"<tt", "cut-tag"), (b"<?xml", "cut-declaration"), (TTML_NO_END, "no-end"), (TTML_BAD_TIME, "bad-time")]
+
+
+@pytest.mark.parametrize("data", [d for d, _ in NOT_XML], ids=[i for _, i in NOT_XML])
+def test_text_that_is_not_xml_is_an_unrecognised_format(data):
     """Found by test_parse_raises_only_value_error: the TTML reader let an XML ParseError, a KeyError and a
     NotImplementedError out, so a failed job was recorded as 'unclosed token: line 1, column 0' instead of the format sentence."""
     with pytest.raises(ValueError, match="unrecognised subtitle format"):
-        parse(data, hint)
+        parse(data, "ttml")
