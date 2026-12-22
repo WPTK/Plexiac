@@ -2,6 +2,8 @@
    Colours, type sizes and spacing come from tokens.css; shared pieces (.bar, .btn, .sheet, .kind) live in app.css. */
 @layer components {
   /* ---- the grid ---- */
+  .p-saved main > .note { margin: 0; padding: 0 var(--space-2); }   /* "Removed" lines up with the tiles' left edge */
+  @media (min-width: 700px) { .p-saved main > .note { padding-inline: var(--space-4); } }
   /* The box is reserved before the thumbnail arrives, and stays when a piece has none. */
   .p-saved .hit .pic { aspect-ratio: 16 / 9; background: var(--pic); border-radius: 6px; }
   /* the whole piece in each tile, centred on the tile's own background (the results wall crops, Saved does not) */

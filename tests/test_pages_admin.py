@@ -677,8 +677,10 @@ async def test_reading_subtitles_is_gentle_normal_or_fast(site):
     assert settings.get(con, "reading_pace") == "fast"
     page = await site.get(r.headers["location"].split("#")[0])
     assert re.search(r'id="pace-fast"[^>]*aria-pressed="true"', page.text) and "Reading pace saved." in page.text
+    assert page.text.count('<p class="note">Reading pace saved.</p>') == 1        # said once, beside the heading it belongs to
     htmx = await site.post("/settings/reading", data={"pace": "gentle"}, headers={"hx-request": "true"})
     assert 'data-announce="Reading pace saved."' in htmx.text and re.search(r'id="pace-gentle"[^>]*aria-pressed="true"', htmx.text)
+    assert '<p class="note">Reading pace saved.</p>' in htmx.text
     assert "<html" not in htmx.text and settings.get(con, "reading_pace") == "gentle"
 
 

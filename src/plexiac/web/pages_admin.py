@@ -742,8 +742,7 @@ async def _settings_page(request: Request, replace: dict[str, dict[str, Any]] | 
     for sid in SECTIONS:
         sections.append(replace[sid] if replace and sid in replace
                         else await _section_ctx(request, sid, saved=SAVED_TEXT.get(sid) if saved == sid else None))
-    return render(request, "settings.html", title="Settings", nav="status", sections=sections,
-                  flash=SAVED_TEXT.get(saved or ""))
+    return render(request, "settings.html", title="Settings", nav="status", sections=sections)
 
 
 @router.get("/settings", response_class=HTMLResponse)

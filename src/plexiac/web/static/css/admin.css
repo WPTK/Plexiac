@@ -24,6 +24,10 @@
 
   /* ---- the rest of Status, Settings and setup ---- */
   .plain .note { display: flex; margin: var(--space-2) 0 0; }
+  /* The word for a save sits on the heading's own line, so it can never push a control down or out of reach. */
+  .plain .head { display: flex; flex-wrap: wrap; align-items: baseline; column-gap: var(--space-3); margin: var(--space-5) 0 var(--space-2); }
+  .plain .head h2 { margin: 0; }
+  .plain .head .note { margin: 0; min-height: 0; }
   .plain .note:empty { display: none; }
   .plain .picks label > span:has(.dim) { display: flex; flex-direction: column; }
   .plain .find { margin: 0 0 var(--space-2); }

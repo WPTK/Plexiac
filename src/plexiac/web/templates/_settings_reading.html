@@ -1,5 +1,5 @@
 <section id="sec-reading" aria-labelledby="h-reading"{% if s.saved %} data-announce="{{ s.saved }}"{% endif %}>
-  <h2 id="h-reading">Reading subtitles</h2>
+  <div class="head"><h2 id="h-reading">Reading subtitles</h2>{% if s.saved %}<p class="note">{{ s.saved }}</p>{% endif %}</div>
   {% if s.error %}<p class="problem" role="alert">{{ s.error }}</p>{% endif %}
   <form method="post" action="{{ url('/settings/reading') }}" hx-post="{{ url('/settings/reading') }}" hx-target="#sec-reading" hx-swap="outerHTML">
     <div class="seg full" role="group" aria-label="Reading subtitles">

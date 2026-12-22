@@ -1,5 +1,5 @@
 <section id="sec-look" aria-labelledby="h-look"{% if s.saved %} data-announce="{{ s.saved }}"{% endif %}>
-  <h2 id="h-look">Look</h2>
+  <div class="head"><h2 id="h-look">Look</h2>{% if s.saved %}<p class="note">{{ s.saved }}</p>{% endif %}</div>
   {% if s.error %}<p class="problem" role="alert">{{ s.error }}</p>{% endif %}
   <form method="post" action="{{ url('/settings/look') }}" hx-post="{{ url('/settings/look') }}" hx-target="#sec-look" hx-swap="outerHTML" data-look>
     <div class="swatches" role="group" aria-label="Look">

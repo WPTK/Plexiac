@@ -9,6 +9,7 @@
 {% block body_class %}p-saved{% endblock %}
 {% block bar %}{{ page_bar("Saved", url("/")) }}{% endblock %}
 {% block main %}
+{% if removed %}<p class="note">Removed</p>{% endif %}
 {% if entries %}
 <div class="wall" id="wall" data-saved-wall data-loads="{{ loads }}">
 {%- for e in entries %}{{ cell(e) }}{% endfor -%}

@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from plexiac import demo
 
+from . import reach
 from .conftest import PHONE, WIDE, serve, wait_for_items
 from .pages_saved import base_of, clear, make, seed
 from .test_editor_browser import BANNED, open_editor, wait_for_picture
@@ -289,6 +290,8 @@ def test_removing_goes_back_to_saved_says_removed_and_the_piece_is_gone(page_pho
     page.locator("#remove").get_by_role("button", name="Remove").click()
     page.wait_for_url(re.compile(r"/saved$"))
     expect(page.locator("#live")).to_have_text("Removed")
+    expect(page.locator(".note")).to_have_text("Removed")           # the same word, seen as well as heard
+    assert not reach.seen(page, ["#wall .hit a.go"]), "the first piece is still on screen and on top"
     assert page.url == saved_app_url + "/saved", "?deleted= is gone from the address"
     assert page.locator(".notice:visible, [role=alert]:visible").count() == 0, "no banner"
     assert page.locator(f"a[href$='/saved/{made['picture']}']").count() == 0

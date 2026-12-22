@@ -95,6 +95,10 @@ document.body.addEventListener("htmx:afterRequest", (event) => {
   } catch { /* the address is only a convenience */ }
 });
 
+// A section saved by a plain form post comes back with its note already on the page: say it once, as a swap does.
+const sectionNote = document.querySelector("section[data-announce]");
+if (sectionNote) announce(sectionNote.dataset.announce);
+
 // "Saved." on the Web address page arrives with the page. Script speaks it through the live region instead of the note.
 const savedNote = document.getElementById("web-saved");
 if (savedNote) {
