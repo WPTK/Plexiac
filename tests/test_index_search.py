@@ -307,8 +307,8 @@ class RecordingEngine:
     def match_phrase(self, words, prefix=False):
         return self._call("match_phrase", list(words), prefix)
 
-    def match_near(self, words, distance):
-        return self._call("match_near", list(words), distance)
+    def match_near(self, words, distance, stop=None):
+        return self._call("match_near", list(words), distance, stop)
 
     def has_term(self, term):
         return self._call("has_term", term)

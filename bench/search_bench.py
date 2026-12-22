@@ -250,7 +250,8 @@ def _mutate(word: str, rng: random.Random) -> str:
 
 def make_queries(con: sqlite3.Connection, facet_values: dict[str, list[str]], seed: int, gap_ms: int) -> list[dict]:
     """Queries drawn from the built index, so they exist in it. Classes: common word, mid-frequency word, common
-    phrase, sampled phrase inside one cue, phrase across two cues, typo, prefix, and filtered variants."""
+    phrase, near_common (commonest words, no phrase hit, so the near fallback), sampled phrase inside one cue, phrase
+    across two cues, typo, prefix, and filtered variants."""
     rng = random.Random(seed)
     ids = [r[0] for r in con.execute("SELECT id FROM item WHERE n_cues >= 20")]
     sample = rng.sample(ids, min(300, len(ids)))
@@ -344,6 +345,13 @@ def make_queries(con: sqlite3.Connection, facet_values: dict[str, list[str]], se
     for q in base:
         for fs in filter_sets:
             add("filtered_" + q["cls"], q["q"], filters=fs)
+    # Last, so the random draws of every other class are the same as before this class existed.
+    # Three of the commonest words in an order the sample never says: no phrase matches, so the search falls to the
+    # "words close together" match, the most expensive path (a run of dialogue holds all three, often across a gap).
+    top = ranked[:12]
+    triples = [t for t in itertools.permutations(top, 3) if t not in trigrams]
+    for t in rng.sample(triples, min(4, len(triples))):
+        add("near_common", " ".join(t))
     return out
 
 

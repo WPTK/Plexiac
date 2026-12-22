@@ -8,14 +8,14 @@ import threading
 import time
 from collections import OrderedDict
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
 from .. import settings, textnorm
 from ..models import Hit, SearchResult
 from . import locator
-from .engine import TextIndex
+from .engine import Stop, TextIndex
 from .facets import ItemFacets
 from .speller import Speller, candidates, did_you_mean
 from .store import vocab_generation
@@ -49,6 +49,7 @@ class _Match:
     ids: np.ndarray
     values: np.ndarray             # occurrences (exact, corrected) or relevance score (near)
     prefix: bool = False           # the last word was matched as a stem; the locator must find it the same way
+    incomplete: bool = False       # the near fallback was stopped early: the ids are some of the matches, not all
 
 
 _NO_MATCH = _Match("none", [], np.empty(0, np.int64), np.empty(0, np.int32))
@@ -161,7 +162,8 @@ class Searcher:
 
     def _cached(self, key: tuple, compute: Callable[[], _Match]) -> _Match:
         """The cached match for `key`, or a new one. A match is kept only when the cache was not dropped while it
-        was being computed: one made from the index as it was before a swap must not outlive the swap."""
+        was being computed (one made from the index as it was before a swap must not outlive the swap) and only when
+        it is complete (an answer cut short by a time limit belongs to that request, not to the next one)."""
         with self._lock:
             if key in self._cache:
                 self._cache.move_to_end(key)
@@ -169,7 +171,7 @@ class Searcher:
             epoch = self._epoch
         match = compute()
         with self._lock:
-            if epoch == self._epoch:
+            if epoch == self._epoch and not match.incomplete:
                 self._cache[key] = match
                 if len(self._cache) > CACHE_SIZE:
                     self._cache.popitem(last=False)
@@ -183,14 +185,16 @@ class Searcher:
                 self._speller_generation = generation
             return self._speller
 
-    def _resolve(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False) -> _Match:
+    def _resolve(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False,
+                 stop: Stop | None = None) -> _Match:
         """Exact, then corrected (unless `exact`), then near. The outcome is cached whole, so a repeat costs no
         engine call."""
         # The vocabulary generation is part of the key: a "no correction found" outcome must not outlive a refresh.
         key = (tuple(words), prefix, near_distance, vocab_generation(self.con), exact)
-        return self._cached(key, lambda: self._match(words, prefix, near_distance, exact))
+        return self._cached(key, lambda: self._match(words, prefix, near_distance, exact, stop))
 
-    def _match(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False) -> _Match:
+    def _match(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False,
+               stop: Stop | None = None) -> _Match:
         ids, counts = self.engine.match_phrase(words, prefix)
         if len(ids):
             return _Match("exact", words, ids, counts, prefix)
@@ -210,13 +214,22 @@ class Searcher:
                 if len(ids):
                     return _Match("corrected", fixed, ids, counts, False)
         if len(words) >= 2:
-            ids, scores = self.engine.match_near(words, near_distance)
-            if len(ids):
-                return _Match("near", words, ids, scores)
+            return self._near(words, near_distance, stop)
         return _NO_MATCH
 
-    def _match_rows(self, facets: ItemFacets, words: list[str], prefix: bool, exact: bool
-                    ) -> tuple[_Match, np.ndarray, np.ndarray, np.ndarray]:
+    def _near(self, words: list[str], near_distance: int, stop: Stop | None) -> _Match:
+        """The near fallback, under a key of its own: whether the last word is a stem, whether corrections were tried
+        and the vocabulary generation never change which items it finds, so a submitted search that the view retries
+        with other flags runs it once. Only a complete answer is kept (see `_cached`)."""
+        def compute() -> _Match:
+            ids, scores, complete = self.engine.match_near(words, near_distance, stop)
+            if len(ids):
+                return _Match("near", words, ids, scores, incomplete=not complete)
+            return _NO_MATCH if complete else replace(_NO_MATCH, incomplete=True)
+        return self._cached(("near", tuple(words), near_distance), compute)
+
+    def _match_rows(self, facets: ItemFacets, words: list[str], prefix: bool, exact: bool,
+                    stop: Stop | None = None) -> tuple[_Match, np.ndarray, np.ndarray, np.ndarray]:
         """What the words matched, as arrays over the facet rows: (match, matched mask, relevance score for a near
         match, engine phrase count for an exact or corrected one). With no words every row is matched."""
         n = len(facets)
@@ -224,7 +237,7 @@ class Searcher:
         occurrences = np.zeros(n, np.int64)
         if not words:
             return _NO_MATCH, np.ones(n, bool), score, occurrences
-        match = self._resolve(words, prefix, settings.get(self.con, "near_distance"), exact)
+        match = self._resolve(words, prefix, settings.get(self.con, "near_distance"), exact, stop)
         rows = facets.rows(match.ids)
         known = rows >= 0
         rows = rows[known]
@@ -241,13 +254,13 @@ class Searcher:
         return words[:MAX_QUERY_WORDS]
 
     def title_counts(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False,
-                     exact: bool = False) -> dict:
+                     exact: bool = False, stop: Stop | None = None) -> dict:
         """What the filter sheet lists: every title (a show, or a film with its year) that has a matching line, with
         how many lines match (how many titles when the match is a near one, which has no line count). Other filters
         apply, but the kind and the title filters do not, so the sheet can offer the other choices. Returns
         {"unit": "lines" | "titles", "titles": [{"value", "kind", "lines"}, ...], "totals": {"all", "movie", "episode"}}."""
         facets = self._refresh()
-        match, matched, _score, occurrences = self._match_rows(facets, self._words(text), prefix, exact)
+        match, matched, _score, occurrences = self._match_rows(facets, self._words(text), prefix, exact, stop)
         others = facets.mask({k: v for k, v in filters.items() if k not in ("title", "kind")})
         if others is not None:
             matched = matched & others
@@ -263,7 +276,8 @@ class Searcher:
                 "titles": entries[:TITLE_LIST_MAX], "totals": totals,
                 "cut": len(entries) > TITLE_LIST_MAX, "chosen_lines": chosen_lines, "limit": TITLE_LIST_MAX}
 
-    def lines(self, text: str, item_id: int, *, prefix: bool = False, exact: bool = False, limit: int = 36) -> dict:
+    def lines(self, text: str, item_id: int, *, prefix: bool = False, exact: bool = False, limit: int = 36,
+              stop: Stop | None = None) -> dict:
         """Every matching line of one item, the first `limit`: {"mode", "used_text", "total", "lines": [Occurrence]}.
         The words are resolved exactly as for a search, so the lines are the ones the title's cell counted."""
         self._refresh()
@@ -272,7 +286,7 @@ class Searcher:
         if not words:
             return out
         near_distance = settings.get(self.con, "near_distance")
-        match = self._resolve(words, prefix, near_distance, exact)
+        match = self._resolve(words, prefix, near_distance, exact, stop)
         if match.mode == "none":
             return out
         max_span = settings.get(self.con, "max_cue_span")
@@ -287,7 +301,8 @@ class Searcher:
         return {"mode": match.mode, "used_text": " ".join(match.words), "total": total, "lines": found}
 
     def search(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False, page: int = 1,
-               page_size: int = 20, more_per_item: int = 10, exact: bool = False) -> SearchResult:
+               page_size: int = 20, more_per_item: int = 10, exact: bool = False,
+               stop: Stop | None = None) -> SearchResult:
         t0 = time.perf_counter()
         facets = self._refresh()
         b = settings.get(self.con, "rank_length_normalisation")
@@ -300,7 +315,7 @@ class Searcher:
 
 
         # match
-        match, matched, score, occurrences = self._match_rows(facets, words, prefix, exact)
+        match, matched, score, occurrences = self._match_rows(facets, words, prefix, exact, stop)
         t_match = time.perf_counter()
 
         # rank
@@ -343,7 +358,7 @@ class Searcher:
             timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
                         "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,
                         "total": (t_locate - t0) * ms}, truncated=truncated,
-            suggestion=suggestion,
+            suggestion=suggestion, incomplete=match.incomplete,
             corrected=[{"from": a, "to": b} for a, b in zip(words, match.words, strict=False) if a != b]
             if match.mode == "corrected" else [])
 
