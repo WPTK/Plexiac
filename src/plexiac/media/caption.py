@@ -172,6 +172,11 @@ def _is_wide(ch: str) -> bool:
     return unicodedata.east_asian_width(ch) in ("W", "F") and not unicodedata.category(ch).startswith("P")
 
 
+def _joins(before: str, ch: str) -> bool:
+    """True when `ch` belongs to `before`: a mark, joiner or variation selector after it, or anything after a joiner."""
+    return before == "‍" or _attaches(ch) or unicodedata.category(ch).startswith("M")
+
+
 def _pieces(paragraph: str) -> list[tuple[str, str]]:
     """(separator, piece) pairs: words split at spaces, and also around every wide character, which has no spaces
     to wrap on. shortcut: no kinsoku beyond keeping punctuation with the character before it, upgrade when a real
@@ -180,6 +185,8 @@ def _pieces(paragraph: str) -> list[tuple[str, str]]:
     for word in paragraph.split():
         sep, start = (" " if out else ""), 0
         for i in range(1, len(word)):
+            if _joins(word[i - 1], word[i]):
+                continue
             if _is_wide(word[i]) or (_is_wide(word[i - 1]) and not unicodedata.category(word[i]).startswith("P")):
                 out.append((sep, word[start:i]))
                 sep, start = "", i

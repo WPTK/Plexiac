@@ -232,3 +232,44 @@ def test_missing_ignores_spaces_controls_joiners_and_variation_selectors() -> No
 
 def test_missing_reports_at_most_twenty_characters() -> None:
     assert len(caption.missing("".join(chr(0x4E00 + i) for i in range(40)), STYLE)) == 20
+
+
+def drawn_lines(text: str, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The text of each drawn line, read from what the public layer function asks Pillow to draw."""
+    from PIL import ImageDraw
+    rows: dict[float, str] = {}
+    real = ImageDraw.ImageDraw.text
+
+    def spy(self, xy, text, *args, **kwargs):
+        if "stroke_width" in kwargs:                    # the caption's own draw call, not a glyph probe
+            rows[xy[1]] = rows.get(xy[1], "") + text
+        return real(self, xy, text, *args, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", spy)
+    caption.caption_layer((320, 360), [CaptionBox(text)], CaptionStyle(uppercase=False))
+    return [rows[y] for y in sorted(rows)]
+
+
+@pytest.mark.parametrize("unit", [
+    "\U0001F468\u200d\U0001F469\u200d\U0001F467",      # family: man, woman, girl joined with ZWJ
+    "\u231a\ufe0f",                                    # watch followed by a variation selector
+    "\u4e2d\u0301",                                    # a wide letter with a combining mark
+    "\u4e2d\u0301\u0302",                              # two marks
+], ids=["zwj-family", "variation-selector", "combining-mark", "two-marks"])
+def test_a_wrapped_line_never_splits_a_joined_character_sequence(unit: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    lines = drawn_lines(unit * 40, monkeypatch)
+    assert len(lines) > 1, "the text was meant to wrap"
+    assert "".join(lines) == unit * 40
+    for line in lines:
+        assert line.startswith(unit) and line.endswith(unit), ascii(line)
+        assert line.count(unit) * len(unit) == len(line), ascii(line)
+
+
+def test_pieces_keep_a_joiner_with_both_neighbours() -> None:
+    family = "\U0001F468\u200d\U0001F469"
+    assert caption._pieces(family + "\U0001F467") == [("", family), ("", "\U0001F467")]
+
+
+def test_pieces_keep_a_mark_or_selector_with_the_character_before() -> None:
+    assert caption._pieces("\u4e2d\u0301\u4e2d") == [("", "\u4e2d\u0301"), ("", "\u4e2d")]
+    assert caption._pieces("\u231a\ufe0f\u4e2d") == [("", "\u231a\ufe0f"), ("", "\u4e2d")]
