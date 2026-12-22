@@ -30,6 +30,28 @@ def test_index_status_prints_coverage_and_jobs(data_dir, capsys):
     assert "api pending 1" in out
 
 
+def test_index_status_does_not_list_a_reader_that_is_off_or_missing_as_work_waiting(data_dir, capsys, monkeypatch):
+    from plexiac import settings
+    from plexiac.crawler import readers
+    from test_readers_plumbing import reader_item
+    con = db.open_database(data_dir / "plexiac.db")
+    lib = add_library(con)
+    add_item(con, lib, "Plain")
+    reader_item(con, lib, "P1", "ocr")
+    reader_item(con, lib, "P2", "ocr")
+    reader_item(con, lib, "S1", "speech")
+    reader_item(con, lib, "C1", "captions")
+    monkeypatch.setitem(readers.READERS, "captions", readers.read_embedded)
+    settings.set(con, "read_captions", True)
+    con.close()
+    assert cli.main(["index-status"]) == 0
+    out = capsys.readouterr().out
+    assert "api pending 1" in out and "captions pending 1" in out
+    assert "ocr pending" not in out and "speech pending" not in out
+    assert "Switched off, could read: ocr 2, speech 1" in out
+    assert out.count("Switched off") == 1
+
+
 def test_sync_without_plex_fails_with_a_message(data_dir, capsys, monkeypatch):
     import sys
     import types
