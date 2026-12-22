@@ -69,6 +69,8 @@ jobs:
       - run: ffmpeg -hide_banner -version | head -n 1
       - run: pip install -e ".[dev]"
       - run: ruff check .
+      - name: No known vulnerability in the Python dependencies (accepted ones are dated, see docs/qa/scanners.md)
+        run: python scripts/dependency_audit.py
       - run: pytest -q
 
   browser:
@@ -115,6 +117,9 @@ jobs:
     name: container build
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The scanner, by digest: a tag can be moved, a digest cannot. Raise the tag and the digest together.
+      TRIVY: ghcr.io/aquasecurity/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Build the image and check what is inside it
@@ -122,6 +127,19 @@ jobs:
           docker build --build-arg PLEXIAC_VERSION="$(sh scripts/hashver.sh)" -t plexiac:ci .
           docker run --rm --entrypoint python plexiac:ci -c "from plexiac import db, version; db.self_test(); print('plexiac', version())"
           docker run --rm --entrypoint ffmpeg plexiac:ci -hide_banner -filters | grep -E " (zscale|tonemap|bwdif|palettegen|paletteuse|libplacebo) "
+      - name: Scan the image for known vulnerabilities (the full list, kept as an artifact)
+        run: |
+          mkdir -p scan-out "$RUNNER_TEMP/trivy"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$RUNNER_TEMP/trivy:/root/.cache" -v "$PWD/scan-out:/out" "$TRIVY" image --scanners vuln --format json --exit-code 0 --output /out/trivy-report.json plexiac:ci
+      - name: Fail on a high or critical finding that has a fix and is not accepted in .trivyignore.yaml
+        run: |
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$RUNNER_TEMP/trivy:/root/.cache" -v "$PWD:/w:ro" "$TRIVY" image --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --ignorefile /w/.trivyignore.yaml --exit-code 1 plexiac:ci
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: image-scan
+          path: scan-out/
+          if-no-files-found: warn
 
   gate:
     name: container gate (2 GB)

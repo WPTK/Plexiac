@@ -76,6 +76,7 @@ pytest -m browser                        # real-browser tests
 python scripts/check_invariants.py       # every threat and invariant points at code and at a test
 python scripts/check_copy.py             # the words on screen against docs/design/copy-rules.md
 python scripts/check_attribution.py --range main..HEAD
+python scripts/dependency_audit.py        # known vulnerabilities in the Python dependencies
 ```
 
 Browser tests need a browser: `python -m playwright install chromium`, or set `PLEXIAC_BROWSER_CHANNEL=msedge` or
@@ -83,6 +84,9 @@ Browser tests need a browser: `python -m playwright install chromium`, or set `P
 
 `pytest -m browser -n 4 --dist loadfile` runs the files side by side (needs pytest-xdist); a test must not depend on another
 file's state.
+
+CI also scans the built image for known vulnerabilities and fails on a high or critical finding that has a fix.
+What the two scanners cover, and what to do when one fails: `docs/qa/scanners.md`.
 
 ## Wording
 
