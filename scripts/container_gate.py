@@ -248,7 +248,8 @@ def pressure_verdict(answers: list[Any], samples: list[dict[str, Any]], gifs: in
 def small_behind_verdict(statuses: list[Any], running: list[bool], renders: int = SMALL_BEHIND_RENDERS) -> tuple[bool, str]:
     """The step proves its claim only when the thumbnails answered while the large renders were still running. `statuses` holds
     one status per thumbnail (or "dropped"); `running` says, per thumbnail, whether every large render was still going when it
-    answered. More than half must have: the median is then measured behind the renders, not after them."""
+    answered. Every one must have: a thumbnail answered after the renders drained waited behind nothing, so it would pull the
+    median down and prove nothing."""
     problems = []
     if len(statuses) != SMALL_BEHIND_THUMBS:
         problems.append(f"{len(statuses)} thumbnail answers, expected {SMALL_BEHIND_THUMBS}")
@@ -256,7 +257,7 @@ def small_behind_verdict(statuses: list[Any], running: list[bool], renders: int 
     if odd:
         problems.append(f"thumbnail answers other than 200: {odd}")
     behind = sum(running)
-    if behind * 2 <= len(statuses):
+    if behind < len(statuses):
         problems.append(f"only {behind} of {len(statuses)} thumbnails answered while the {renders} renders still ran, so the median "
                         "says nothing about waiting behind them")
     return not problems, "; ".join(problems) or f"{behind} of {len(statuses)} thumbnails answered while the {renders} renders still ran"

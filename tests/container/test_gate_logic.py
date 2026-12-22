@@ -158,7 +158,7 @@ def test_thumbnail_median_behind_large_renders_has_a_5_second_budget(gate):
 def test_small_behind_verdict(gate):
     ok = [200] * 12
     assert gate.small_behind_verdict(ok, [True] * 12)[0]
-    assert gate.small_behind_verdict(ok, [True] * 7 + [False] * 5)[0]
+    assert not gate.small_behind_verdict(ok, [True] * 11 + [False])[0]             # one answer after the renders ended
     assert not gate.small_behind_verdict(ok, [True] * 6 + [False] * 6)[0]          # waited behind nothing: the median proves nothing
     assert not gate.small_behind_verdict([200] * 11, [True] * 11)[0]
     assert not gate.small_behind_verdict([200] * 11 + [429], [True] * 12)[0]

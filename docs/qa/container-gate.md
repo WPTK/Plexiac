@@ -92,8 +92,8 @@ measure steadily. The three memory budgets had less than 2x slack and were left 
 The "thumbnails behind two renders" step starts two GIF renders of the HDR fixture, waits until two FFmpeg processes run,
 then requests twelve 1080p thumbnails at once. It prints its median and request count to the gate's log
 (`gate: thumbnails behind 2 2160p renders: median ... s over 12 requests`) and fails the gate over the budget. It also
-fails (check `small_behind_large_ran`) when fewer than seven of the twelve answered while both renders still ran, since the
-median would then say nothing about waiting. The limit is provisional: it is the figure the issue asks for, not yet
+fails (check `small_behind_large_ran`) unless all twelve answered while both renders still ran, since a thumbnail answered after
+the renders drained waited behind nothing. The limit is provisional: it is the figure the issue asks for, not yet
 calibrated on the runner. The memory budgets above are unchanged and apply to this step too: small jobs may use a reserve
 above the admission budget, and the FFmpeg RSS sum is where that shows.
 

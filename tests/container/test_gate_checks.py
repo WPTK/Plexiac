@@ -492,3 +492,29 @@ def test_small_behind_large_fails_when_the_renders_never_overlapped(make_gate, m
         g.small_behind_large()
     assert g.c["small_behind_large_ran"]["ok"] is False
     assert "thumb_wait_behind_4k_median" not in g.m
+
+
+def test_small_behind_large_fails_when_some_thumbnails_answered_after_the_renders_ended(make_gate, monkeypatch):
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=2)])
+    lock = threading.Lock()
+    calls = []
+
+    def get(path, **kw):
+        with lock:
+            calls.append(path)
+            late = len(calls) > 7
+        if late:
+            time.sleep(1.0)                                     # answered once the renders have drained
+        return 200, {}, b"x", 0.5
+
+    def post(path, body, **kw):
+        time.sleep(0.4)
+        return 200, {}, b"x", 3.0
+
+    monkeypatch.setattr(g, "get", get)
+    monkeypatch.setattr(g, "post", post)
+    g.small_behind_large()
+    assert g.c["small_behind_large_ran"]["ok"] is False
+    assert "only 7 of 12" in g.c["small_behind_large_ran"]["detail"]
