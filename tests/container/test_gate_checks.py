@@ -145,8 +145,8 @@ def app_socket(free_port):
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", free_port))
     srv.listen(4)
-    state = {"reply": False, "replied": threading.Event()}
     conns = []
+    state = {"reply": False, "replied": threading.Event(), "conns": conns}
 
     def serve():
         try:
@@ -188,6 +188,28 @@ def test_cancel_with_a_live_render_is_measured(make_gate, app_socket):
     g.step("cancel", g.cancel)
     assert g.c["cancel_had_live_ffmpeg"]["ok"] is True
     assert g.m["ffmpeg_after_cancel"] == 1.0                    # the fake sampler still shows one: the budget would fail
+
+
+def test_the_cancel_step_asks_for_a_clip_no_earlier_step_made(make_gate, app_socket, monkeypatch):
+    """A clip an earlier step already made is answered from the cache: no render starts, so there is nothing to cancel."""
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=2)])
+    made = []
+
+    def post(path, body, **kw):
+        if path == "/api/clip":
+            made.append(json.dumps(body, sort_keys=True))
+        return 200, {}, b"x", 0.1
+    monkeypatch.setattr(g, "post", post)
+    monkeypatch.setattr(g, "get", lambda path, **kw: (200, {}, b"x", 0.1))
+    for earlier in (g.pressure, g.small_behind_large):          # the two steps that render the same title in bulk
+        g.step(earlier.__name__, earlier)
+    g.step("cancel", g.cancel)                                  # the cancel step writes to the socket itself
+    sent = app_socket["conns"][0].recv(65536)
+    asked = json.dumps(json.loads(sent.split(b"\r\n\r\n", 1)[1]), sort_keys=True)
+    assert len(made) == 8, "the earlier steps did not ask for their clips, so this test compared nothing"
+    assert asked not in made, "an earlier step already made the clip the cancel step asks for"
 
 
 def shutdown_docker(oom_killed="false", events="oom_kill 0\n"):

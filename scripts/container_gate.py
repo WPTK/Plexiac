@@ -792,7 +792,9 @@ class Gate:
         hdr, hd = self.item("uhd_hdr10.mkv"), self.item("hd_sdr.mkv")
         t0 = time.time()
         with concurrent.futures.ThreadPoolExecutor(SMALL_BEHIND_RENDERS + SMALL_BEHIND_THUMBS) as pool:
-            renders = [pool.submit(self.post, "/api/clip", {"item": hdr, "start": 10 + i * 40, "end": 2900 + i * 40, "format": "gif",
+            # these ranges belong to this step alone: a clip another step asks for would come from the cache there, and
+            # the cancel step that follows needs its render to really start
+            renders = [pool.submit(self.post, "/api/clip", {"item": hdr, "start": 30 + i * 40, "end": 2920 + i * 40, "format": "gif",
                                                            "preset": "full"}, timeout=300) for i in range(SMALL_BEHIND_RENDERS)]
             if self.sampler.wait_for(lambda s: s.get("ffn", 0) >= SMALL_BEHIND_RENDERS, t0, 30) is None:
                 for f in renders:
