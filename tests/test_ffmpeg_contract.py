@@ -206,6 +206,7 @@ ALLOWED = {
     "media/runner.py": "the one place that starts FFmpeg and ffprobe, through ffmpeg_argv / ffprobe_argv",
     "subtitles/extract.py": "streams one subtitle track to stdout; its command line is built by ffmpeg_argv",
     "subtitles/captions.py": "reads closed captions through the movie filter, so it starts its own FFmpeg (outside the Runner's memory weight); its command line is built by ffmpeg_argv",
+    "subtitles/ocr.py": "draws one picture subtitle track to a pipe (command built by ffmpeg_argv), then runs Tesseract on crops",
     "demo.py": "builds public-domain demo media from lavfi test sources: no input file at all",
     "sysinfo.py": "runs `ffmpeg -version`: no input",
     "subtitles/speech.py": "the speech reader: FFmpeg audio pieces through ffmpeg_argv, then the speech program, both started below normal priority",

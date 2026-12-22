@@ -56,8 +56,8 @@ def test_text_track_wins_over_captions_flag():
 READER_CASES = [
     ("english pgs", [T("p", codec="pgs", index=3)], False, "bitmap", "ocr", "p"),
     ("english dvd picture track", [T("d", codec="dvd_subtitle", index=3)], False, "bitmap", "ocr", "d"),
-    ("untagged picture track", [T("u", codec="hdmv_pgs_subtitle", lang=None, index=3)], False, "bitmap", "ocr", "u"),
-    ("tagged beats untagged", [T("u", codec="pgs", lang=None, index=2), T("e", codec="pgs", index=3)], False, "bitmap", "ocr", "e"),
+    ("an untagged picture track is never read, the reader knows English only", [T("u", codec="hdmv_pgs_subtitle", lang=None, index=3)], False, "bitmap", None, None),
+    ("tagged english is the one read, untagged is left", [T("u", codec="pgs", lang=None, index=2), T("e", codec="pgs", index=3)], False, "bitmap", "ocr", "e"),
     ("other language pictures are never read", [T("j", codec="pgs", lang="jpn", index=3)], False, "foreign", None, None),
     ("english pictures beat other language ones", [T("j", codec="pgs", lang="jpn", index=2), T("e", codec="pgs", index=3)],
      False, "bitmap", "ocr", "e"),

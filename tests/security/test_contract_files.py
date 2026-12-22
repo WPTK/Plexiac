@@ -110,6 +110,12 @@ WRITE_ALLOWLIST: dict[tuple[str, str, str, str], str] = {
      'os.replace(pending_thumb, final[-1])'): 'the pending name onto the final name',
     ('media/history.py', 'save', 'shutil.copyfile',
      'shutil.copyfile(data, pending)'): 'a finished render from the cache into a pending name',
+    ('subtitles/ocr.py', '_recognise_batch', '.write_text',
+     "listing.write_text('\\n'.join(names) + '\\n', encoding='utf-8')"): 'the list of crop names for one Tesseract run, in the private temporary folder of the batch',
+    ('subtitles/ocr.py', '_scratch', 'shutil.rmtree',
+     'shutil.rmtree(folder, ignore_errors=True)'): 'removes the private temporary folder of one batch (crops and list file)',
+    ('subtitles/ocr.py', '_scratch', 'tempfile.mkdtemp',
+     "tempfile.mkdtemp(prefix='ocr-')"): 'one private temporary folder per batch of crops, in the system temporary folder, never beside the media',
     ('startup.py', 'check_folder', '.mkdir',
      'folder.mkdir()'): 'creates the data folder and its three sub-folders at start',
     ('startup.py', 'check_folder', '.unlink',
@@ -301,7 +307,7 @@ def test_every_argv_builder_is_exercised_by_the_whitelist_test() -> None:
 def test_only_known_modules_write_an_input_flag() -> None:
     """A module that builds `-i` for the first time has to be added to the contract by hand."""
     known = {"media/chains.py", "media/clip.py", "media/probe.py", "media/selftest.py", "media/runner.py",
-             "subtitles/extract.py", "subtitles/captions.py", "subtitles/speech.py", "demo.py"}
+             "subtitles/extract.py", "subtitles/captions.py", "subtitles/ocr.py", "subtitles/speech.py", "demo.py"}
     flag = re.compile(r"""["']-i["']|["']-["']\s*\+\s*["']i["']|\bf["']-\{?i""")
     holders = {p.relative_to(PACKAGE).as_posix() for p in PACKAGE.rglob("*.py") if flag.search(p.read_text(encoding="utf-8"))}
     assert flag.search("['-i', x]") and flag.search('["-i"]') and flag.search('"-" + "i"')

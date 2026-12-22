@@ -58,11 +58,11 @@ def test_a_switch_cannot_be_turned_on_for_a_reader_that_is_not_in_this_version(c
 
 def test_a_reader_added_to_the_table_can_be_switched_on(con, monkeypatch):
     monkeypatch.setitem(readers.READERS, "speech", readers.read_embedded)
-    assert readers.readers_available() == frozenset({"speech"})
+    assert readers.readers_available() == frozenset({"ocr", "speech"})
     settings.set(con, "read_speech", True)
     assert settings.get(con, "read_speech") is True
     with pytest.raises(ValueError):
-        settings.set(con, "read_pictures", True)
+        settings.set(con, "read_captions", True)
 
 
 def test_the_table_holds_the_embedded_reader():
@@ -286,12 +286,12 @@ async def test_jobs_of_a_reader_that_is_switched_off_wait_and_the_crawler_says_i
 async def test_a_switch_on_with_no_reader_in_the_table_claims_nothing(con, tmp_path):
     """The Settings route refuses the switch, but a stored value must not be able to start a job with no reader."""
     lib = add_library(con)
-    item = reader_item(con, lib, "Pictures", "ocr")
-    con.execute("INSERT INTO meta VALUES ('setting:read_pictures', 'true')")
+    item = reader_item(con, lib, "Spoken", "speech")
+    con.execute("INSERT INTO meta VALUES ('setting:read_speech', 'true')")
     crawler = make(tmp_path / "plexiac.db", FakeDeps())
     async with running(crawler):
         await until(lambda: crawler.status()["state"] == "idle")
-        assert crawler.status()["readers"]["ocr"] is False
+        assert crawler.status()["readers"]["speech"] is False
     assert states(tmp_path / "plexiac.db")[item] == "pending" and crawler.status()["errors"] == 0
 
 

@@ -15,6 +15,7 @@ from typing import Any
 
 from plexiac.models import READER_SETTING
 from plexiac.subtitles.captions import read_captions
+from plexiac.subtitles.ocr import read_pictures
 
 # lane -> the setting that switches it on. The embedded lane keeps its older name; the others are in models.
 LANE_SETTING: dict[str, str] = {"embedded": "embedded_lane_enabled", **READER_SETTING}
@@ -53,7 +54,8 @@ async def read_embedded(deps: Any, path: Path, track: dict, opts: ReadOpts) -> b
 
 from plexiac.subtitles.speech import read_speech  # noqa: E402  (that module only names ReadOpts for typing)
 
-READERS: dict[str, Reader] = {"embedded": read_embedded, "captions": read_captions, "speech": read_speech}
+READERS: dict[str, Reader] = {"embedded": read_embedded, "ocr": read_pictures, "captions": read_captions,
+                              "speech": read_speech}
 
 
 def readers_available() -> frozenset[str]:

@@ -20,8 +20,12 @@ _NOT_PROGRAMME_AUDIO = re.compile(r"\b(commentary|commentaries|audio description
 _SDH_TITLE = re.compile(r"\bsdh\b|hearing[ -]impaired", re.IGNORECASE)
 
 
+def is_english_code(language: str | None) -> bool:
+    return language is not None and _ENGLISH.fullmatch(language.strip()) is not None
+
+
 def _is_english(track: SubtitleTrack) -> bool:
-    return track.language is not None and _ENGLISH.fullmatch(track.language.strip()) is not None
+    return is_english_code(track.language)
 
 
 def _is_sdh(track: SubtitleTrack) -> bool:
@@ -55,9 +59,10 @@ def choose_track(tracks: list[SubtitleTrack], has_closed_captions: bool, prefer_
     english = [t for t in dialogue if _is_english(t) or t.language is None]
     pictures = [t for t in english if t.codec.lower() in BITMAP_CODECS]
     if pictures:
-        # Only a track tagged English, or not tagged at all, is ever handed to the picture reader, which knows English only.
-        readable = [t for t in pictures if t.codec.lower() in READABLE_BITMAP_CODECS and t.index is not None]
-        best = min(readable, key=lambda t: not _is_english(t), default=None)
+        # Only a track tagged English is ever handed to the picture reader, which has English data only: reading an
+        # untagged one with it could turn another language into nonsense and index that.
+        readable = [t for t in pictures if _is_english(t) and t.codec.lower() in READABLE_BITMAP_CODECS and t.index is not None]
+        best = readable[0] if readable else None
         return TrackChoice("bitmap", best, "The only English subtitles are images, which cannot be searched yet.",
                            "ocr" if best else None)
     if has_closed_captions or any(t.codec.lower() in CAPTION_CODECS for t in dialogue):
