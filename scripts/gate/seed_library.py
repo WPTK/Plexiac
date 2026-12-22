@@ -5,7 +5,8 @@
 No Plex server is involved. One item per fixture is written with the same row layout the app's demo library uses
 (`plexiac.demo`), the path mapping points at the mounted media, and the subtitle fixture is indexed through the
 app's own embedded-subtitle ingest (`extract_embedded` then `parse` then `index_item`, the crawler's own steps).
-Prints one JSON line: item ids by file name, plus what the ingest produced.
+The optional readers' fixtures are left out (see `first_seed_files`). Prints one JSON line: item ids by file name, plus
+what the ingest produced.
 """
 from __future__ import annotations
 
@@ -26,6 +27,12 @@ async def ingest(path: Path, stream_index: int) -> list[Cue]:
     return parse(data, "srt")
 
 
+def first_seed_files(manifest: dict) -> list[dict]:
+    """The fixtures every earlier step runs on. The optional readers' fixtures (tagged "reader") are added later, by
+    seed_readers.py, so no earlier step sees them."""
+    return [f for f in sorted(manifest["files"], key=lambda x: x["name"]) if "reader" not in f["tags"]]
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--media", type=Path, required=True)
@@ -34,7 +41,7 @@ def main() -> int:
     manifest = json.loads((a.media / "manifest.json").read_text(encoding="utf-8"))
     specs: list[demo.Spec] = []
     ingest_report: dict[str, int] = {}
-    for f in sorted(manifest["files"], key=lambda x: x["name"]):
+    for f in first_seed_files(manifest):
         spec = demo.Spec(len(specs), "movie", Path(f["name"]).stem.replace("_", " "), year=2020)
         spec.file = f["name"]
         spec.duration_ms = int(f["duration"] * 1000)
