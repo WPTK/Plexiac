@@ -14,7 +14,6 @@ from pathlib import Path
 
 import pytest
 
-from a53 import make_captioned, roll_up_script
 from plexiac import settings
 from plexiac.crawler.readers import READERS, ReadNow, ReadOpts
 from plexiac.media import runner
@@ -30,6 +29,9 @@ from plexiac.subtitles.captions import (
 from plexiac.subtitles.select import choose_track
 from test_crawler_support import FakeDeps, add_item, add_library
 from test_crawler_worker import make, running, states, until
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from generators.a53 import make_captioned, roll_up_script  # (the generators are shared with the container gate)
 
 FFMPEG = shutil.which("ffmpeg")
 needs_ffmpeg = pytest.mark.skipif(FFMPEG is None, reason="ffmpeg is not installed")
