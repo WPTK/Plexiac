@@ -171,8 +171,14 @@ def dependency_row(path: Path | None) -> dict[str, str]:
         return row(gate, FAIL, "the report is not a pip-audit JSON report")
     vulnerable = [d for d in deps if d.get("vulns")]
     found = sum(len(d["vulns"]) for d in vulnerable)
+    skipped = [d for d in deps if d.get("skip_reason")]
     detail = f"{len(deps)} packages, {found} known vulnerabilities"
-    return row(gate, FAIL if vulnerable else PASS, detail)
+    if vulnerable:
+        return row(gate, FAIL, detail)
+    if not deps or skipped:
+        # pip-audit lists a package it could not audit with a skip_reason; part of the audit did not run.
+        return not_run(gate, detail + (f", {len(skipped)} not audited" if skipped else ", nothing was audited"))
+    return row(gate, PASS, detail)
 
 
 def image_row(path: Path | None) -> dict[str, str]:
@@ -181,6 +187,8 @@ def image_row(path: Path | None) -> dict[str, str]:
     if data is None:
         return not_run(gate, why or "")
     results = data.get("Results") if isinstance(data, dict) else None
+    if results is None and isinstance(data, dict) and "SchemaVersion" in data and "ArtifactName" in data:
+        results = []  # Trivy leaves Results out of a report with nothing to report
     if not isinstance(results, list):
         return row(gate, FAIL, "the report is not a Trivy JSON report")
     vulns = [v for r in results for v in (r.get("Vulnerabilities") or [])]
@@ -242,7 +250,9 @@ def render(sha: str, rows: list[dict[str, str]]) -> str:
 def build(sha: str, ci_yml: str, runs: list[dict[str, Any]] | None, flows: tuple, sizes: tuple, *,
           browser_report: Path | None = None, gate_metrics: Path | None = None, dependency_report: Path | None = None,
           image_report: Path | None = None, scorecard: Path | None = None) -> tuple[str, str]:
-    rows = ci_rows(required_jobs(ci_yml), runs)
+    jobs = required_jobs(ci_yml)
+    # A workflow with no readable jobs gives no CI evidence; it is a part that did not run, never a pass.
+    rows = ci_rows(jobs, runs) or [not_run("CI", "the workflow lists no jobs this script can read")]
     rows += [browser_row(browser_report, flows, sizes), gate_metrics_row(gate_metrics), dependency_row(dependency_report),
              image_row(image_report), scorecard_row(scorecard, sha)]
     return render(sha, rows), verdict(rows)

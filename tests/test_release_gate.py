@@ -206,7 +206,7 @@ def test_exit_code_is_zero_only_when_every_row_passes(tmp_path, monkeypatch):
     monkeypatch.setattr(gate, "commit_time", lambda sha: 0)
     out = tmp_path / "out" / "RELEASE_GATE.md"
     full = ["--browser-report", str(browser_folder(tmp_path)), "--gate-metrics", str(metrics(tmp_path)),
-            "--dependency-report", str(write(tmp_path, "a.json", {"dependencies": []})),
+            "--dependency-report", str(write(tmp_path, "a.json", {"dependencies": [{"name": "a", "vulns": []}]})),
             "--image-report", str(write(tmp_path, "t.json", {"Results": []})), "--scorecard", str(scorecard(tmp_path))]
     assert gate.main([SHA, "--out", str(out), *full]) == 0
     assert out.read_text().startswith("# Release gate: PASS")
@@ -262,3 +262,23 @@ def test_stale_input_files_are_named(tmp_path):
     fresh = tmp_path / "fresh.json"
     fresh.write_text("{}")
     assert gate.stale_inputs({"gate metrics": old, "audit": fresh, "none": None}, 2000) == ["gate metrics"]
+
+
+def test_a_workflow_with_no_parseable_jobs_is_not_run():
+    text, verdict = gate.build(SHA, "name: x\njobs: {}\n", [], catalog.FLOWS, catalog.SIZES)
+    assert "| CI |" in text and "NOT RUN" in text
+    assert verdict != "PASS"
+
+
+def test_a_clean_trivy_report_without_results_passes(tmp_path):
+    p = write(tmp_path, "t.json", {"SchemaVersion": 2, "ArtifactName": "img", "ArtifactType": "container_image"})
+    r = gate.image_row(p)
+    assert r["status"] == gate.PASS and "0 fixable" in r["detail"]
+    assert gate.image_row(write(tmp_path, "t3.json", {"foo": 1}))["status"] == gate.FAIL
+
+
+def test_skipped_or_empty_pip_audit_is_not_a_pass(tmp_path):
+    skipped = write(tmp_path, "s.json", {"dependencies": [
+        {"name": "a", "version": "1", "vulns": []}, {"name": "b", "skip_reason": "not on the index"}]})
+    assert gate.dependency_row(skipped)["status"] != gate.PASS
+    assert gate.dependency_row(write(tmp_path, "e.json", {"dependencies": []}))["status"] != gate.PASS
