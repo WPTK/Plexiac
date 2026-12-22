@@ -21,6 +21,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 - A full data folder now says "The data folder is full" instead of a confusing error.
 - Two Plexiac processes starting together on an older database no longer fail on the upgrade.
+- A result picture that left the page just as it arrived no longer logs a failed load in Safari.
 
 ### Maintenance
 
