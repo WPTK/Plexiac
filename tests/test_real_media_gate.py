@@ -160,7 +160,7 @@ class Fake:
         if path.startswith("/api/items/"):
             i = int(path.split("/")[3])
             return h._json({**self.items[i], "library_id": 3 if self.leak and i == 4 else self.items[i]["library_id"]}) \
-                if i in self.items else h._json({"error": "That title is gone. Search again."}, 404)
+                if i in self.items else h._json({"error": "That title is gone. Search again.", "code": "title_gone"}, 404)
         if path == "/api/frame":
             with self.lock:
                 self.frame_calls += 1
@@ -407,12 +407,34 @@ def test_recognised_4xx_is_listed_not_failed(fake, tmp_path):
 
     def get(h, path, q):
         if path == "/api/frame":
-            return h._json({"error": "The file for this title is missing. Check that it is in its folder."}, 404)
+            return h._json({"error": "any words", "code": "file_missing"}, 404)
         return original(h, path, q)
     fake.get = get
     _code, card = run(fake, tmp_path)
     assert check(card, "no_unexplained_4xx")["status"] == "pass"
     assert card["legit_4xx"]
+
+
+def test_recognised_4xx_is_matched_by_code(tmp_path):
+    for code in ("file_missing", "no_video", "title_gone"):
+        gate = rm.Gate(rm.Options(base="http://x"), rm.Client("http://x"))
+        r = rm.Reply(404 if code != "no_video" else 422, {}, json.dumps({"error": "any words", "code": code}).encode(), 0.0)
+        gate.judge("frame", r)
+        assert r.legit is True, code
+
+
+def test_a_refusal_with_the_old_sentence_but_no_code_fails():
+    gate = rm.Gate(rm.Options(base="http://x"), rm.Client("http://x"))
+    r = rm.Reply(404, {}, b'{"error": "The file for this title is missing. Check that it is in its folder."}', 0.0)
+    gate.judge("frame", r)
+    assert r.legit is False and gate.problems[-1]["legit"] is False
+
+
+def test_unknown_code_fails():
+    gate = rm.Gate(rm.Options(base="http://x"), rm.Client("http://x"))
+    r = rm.Reply(404, {}, b'{"error": "The file for this title is missing.", "code": "made_up"}', 0.0)
+    gate.judge("frame", r)
+    assert r.legit is False
 
 
 def test_unrecognised_4xx_fails(fake, tmp_path):
@@ -757,7 +779,7 @@ def test_resolution_spellings_are_one_class():
 def test_legit_4xx_comes_from_the_call_not_from_the_shared_list(fake, tmp_path):
     gate = rm.Gate(rm.Options(base=fake.url), rm.Client(fake.url))
     gate.problems.append({"label": "other thread", "status": 404, "error": "x", "legit": False})
-    a = rm.Reply(404, {}, b'{"error": "The file for this title is missing. Check that it is in its folder."}', 0.0)
+    a = rm.Reply(404, {}, b'{"error": "The file for this title is missing.", "code": "file_missing"}', 0.0)
     gate.judge("one", a)
     gate.problems.append({"label": "another thread", "status": 404, "error": "y", "legit": False})
     assert a.legit is True and gate.problems[-1]["legit"] is False

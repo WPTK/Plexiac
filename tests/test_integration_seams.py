@@ -96,9 +96,9 @@ async def test_api_and_plain_requests_keep_the_json_shape(env):
     client, _ = env
     for headers in (HTML, {}):
         r = await client.get("/api/nothing", headers=headers)
-        assert r.status_code == 404 and r.json() == {"error": "There is nothing at this address."}
+        assert r.status_code == 404 and r.json() == {"error": "There is nothing at this address.", "code": "not_found"}
     r = await client.get("/nothing-here")
-    assert r.status_code == 404 and r.json() == {"error": "There is nothing at this address."}
+    assert r.status_code == 404 and r.json() == {"error": "There is nothing at this address.", "code": "not_found"}
 
 
 async def test_unexpected_errors_are_a_plain_page_or_json_and_show_nothing_internal(env):
@@ -117,7 +117,7 @@ async def test_unexpected_errors_are_a_plain_page_or_json_and_show_nothing_inter
     assert page.status_code == 500 and "Something went wrong" in page.text and "secret internal" not in page.text
     assert "content-security-policy" in page.headers
     api = await client.get("/api/boom", headers=HTML)
-    assert api.status_code == 500 and set(api.json()) == {"error"} and "secret" not in api.text
+    assert api.status_code == 500 and set(api.json()) == {"error", "code"} and "secret" not in api.text
 
 
 # ---- settings ------------------------------------------------------------------------------------------------------

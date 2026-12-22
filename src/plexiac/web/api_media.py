@@ -39,6 +39,7 @@ from plexiac.media.paths import MediaMissing, MediaOutsideRoots
 from plexiac.media.runner import Busy, Cancelled, FFmpegError
 from plexiac.media.strip import compose_strip
 from plexiac.models import CaptionBox, CaptionStyle
+from plexiac.web import errors
 from plexiac.web.params import MAX_INT, MAX_PARAMS_CHARS, Whole, saved_params_problem, whole_or_none
 
 UPLOAD_LIMIT = 64 * 1024 * 1024
@@ -153,8 +154,8 @@ def _style(style: StyleIn) -> CaptionStyle:
 
 # --- plumbing ---------------------------------------------------------------------------------------------------
 
-def _fail(status: int, message: str, headers: dict[str, str] | None = None) -> JSONResponse:
-    return JSONResponse({"error": message}, status_code=status, headers=headers)
+def _fail(status: int, message: str, headers: dict[str, str] | None = None, *, code: str | None = None) -> JSONResponse:
+    return JSONResponse(errors.body(status, message, code=code), status_code=status, headers=headers)
 
 
 def _translate(e: Exception) -> JSONResponse:
@@ -165,14 +166,16 @@ def _translate(e: Exception) -> JSONResponse:
         return _fail(429, "Plexiac is busy rendering. Try again in a moment.", {"Retry-After": "2"})
     if isinstance(e, FFmpegError):
         if e.returncode == -1:
-            return _fail(504, "Rendering took too long and was stopped.")
-        return _fail(502, "The file for this title could not be read. Try again.")
+            return _fail(504, "Rendering took too long and was stopped.", code="render_timeout")
+        return _fail(502, "The file for this title could not be read. Try again.", code="source_unreadable")
     if isinstance(e, KeyError):
-        return _fail(404, "That title is gone. Search again.")
+        return _fail(404, "That title is gone. Search again.", code="title_gone")
     if isinstance(e, MediaMissing):
-        return _fail(404, "The file for this title is missing. Check that it is in its folder.")
+        return _fail(404, "The file for this title is missing. Check that it is in its folder.", code="file_missing")
     if isinstance(e, MediaOutsideRoots):
-        return _fail(409, "The file for this title is outside the folders Plexiac may read.")
+        return _fail(409, "The file for this title is outside the folders Plexiac may read.", code="file_outside_roots")
+    if isinstance(e, probe.NoVideo):
+        return _fail(422, str(e), code="no_video")
     if isinstance(e, ValueError):
         return _fail(422, str(e))
     raise e
@@ -590,7 +593,7 @@ async def _store_upload(request: Request, cfg: Any, data: Path, mime: str, kind:
         return _fail(422, str(e))
     _flush_links_later(request)                   # a save that made room left objects on the deletion list
     if entry is None:
-        return _fail(404, "That title is gone. Search again.")
+        return _fail(404, "That title is gone. Search again.", code="title_gone")
     return JSONResponse(entry, status_code=201)
 
 
@@ -665,7 +668,7 @@ async def saved_get(request: Request, saved_id: Whole) -> Response:
     try:
         entry, _ = await _db(request, lambda con: history.get(con, cfg, saved_id))
     except KeyError:
-        return _fail(404, "That is no longer in Saved.")
+        return _fail(404, "That is no longer in Saved.", code="saved_gone")
     return JSONResponse(_entry(entry))
 
 
@@ -675,9 +678,9 @@ async def saved_file(request: Request, saved_id: Whole, download: bool = False) 
     try:
         entry, path = await _db(request, lambda con: history.get(con, cfg, saved_id))
     except KeyError:
-        return _fail(404, "That is no longer in Saved.")
+        return _fail(404, "That is no longer in Saved.", code="saved_gone")
     if not path.is_file():
-        return _fail(404, "The saved file is missing.")
+        return _fail(404, "The saved file is missing.", code="file_missing")
     headers = {"Content-Disposition": _disposition(f"{_clean_name(entry['title'])}{path.suffix}", download),
                "Cache-Control": "private, max-age=86400", "X-Content-Type-Options": "nosniff"}
     return FileResponse(path, media_type=entry["mime"], headers=headers)
@@ -689,7 +692,7 @@ async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     try:
         path: Path | None = await _db(request, lambda con: history.thumb(con, cfg, saved_id))
     except KeyError:
-        return _fail(404, "That is no longer in Saved.")
+        return _fail(404, "That is no longer in Saved.", code="saved_gone")
     if path is None or not path.is_file():
         return _fail(404, "That Saved entry has no frame.")
     return FileResponse(path, media_type=JPEG, headers={"Cache-Control": "private, max-age=86400"})
@@ -746,9 +749,9 @@ async def saved_link(request: Request, saved_id: Whole) -> Response:
     try:
         address = await _db(request, lambda con: history.link(con, cfg, saved_id, transport=transport))
     except KeyError:
-        return _fail(404, "That is no longer in Saved.")
+        return _fail(404, "That is no longer in Saved.", code="saved_gone")
     except links.LinksOff:
-        return _fail(409, "Links are not turned on. Fill in the Links part of Settings, Web address.")
+        return _fail(409, "Links are not turned on. Fill in the Links part of Settings, Web address.", code="links_off")
     except links.LinkFailed as e:
         return _fail(502, str(e))
     _flush_links_later(request)                   # a replaced link leaves its old object on the list
@@ -760,7 +763,7 @@ async def saved_delete(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
     transport = getattr(request.app.state, "links_transport", None)
     if not await _db(request, lambda con: history.delete(con, cfg, saved_id, transport=transport, flush=False)):
-        return _fail(404, "That is no longer in Saved.")
+        return _fail(404, "That is no longer in Saved.", code="saved_gone")
     _flush_links_later(request)               # the bucket is asked after the answer is ready
     return Response(status_code=204)
 

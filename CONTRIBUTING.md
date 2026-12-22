@@ -81,6 +81,9 @@ python scripts/check_attribution.py --range main..HEAD
 Browser tests need a browser: `python -m playwright install chromium`, or set `PLEXIAC_BROWSER_CHANNEL=msedge` or
 `chrome` to use one that is installed.
 
+`pytest -m browser -n 4 --dist loadfile` runs the files side by side (needs pytest-xdist); a test must not depend on another
+file's state.
+
 ## Wording
 
 Every string a person sees follows `docs/design/copy-rules.md`: one name for each thing (line, frame, caption, meme,

@@ -856,7 +856,7 @@ async def test_a_failed_upload_is_502_with_one_sentence_and_nothing_is_stored(si
     saved = _saved(app, cfg)
     bucket.down = True
     r = await client.post(f"/api/saved/{saved}/link")
-    assert r.status_code == 502 and r.json() == {"error": "Could not reach the bucket."}
+    assert r.status_code == 502 and r.json() == {"error": "Could not reach the bucket.", "code": "bad_gateway"}
     assert app.state.con.execute("SELECT link_name FROM saved WHERE id = ?", (saved,)).fetchone()[0] is None
     assert SECRET not in r.text
 

@@ -14,7 +14,8 @@
 <script type="importmap" nonce="{{ csp_nonce }}">{"imports": {"{{ url('/static/js/keys.js') }}": "{{ static('js/keys.js') }}", "{{ url('/static/js/ui.js') }}": "{{ static('js/ui.js') }}"}}</script>
 <script nonce="{{ csp_nonce }}" src="{{ static('vendor/htmx.min.js') }}" defer></script>
 </head>
-<body class="{% block body_class %}{% endblock %}" data-root="{{ url('/') }}">
+{# hx-history="false": htmx keeps no copy of a page for Back (the page is loaded again), so it must not make one. Without this it copies the whole page, pictures included, every time a search is added to history, and throws the copy away. #}
+<body class="{% block body_class %}{% endblock %}" data-root="{{ url('/') }}" hx-history="false">
 <a class="skip-link" href="#main">Skip to content</a>
 {% include "_icons.svg" %}
 {% block bar %}{% endblock %}

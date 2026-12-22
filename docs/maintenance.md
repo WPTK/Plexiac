@@ -49,7 +49,7 @@ restore").
 
 ## Back up and restore
 
-Stop Plexiac first, so the database is not being written while you copy it. The commands below run a tiny helper
+Stop Plexiac first, so the database is not being written while you copy it. A copy of `plexiac.db` alone, taken while Plexiac runs, can be torn: the newest writes sit in the `-wal` file next to it. Copy the whole folder with Plexiac stopped, or take a volume snapshot, which captures all the files at one instant. The commands below run a tiny helper
 container to do the copying, so they work the same on Linux and Windows and need no administrator rights. They
 write `plexiac-data.tar.gz` into the folder you name after `-v ...:/backup`.
 

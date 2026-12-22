@@ -34,7 +34,10 @@ def query(page) -> str | None:
 
 
 def at_query(page, text: str | None) -> None:
-    page.wait_for_function("(t) => new URL(location.href).searchParams.get('q') === t", arg=text)
+    """The address carries `text` and so does the box. Back and Forward change the address at once and load the page
+    for it a moment later, so the address alone can be read while the page before it is still on screen."""
+    page.wait_for_function("""(t) => new URL(location.href).searchParams.get('q') === t
+                                     && (document.querySelector('#q').value.trim() || null) === t""", arg=text)
     if text:
         wait_wall(page)
 
@@ -43,6 +46,10 @@ def press_enter(page) -> None:
     """Enter, then wait until the answer to that submit (a request without `prefix`) has arrived and been swapped in."""
     with page.expect_response(lambda r: "/search?" in r.url and "prefix=1" not in r.url and r.request.method == "GET"):
         page.keyboard.press("Enter")
+    # The response arriving is not the swap: the page writes its history entry when it swaps the answer in, a
+    # moment later on a busy machine. The address carrying what the box holds is the proof that it has.
+    page.wait_for_function("""() => (document.querySelector('#q').value.trim() || null)
+                                    === new URL(location.href).searchParams.get('q')""")
     wait_wall(page)
 
 
@@ -167,7 +174,7 @@ def test_a_settled_search_is_one_entry_and_back_steps_over_searches(page_wide, a
     at_query(page, "harbor")
     assert page.locator("#q").input_value() == "harbor"
     page.go_back()
-    page.wait_for_function("() => !new URL(location.href).searchParams.get('q')")
+    at_query(page, None)
     assert page.evaluate("location.pathname") == "/" and page.locator("#q").input_value() == ""
     page.go_forward()
     at_query(page, "harbor")
