@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import re
 import shutil
 import tempfile
@@ -85,7 +84,7 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
             line = raw.decode(errors="replace")
             found = _SHOWINFO.search(line) if "Parsed_showinfo" in line else None
             if found:
-                infos.put_nowait((round(float(found[1]) * 1e6), int(found[2]), int(found[3])))
+                infos.put_nowait((int(found[1]), int(found[2]), int(found[3])))
             else:
                 tail.append(line.strip())
         infos.put_nowait(None)
@@ -109,9 +108,10 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
 
 
 async def run_tesseract(argv: list[str], threads: int) -> str:
-    """Run Tesseract once and return what it printed. `OMP_THREAD_LIMIT` is how it is told how many threads to use."""
+    """Run Tesseract once and return what it printed. `OMP_THREAD_LIMIT` is how it is told how many threads to use;
+    it is the whole environment of the child (the program is started by absolute path and nothing is read from ours)."""
     proc = await spawn_low_priority(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
-                                    stderr=asyncio.subprocess.PIPE, env={**os.environ, "OMP_THREAD_LIMIT": str(threads)})
+                                    stderr=asyncio.subprocess.PIPE, env={"OMP_THREAD_LIMIT": str(threads)})
     try:
         out, err = await proc.communicate()
     except BaseException:

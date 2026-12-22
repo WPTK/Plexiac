@@ -371,3 +371,72 @@ async def test_real_tesseract_reads_a_batch_of_drawn_lines_in_one_process():
     found = sum(w in " ".join(got).lower() for w in words)
     assert found / len(words) >= 0.9, got
     assert len(got) == len(lines) and got[0].startswith("I ")
+
+
+# ---- render_frames, against a fake FFmpeg process ---------------------------------------------------------------------
+
+class FakeFfmpeg:
+    """Stands in for the FFmpeg process: stderr lines as FFmpeg 7 prints them, then raw gray frames on stdout."""
+
+    def __init__(self, lines: list[str], payload: bytes, code: int = 0):
+        self.stderr = asyncio.StreamReader()
+        self.stdout = asyncio.StreamReader()
+        for line in lines:
+            self.stderr.feed_data(line.encode() + b"\n")
+        self.stderr.feed_eof()
+        self.stdout.feed_data(payload)
+        self.stdout.feed_eof()
+        self.returncode: int | None = None
+        self._code = code
+        self.killed = False
+
+    async def wait(self) -> int:
+        if self.returncode is None:
+            self.returncode = self._code
+        return self.returncode
+
+    def kill(self) -> None:
+        self.killed = True
+        self.returncode = -9
+
+
+def showinfo(pts: int, pts_time: str, w: int, h: int) -> str:
+    return (f"[Parsed_showinfo_6 @ 0x55d] n:   0 pts: {pts:>7} pts_time:{pts_time} duration:      1 "
+            f"duration_time:1e-06 fmt:gray cl:left sar:1/1 s:{w}x{h} i:P iskey:1 type:I")
+
+
+async def frames_from(monkeypatch, proc: FakeFfmpeg) -> list[Frame]:
+    async def spawn(*argv, **kw):
+        return proc
+    monkeypatch.setattr(ocr, "spawn_low_priority", spawn)
+    return [f async for f in ocr.render_frames(["ffmpeg"])]
+
+
+async def test_frames_pair_with_their_showinfo_lines_and_time_is_read_in_microseconds_not_the_rounded_text(monkeypatch):
+    lines = ["Input #0, matroska", showinfo(1_500_000, "1.5", 2, 2), "noise Parsed_other line",
+             showinfo(4_294_967_295_000, "4.29497e+06", 2, 2)]
+    got = await frames_from(monkeypatch, FakeFfmpeg(lines, bytes([1, 2, 3, 4]) + bytes([5, 6, 7, 8])))
+    assert [(f.pts_us, f.width, f.height, f.gray) for f in got] == [
+        (1_500_000, 2, 2, bytes([1, 2, 3, 4])), (4_294_967_295_000, 2, 2, bytes([5, 6, 7, 8]))]
+
+
+async def test_a_picture_cut_short_or_a_failed_exit_is_an_error_and_the_process_is_stopped(monkeypatch):
+    proc = FakeFfmpeg([showinfo(0, "0", 2, 2)], bytes([1, 2]))
+    with pytest.raises(ExtractError, match="middle of a picture"):
+        await frames_from(monkeypatch, proc)
+    assert proc.killed
+    failing = FakeFfmpeg([showinfo(0, "0", 1, 1), "Conversion failed!"], bytes([9]), code=1)
+    with pytest.raises(ExtractError, match=r"exited with 1.*Conversion failed"):
+        await frames_from(monkeypatch, failing)
+
+
+async def test_tesseract_gets_its_thread_limit_without_the_app_reading_the_environment(monkeypatch):
+    seen = {}
+
+    async def spy(*argv, **kw):
+        seen.update(kw)
+        raise ExtractError("stop")
+    monkeypatch.setattr(ocr, "spawn_low_priority", spy)
+    with pytest.raises(ExtractError):
+        await ocr.run_tesseract(["tesseract"], 3)
+    assert seen["env"] == {"OMP_THREAD_LIMIT": "3"}
