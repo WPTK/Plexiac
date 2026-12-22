@@ -47,6 +47,16 @@ class Fake:
         return [c for c in self.calls if (c[0][0] == speech.PROGRAM) == (which == "program")]
 
 
+def said(*cues: tuple[str, str, str]) -> str:
+    """The program's answer as it writes it: numbered SRT blocks, a comma before the milliseconds, and the leading space
+    it puts before the words of every block."""
+    return "".join(f"{n}\n{a} --> {b}\n {words}\n\n" for n, (a, b, words) in enumerate(cues, 1))
+
+
+HELLO = said(("00:00:01,000", "00:00:02,000", "Hello"))
+SPOKEN = said(("00:00:01,000", "00:00:02,000", "We have spoken."))
+
+
 def opts(timeout_s=1000.0, threads=2, readrate=None, live=None):
     return ReadOpts(readrate, timeout_s, threads, live)
 
@@ -60,9 +70,9 @@ def cues_of(srt: bytes):
 
 
 async def test_ten_minute_pieces_are_stitched_with_offsets():
-    fake = Fake([600, 600, 125.5], ["[00:00:01.000 --> 00:00:03.500]   First line\n",
-                                    "[00:09:59.000 --> 00:10:01.000]   Over the edge\n",
-                                    "[00:00:02.000 --> 00:00:04.000]   Last words\n"])
+    fake = Fake([600, 600, 125.5], [said(("00:00:01,000", "00:00:03,500", "First line")),
+                                    said(("00:09:59,000", "00:10:01,000", "Over the edge")),
+                                    said(("00:00:02,000", "00:00:04,000", "Last words"))])
     srt = await go(fake)
     got = cues_of(srt)
     assert [t for *_, t in got] == ["First line", "Over the edge", "Last words"]
@@ -74,21 +84,21 @@ async def test_ten_minute_pieces_are_stitched_with_offsets():
 
 
 async def test_a_title_whose_audio_ends_inside_the_first_piece_is_one_piece():
-    fake = Fake([30], ["[00:00:01.000 --> 00:00:02.000]   Hello\n"])
+    fake = Fake([30], [HELLO])
     assert [t for *_, t in cues_of(await go(fake))] == ["Hello"]
     assert len(fake.of("ffmpeg")) == 1
 
 
 async def test_a_title_with_no_audio_left_ends_the_read_without_starting_the_program():
-    fake = Fake([600, 0], ["[00:00:01.000 --> 00:00:02.000]   Hello\n"])
+    fake = Fake([600, 0], [HELLO])
     await go(fake)
     assert len(fake.of("ffmpeg")) == 2 and len(fake.of("program")) == 1
 
 
 async def test_cues_with_no_letters_are_dropped_and_a_piece_of_only_those_gives_no_text():
-    music = "[00:00:00.000 --> 00:00:05.000]   ♪ ♪\n[00:00:05.000 --> 00:00:09.000]   ♪♪ 1 2 ...\n"
-    assert await go(Fake([30], [music])) == b""
-    mixed = music + "[00:00:09.000 --> 00:00:10.000]  ♪ Sing it ♪\n"
+    music = [("00:00:00,000", "00:00:05,000", "♪ ♪"), ("00:00:05,000", "00:00:09,000", "♪♪ 1 2 ...")]
+    assert await go(Fake([30], [said(*music)])) == b""
+    mixed = said(*music, ("00:00:09,000", "00:00:10,000", "♪ Sing it ♪"))
     assert [t for *_, t in cues_of(await go(Fake([30], [mixed])))] == ["♪ Sing it ♪"]
 
 
@@ -97,7 +107,7 @@ async def test_silence_gives_no_cues():
 
 
 async def test_the_flags_come_from_the_experiment_and_the_voice_filter_is_always_on():
-    fake = Fake([30], ["[00:00:01.000 --> 00:00:02.000]   Hello\n"])
+    fake = Fake([30], [HELLO])
     await go(fake, opts=opts(threads=2, readrate=4.0))
     (argv, stdin, _), = fake.of("program")
     assert argv[0] == "/usr/local/bin/whisper-cli" and argv[argv.index("-m") + 1] == "/opt/models/ggml-base.en-q5_1.bin"
@@ -109,7 +119,8 @@ async def test_the_flags_come_from_the_experiment_and_the_voice_filter_is_always
     assert "--vad" in argv and argv[argv.index("-vm") + 1] == "/opt/models/ggml-silero-v5.1.2.bin"
     for flag, value in (("-nth", "0.6"), ("-lpt", "-1.0"), ("-et", "2.4"), ("-t", "2")):
         assert argv[argv.index(flag) + 1] == value
-    assert "-sns" in argv and "-of" not in argv and not any(a.startswith("-o") for a in argv)
+    # SRT to standard output and no other output form: with "-" as the output name the program writes no file
+    assert "-sns" in argv and argv[argv.index("-of") + 1] == "-" and [a for a in argv if a.startswith("-o")] == ["-of", "-osrt"]
     (ffargv, _, _), = fake.of("ffmpeg")
     assert ffargv[ffargv.index("-readrate") + 1] == "4.0" and ffargv[-3:] == ["-f", "s16le", "pipe:1"]
     assert ffargv[ffargv.index("-map") + 1] == "0:1" and "-vn" in ffargv and ffargv[ffargv.index("-ar") + 1] == "16000"
@@ -205,7 +216,7 @@ def speech_item(con, lib, title, **kw):
 
 
 class Heard:
-    def __init__(self, text="[00:00:01.000 --> 00:00:02.000]   We have spoken.\n"):
+    def __init__(self, text=SPOKEN):
         self.calls, self.text, self.running, self.peak = [], text, 0, 0
 
     async def __call__(self, deps, path, track, opts):
@@ -263,7 +274,7 @@ async def test_only_one_speech_job_runs_at_a_time(con, tmp_path, monkeypatch):
 async def test_a_title_with_only_music_keeps_its_label_and_is_not_read_again(con, tmp_path, monkeypatch):
     lib = add_library(con)
     item = speech_item(con, lib, "Music only")
-    monkeypatch.setitem(readers.READERS, "speech", Heard("[00:00:00.000 --> 00:00:05.000]   ♪ ♪\n"))
+    monkeypatch.setitem(readers.READERS, "speech", Heard(said(("00:00:00,000", "00:00:05,000", "♪ ♪"))))
     settings.set(con, "read_speech", True)
     async with running(make(tmp_path / "plexiac.db", FakeDeps(cues=[]))):
         await until(lambda: states(tmp_path / "plexiac.db")[item] == "done")

@@ -1,7 +1,7 @@
 """Read the speech of a title that has no subtitles at all, with a speech-to-text program built into the image.
 
 FFmpeg decodes one audio stream to 16 kHz mono samples, ten minutes at a time, and hands each piece to `whisper-cli` on
-its standard input as WAV; the program answers with timed lines on its standard output. The pieces are stitched with
+its standard input as WAV; the program answers with SRT on its standard output. The pieces are stitched with
 their offsets and returned as SRT bytes, so the parse, the write and the index are the ones every other reader uses.
 No audio file is written and memory does not grow with the length of the title (one piece is about 19 MB).
 
@@ -61,8 +61,10 @@ def audio_command(ffmpeg: str, path: Path, audio_index: int, start_s: int, readr
 
 
 def speech_command(threads: int) -> list[str]:
-    """The program reading WAV from stdin and printing timed lines (`-np`: nothing else on stdout)."""
-    return [PROGRAM, "-m", MODEL, "-f", "-", "-t", str(max(1, threads)), "-np", *QUALITY]
+    """The program reading WAV from stdin and writing SRT to stdout (`-np`: nothing else is printed). `-of - -osrt` is
+    what makes it answer at all: with its input on stdin the program prints no lines as it goes, and writes only the
+    output forms it is asked for, to stdout when the output name is `-`. No file is written."""
+    return [PROGRAM, "-m", MODEL, "-f", "-", "-of", "-", "-osrt", "-t", str(max(1, threads)), "-np", *QUALITY]
 
 
 async def run_process(argv: list[str], stdin: bytes | None, timeout_s: float) -> tuple[int, bytes, bytes]:
@@ -80,14 +82,14 @@ async def run_process(argv: list[str], stdin: bytes | None, timeout_s: float) ->
 
 def wav_of(pcm: bytes) -> bytes:
     """The samples FFmpeg sent, as a complete WAV. The header is written here, with both of its lengths, and not by
-    FFmpeg: on a pipe FFmpeg cannot go back to fill the lengths in and writes "unknown" in their place, and the speech
-    program then reads the file as holding no audio and answers with nothing, as it does for silence."""
+    FFmpeg: on a pipe FFmpeg cannot go back to fill the lengths in and writes "unknown" in their place. This way the
+    count of samples is exact and the program is handed a plain, complete file."""
     pcm = pcm[:len(pcm) - len(pcm) % 2]
     fmt = struct.pack("<IHHIIHH", 16, 1, 1, SAMPLE_RATE, SAMPLE_RATE * 2, 2, 16)
     return b"".join((b"RIFF", struct.pack("<I", 36 + len(pcm)), b"WAVEfmt ", fmt, b"data", struct.pack("<I", len(pcm)), pcm))
 
 
-_LINE = re.compile(r"\[(\d+):(\d\d):(\d\d)[.,](\d{3}) --> (\d+):(\d\d):(\d\d)[.,](\d{3})\]\s*(.*)")
+_TIMES = re.compile(r"(\d+):(\d\d):(\d\d)[.,](\d{3}) --> (\d+):(\d\d):(\d\d)[.,](\d{3})$")
 
 
 def _ms(h: str, m: str, s: str, ms: str) -> int:
@@ -95,13 +97,19 @@ def _ms(h: str, m: str, s: str, ms: str) -> int:
 
 
 def cues_from_output(text: str) -> list[tuple[int, int, str]]:
-    """(start ms, end ms, text) for each timed line of the program's output. A line with no letter in it (the music
-    notes the program prints over music) is not speech and is dropped."""
+    """(start ms, end ms, text) for each block of the program's SRT: a number, a line of times, then the words up to
+    the next empty line. A block with no letter in it (the music notes the program writes over music) is not speech and
+    is dropped."""
     cues = []
-    for line in text.splitlines():
-        m = _LINE.match(line.strip())
-        if m and any(c.isalpha() for c in m[9]):
-            cues.append((_ms(*m.group(1, 2, 3, 4)), _ms(*m.group(5, 6, 7, 8)), " ".join(m[9].split())))
+    lines = [line.strip() for line in text.splitlines()]
+    for at, line in enumerate(lines):
+        m = _TIMES.match(line)
+        if not m:
+            continue
+        end = next((n for n in range(at + 1, len(lines)) if not lines[n]), len(lines))
+        words = " ".join(" ".join(lines[at + 1:end]).split())
+        if any(c.isalpha() for c in words):
+            cues.append((_ms(*m.group(1, 2, 3, 4)), _ms(*m.group(5, 6, 7, 8)), words))
     return cues
 
 
@@ -146,7 +154,7 @@ async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run =
             raise SpeechError(f"the speech program exited with {code}: {_tail(err, path)}")
         text = out.decode("utf-8", "replace")
         found = cues_from_output(text)
-        if text.strip() and not any(_LINE.match(ln.strip()) for ln in text.splitlines()):
+        if text.strip() and not any(_TIMES.match(ln.strip()) for ln in text.splitlines()):
             raise SpeechError("the speech program printed output in an unexpected form")   # never read as silence
         cues += [(a + start * 1000, b + start * 1000, t) for a, b, t in found]
         if samples < (PIECE_S - 1) * SAMPLE_RATE:         # a short piece is the last one
