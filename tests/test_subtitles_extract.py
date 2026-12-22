@@ -19,8 +19,9 @@ needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg
 def test_build_command_is_a_list_with_read_only_input():
     cmd = build_command("ffmpeg", Path("/media/a b.mkv"), 3, None)
     assert cmd == ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error",
-                   "-protocol_whitelist", "file,pipe", "-format_whitelist", runner.MEDIA_FORMATS,
-                   "-i", str(Path("/media/a b.mkv")), "-map", "0:3", "-c:s", "srt", "-f", "srt", "pipe:1"]
+                   "-threads", "1", "-protocol_whitelist", "file,pipe", "-format_whitelist", runner.MEDIA_FORMATS,
+                   "-i", str(Path("/media/a b.mkv")), "-map", "0:3", "-c:s", "srt",
+                   "-threads", "1", "-filter_threads", "1", "-filter_complex_threads", "1", "-f", "srt", "pipe:1"]
 
 
 def test_build_command_readrate_before_input():

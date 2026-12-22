@@ -108,11 +108,11 @@ def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list
     """
     before, after = chains.seek_args(f, start_ms) if hybrid else (["-ss", _secs(max(0, start_ms))], [])
     run_in_ms = int(float(after[1]) * 1000) if after else 0
-    return [*before, "-t", _secs(run_in_ms + dur_ms + INPUT_MARGIN_MS), "-threads", str(threads), "-i", f.path, *extra], after
+    return [*before, "-t", _secs(run_in_ms + dur_ms + INPUT_MARGIN_MS), *chains.input_threads(threads), "-i", f.path, *extra], after
 
 
 def _caption_input(caption_png: str | None) -> list[str]:
-    return ["-i", caption_png] if caption_png else []
+    return [*chains.input_threads(1), "-i", caption_png] if caption_png else []   # one picture gains nothing from threads
 
 
 def _sound_args(dur_ms: int, shape: Shape, audio_kbps: int, sound: bool, run_in: str | None) -> list[str]:
@@ -142,7 +142,7 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
            "-c:v", "libx264", "-preset", "medium", "-crf", "23"]
     if maxrate_kbps:
         cmd += ["-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{2 * maxrate_kbps}k"]
-    return [*cmd, "-pix_fmt", "yuv420p", "-movflags", "+faststart", "-y", out]
+    return [*cmd, "-pix_fmt", "yuv420p", "-movflags", "+faststart", *chains.output_threads(threads), "-y", out]
 
 
 def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,
@@ -153,7 +153,7 @@ def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shap
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
     return [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn",
            "-frames:v", _frames(dur_ms, shape),
-            "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "60", "-loop", "0", "-y", out]
+            "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "60", "-loop", "0", *chains.output_threads(threads), "-y", out]
 
 
 def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, shape: Shape, crop: str | None,
@@ -171,20 +171,20 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
     graph += f";[o]trim=duration={_secs(dur_ms)},palettegen=stats_mode=diff:max_colors={shape.colors}[p]"
     return [*head, "-filter_complex", graph, "-map", "[p]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
-            "-frames:v", "1", "-update", "1", "-y", out_png]
+            "-frames:v", "1", "-update", "1", *chains.output_threads(threads), "-y", out_png]
 
 
 def gif_render_cmd(f: MediaFacts, start_ms: int, dur_ms: int, palette: str, out: str, *, shape: Shape,
                    crop: str | None, tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
                    caption_png: str | None = None, no_tonemap: bool = False) -> list[str]:
     """Pass 2: the media and the palette file as two inputs (the caption is a third). Never a `split` graph."""
-    head, after = _inputs(f, start_ms, dur_ms, threads, ["-i", palette, *_caption_input(caption_png)])
+    head, after = _inputs(f, start_ms, dur_ms, threads, [*chains.input_threads(1), "-i", palette, *_caption_input(caption_png)])
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=2 if caption_png else None, no_tonemap=no_tonemap)
     graph += ";[o][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[g]"
     return [*head, *after, "-filter_complex", graph, "-map", "[g]", "-an", "-sn", "-dn",
            "-frames:v", _frames(dur_ms, shape),
-            "-loop", "0", "-y", out]
+            "-loop", "0", *chains.output_threads(threads), "-y", out]
 
 
 # --- geometry and the size ladder -----------------------------------------------------------------------------

@@ -126,6 +126,10 @@ by the container's user, so a short container of the same image empties it befor
 `memory_peak` is the cgroup's own `memory.peak`, which includes file cache from reading the media; it is reported as the
 kernel reports it.
 
+`pids_peak` is the most processes and threads the container held at once (`pids.peak`, or the largest `pids.current`
+sample on a kernel older than 6.1). Every FFmpeg start carries its own thread counts, so the figure does not grow with
+the host's processor count. The limit is provisional until it has been calibrated on a many-core host.
+
 ## Changing a budget
 
 Tighten only: after a calibration run where a budget shows more than 2x slack, move the limit to about 1.5x the measured

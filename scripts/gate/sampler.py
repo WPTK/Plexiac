@@ -7,6 +7,8 @@ One JSON line per sample on stdout, and the same lines in /tmp/gate-samples.json
   app_kb    resident set size in KiB of the app process (0 when it is gone)
   cur, peak container cgroup memory.current / memory.peak in bytes (null when the file is missing)
   oom_kill  the oom_kill counter from memory.events (null when missing)
+  pids, pids_peak  container cgroup pids.current / pids.peak: processes and threads (null when missing; pids.peak
+            needs Linux 6.1)
 Plain standard library, reads /proc only.
 """
 from __future__ import annotations
@@ -78,7 +80,8 @@ def sample() -> dict:
             if "plexiac" in cmd and "serve" in cmd:
                 app = max(app, _rss_kb(pid))
     return {"ts": time.time(), "ffmpeg": ffmpeg, "ffn": ffn, "app_kb": app, "cur": _int(f"{CG}/memory.current"),
-            "peak": _int(f"{CG}/memory.peak"), "oom_kill": _oom_kill()}
+            "peak": _int(f"{CG}/memory.peak"), "oom_kill": _oom_kill(), "pids": _int(f"{CG}/pids.current"),
+            "pids_peak": _int(f"{CG}/pids.peak")}
 
 
 def main() -> int:
