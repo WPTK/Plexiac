@@ -50,7 +50,9 @@ async def read_embedded(deps: Any, path: Path, track: dict, opts: ReadOpts) -> b
     return await deps.extract_embedded(path, track["index"], readrate=opts.readrate, timeout_s=opts.timeout_s)
 
 
-READERS: dict[str, Reader] = {"embedded": read_embedded}
+from plexiac.subtitles.speech import read_speech  # noqa: E402  (that module only names ReadOpts for typing)
+
+READERS: dict[str, Reader] = {"embedded": read_embedded, "speech": read_speech}
 
 
 def readers_available() -> frozenset[str]:

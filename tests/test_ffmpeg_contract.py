@@ -206,6 +206,7 @@ ALLOWED = {
     "subtitles/extract.py": "streams one subtitle track to stdout; its command line is built by ffmpeg_argv",
     "demo.py": "builds public-domain demo media from lavfi test sources: no input file at all",
     "sysinfo.py": "runs `ffmpeg -version`: no input",
+    "subtitles/speech.py": "the speech reader: FFmpeg audio pieces through ffmpeg_argv, then the speech program, both started below normal priority",
 }
 
 
