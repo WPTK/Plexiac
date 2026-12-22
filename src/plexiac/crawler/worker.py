@@ -21,6 +21,7 @@ from plexiac import settings
 from plexiac.config import Config
 from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
+from plexiac.subtitles.isolated import ReaderFailed
 
 log = logging.getLogger(__name__)
 
@@ -513,7 +514,8 @@ class Crawler:
         """Count a failed attempt. Returns (failed for good, attempts so far), or None when the job is no longer ours."""
         item_id = claim.item_id
         reason = f"Could not read the subtitles: {exc or type(exc).__name__}"
-        log.warning("item %s: %s", item_id, reason)
+        # the kind of error only: its text can quote a line of the subtitles, and logs get pasted into bug reports
+        log.warning("item %s: %s%s", item_id, reason, f" [{exc.kind}]" if isinstance(exc, ReaderFailed) and exc.kind else "")
         with transaction(con):
             row = con.execute("SELECT attempts FROM job WHERE item_id = ? AND state = 'running' AND updated_at = ?",
                               (item_id, claim.stamp)).fetchone()

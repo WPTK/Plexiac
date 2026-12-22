@@ -56,9 +56,11 @@ class TooLarge(SubtitleReadError):
 
 
 class ReaderFailed(SubtitleReadError):
-    def __init__(self, kind: str, detail: str = "") -> None:
+    """The reader failed. The message is the plain sentence; `kind` and `detail` are for the log only."""
+
+    def __init__(self, message: str, kind: str = "", detail: str = "") -> None:
         self.kind, self.detail = kind, detail
-        super().__init__(f"the file could not be read ({kind}).")
+        super().__init__(message)
 
 
 _HEADER = struct.Struct(">I")
@@ -191,12 +193,12 @@ class ParseWorker:
                     raise EOFError
             except _TooBig:
                 self._discard(proc)
-                raise ReaderFailed("the answer was too large") from None
+                raise ReaderFailed("the result was too large to keep.") from None
             except (OSError, EOFError, ValueError):
                 self._discard(proc)
                 if expired.is_set():
                     raise ReaderStopped from None
-                raise ReaderFailed("the reader stopped") from None
+                raise ReaderFailed("the reader stopped.") from None
             finally:
                 timer.cancel()
         return self._answer(proc, head, body)
@@ -209,13 +211,13 @@ class ParseWorker:
             if reply["status"] == "value":
                 raise ValueError(reply["detail"])
             if reply["status"] == "error":
-                raise ReaderFailed(str(reply["kind"]), str(reply["detail"]))
+                raise ReaderFailed("the file is damaged.", str(reply["kind"]), str(reply["detail"]))
             cues = [Cue(int(s), int(a), int(b), str(t)) for s, a, b, t in json.loads(body.decode("utf-8", "surrogatepass"))]
         except (KeyError, TypeError, ValueError) as e:
             if isinstance(e, ValueError) and reply.get("status") == "value":
                 raise
             self._discard(proc)
-            raise ReaderFailed("the answer was not understood") from None
+            raise ReaderFailed("the reader gave an answer that made no sense.") from None
         return cues, peak
 
     def _start(self) -> subprocess.Popen:
@@ -238,7 +240,7 @@ class ParseWorker:
             timer.cancel()
         if status != "ready":
             self._discard(proc)
-            raise ReaderFailed("the reader could not start")
+            raise ReaderFailed("the reader could not start.")
         return proc
 
     @staticmethod

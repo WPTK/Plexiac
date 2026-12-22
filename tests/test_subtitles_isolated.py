@@ -50,10 +50,12 @@ def test_not_a_known_format_is_still_a_value_error(make):
         make("hang_readers:not_found").parse(b"x")
 
 
-def test_any_other_error_comes_back_as_a_plain_failure_naming_the_kind(make):
+def test_any_other_error_comes_back_as_a_plain_sentence_and_keeps_the_kind_for_the_log(make):
     w = make("hang_readers:broken")
-    with pytest.raises(ReaderFailed, match="KeyError"):
+    with pytest.raises(ReaderFailed) as caught:
         w.parse(b"x")
+    assert str(caught.value) == "the file is damaged."
+    assert caught.value.kind == "KeyError"
     assert w.parse.__self__ is w and isolated.ReaderFailed.__mro__[1] is isolated.SubtitleReadError
 
 
@@ -105,10 +107,11 @@ def test_an_answer_over_the_limit_is_refused_and_the_process_replaced(make):
 
 
 def test_the_reader_cannot_open_a_connection_or_start_a_program(make):
-    with pytest.raises(ReaderFailed, match="PermissionError"):
-        make("hang_readers:open_a_socket").parse(b"x")
-    with pytest.raises(ReaderFailed, match="PermissionError"):
-        make("hang_readers:start_a_program").parse(b"x")
+    for target in ("hang_readers:open_a_socket", "hang_readers:start_a_program"):
+        with pytest.raises(ReaderFailed) as caught:
+            make(target).parse(b"x")
+        assert caught.value.kind == "PermissionError"
+        assert "Error" not in str(caught.value)
 
 
 def test_a_target_that_cannot_be_imported_is_a_failure_not_a_hang(make):
