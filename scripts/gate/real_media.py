@@ -65,8 +65,8 @@ EXPECTED_STRATA = {"kind": ["movie", "episode"], "resolution": ["SD", "720p", "1
                    "hdr": ["SDR", "HDR", "Dolby Vision"]}
 SAMPLE_DIMS = ("library_id", "kind", "resolution", "hdr", "sub_source", "sub_state")
 TECH_DIMS = ("container", "video_codec", "height", "interlaced")     # used only when the item API exposes them
-# shortcut: refusals are recognised by their sentence because the API sends no error code; match codes when it does.
-LEGIT_4XX = [re.compile(p, re.I) for p in (r"file for this title is missing", r"no video", r"title is gone")]
+# The error codes (web/errors.py) of the refusals that name a cause in one title's file, not a fault in the app.
+LEGIT_CODES = {"file_missing", "no_video", "title_gone"}
 NONSENSE = "qzxjvkwplm"
 SEARCH_SHAPE_MODES = {"exact", "corrected", "near", "none"}
 STILL_STATES = ("idle", "paused", "stopped")      # states in which no job changes hands
@@ -101,6 +101,12 @@ class Reply:
             return json.loads(self.body.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
             return None
+
+    def error_code(self) -> str | None:
+        """The `code` of a JSON error answer; None when the answer has none (the old sentence alone is not enough)."""
+        data = self.json()
+        code = data.get("code") if isinstance(data, dict) else None
+        return code if isinstance(code, str) else None
 
     def error_text(self) -> str:
         data = self.json()
@@ -433,7 +439,7 @@ class Gate:
             self.problems.append({"label": label, "status": 429, "error": f"still busy after {r.waits} waits", "legit": False})
         elif r.status >= 400:
             text = r.error_text()
-            legit = r.status < 500 and any(p.search(text) for p in LEGIT_4XX)
+            legit = r.status < 500 and r.error_code() in LEGIT_CODES
             r.legit = legit        # the verdict travels with the reply, so another thread's request cannot change it
             self.problems.append({"label": label, "status": r.status, "error": text, "legit": legit})
 

@@ -8,7 +8,7 @@
 // No element of the page is kept in a module variable: each is looked up when it is needed and listeners sit on
 // `document`, so replacing the results can never strand a listener on a detached element.
 
-import { announce, openSheet, closeSheet } from "./ui.js";
+import { announce, openSheet, closeSheet, leaving } from "./ui.js";
 import { fetchText } from "./net.js";
 
 // htmx reports every search it replaces while the person is still typing as a console error ("htmx:sendAbort"). That is
@@ -64,6 +64,7 @@ if (field() && results()) {
     const elt = event.detail.elt;
     if (elt?.matches?.("[data-search-input]") && !elt.value.trim() && !$("#search-form input[name^='f.'], #search-form input[name='item']")) {
       event.preventDefault();
+      leaving();
       location.replace($(".bar .home")?.href ?? "/");
       return;
     }
@@ -158,7 +159,7 @@ document.addEventListener("click", async (event) => {
     sheet().addEventListener("close", () => { if (link.isConnected) link.focus({ preventScroll: true }); }, { once: true });
     openSheet("filter-sheet");
   } catch (error) {
-    if (!error.aborted) location.assign(link.href);   // the plain page still works
+    if (!error.aborted) { leaving(); location.assign(link.href); }   // the plain page still works
   }
 });
 
@@ -225,6 +226,7 @@ document.addEventListener("submit", (event) => {
   event.preventDefault();
   const out = new URLSearchParams();
   for (const [key, value] of new FormData(form)) if (value !== "") out.append(key, String(value));
+  leaving();
   location.assign(`${form.action}?${out.toString()}`);
 });
 

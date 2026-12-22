@@ -10,7 +10,7 @@ import time
 from dataclasses import asdict
 from pathlib import Path
 
-from plexiac.media import admission, knobs
+from plexiac.media import admission, chains, knobs
 from plexiac.media.context import MediaContext
 from plexiac.media.flight import together
 from plexiac.media.runner import FFmpegError, Runner
@@ -59,12 +59,16 @@ def _ratio(text: str | None, default: float) -> float:
     return num / den if num > 0 and den > 0 else default
 
 
+class NoVideo(ValueError):
+    """The file has no video stream (audio only, or a cover picture alone)."""
+
+
 def facts_from_ffprobe(data: dict, *, path: str, fingerprint: str, fallback_duration_ms: int = 0) -> MediaFacts:
     """Turn ffprobe's JSON (`-show_streams -show_format`) into MediaFacts."""
     video = next((s for s in data.get("streams", [])
                   if s.get("codec_type") == "video" and not s.get("disposition", {}).get("attached_pic")), None)
     if video is None:
-        raise ValueError("the file has no video stream")
+        raise NoVideo("the file has no video stream")
     dv = next((d for d in video.get("side_data_list", []) if "dv_profile" in d), None)
     seconds = data.get("format", {}).get("duration") or video.get("duration")
     fps = _ratio(video.get("avg_frame_rate"), 0.0) or _ratio(video.get("r_frame_rate"), 0.0)
@@ -152,8 +156,8 @@ async def _sample(runner: Runner, f: MediaFacts, index: int) -> tuple[float, tup
     (`-noaccurate_seek`: a long keyframe interval cannot leave a position without one), or None when the frame has no
     usable rectangle or time. A failed run raises: a sample that did not run is not a vote for "no bars"."""
     start = f.duration_ms * (index + 1) / (CROP_SAMPLES + 1) / 1000
-    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), "-threads", str(CROP_THREADS), "-i", f.path, "-an", "-sn", "-dn",
-            "-frames:v", "1", "-vf", CROP_FILTER, "-f", "null", "-"]
+    args = ["-noaccurate_seek", "-skip_frame", "nokey", "-ss", f"{start:.3f}", "-t", str(CROP_BOUND_S), *chains.input_threads(CROP_THREADS), "-i", f.path, "-an", "-sn", "-dn",
+            "-frames:v", "1", "-vf", CROP_FILTER, *chains.output_threads(CROP_THREADS), "-f", "null", "-"]
     out = await runner.run(args, weight_mb=admission.estimate_mb(f, kind="crop", threads=CROP_THREADS), timeout_s=20,
                            key=f"crop:{f.fingerprint}:{index}", capture_stdout=True)
     text = out.decode("utf-8", "replace")

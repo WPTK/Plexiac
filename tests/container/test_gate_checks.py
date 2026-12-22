@@ -22,7 +22,7 @@ FUTURE = time.time() + 10_000          # fake samples are "taken" after any mome
 
 def smp(ffn=0, ffprobe=0, app=100, oom=0, ts=None):
     return {"ts": ts if ts is not None else FUTURE, "ffmpeg": [200_000] * (ffn + ffprobe), "ffn": ffn, "app_kb": app, "cur": 1,
-            "peak": 2**30, "oom_kill": oom}
+            "peak": 2**30, "oom_kill": oom, "pids": 40, "pids_peak": 60}
 
 
 class FakeSampler:

@@ -6,6 +6,31 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ## Unreleased
 
+### Added
+
+- Error answers from the API now carry a short code next to the sentence, so a tool can tell a missing file from a
+  missing title without reading the words.
+
+### Changed
+
+- Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
+  vocabulary.
+- Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
+
+### Fixed
+
+- A full data folder now says "The data folder is full" instead of a confusing error.
+- Two Plexiac processes starting together on an older database no longer fail on the upgrade.
+- A result picture that left the page just as it arrived no longer logs a failed load in Safari.
+
+### Maintenance
+
+- Every FFmpeg start now fixes its own thread counts (decode, filter, encode) instead of following the machine's
+  processor count, so a render uses the same few threads on a small machine and a large one. The container gate
+  records the most processes the container used and has a budget for it.
+- Tests upgrade every earlier database version with data and pin the released database steps.
+- The browser tests in CI run four files at a time, and each test server holds its port from the moment it is chosen.
+
 ## 2026.12.21.0135ec44d2ba (2026-12-21)
 
 ### Fixed

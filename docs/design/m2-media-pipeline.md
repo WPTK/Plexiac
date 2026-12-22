@@ -55,7 +55,8 @@ class Runner:
   decoded; the real cost is that the demuxer reads the whole file once, so a large remux means gigabytes of
   sequential reading. `readrate` throttles that while someone is watching, and the crawler's own job limit bounds
   how many run together (it is not tied to the render budget). A probe that reports no frame size (width or height 0) is estimated as 2160p 10-bit with the 2-thread cap.
-- **Fewer decoder threads on large frames.** Frame threading holds one more decoded frame per thread. At 2160p the
+- **Fewer threads on large frames.** The `ffmpeg_threads` count applies to decoding, filtering and encoding alike (every
+  FFmpeg start states it, so none follows the host's processor count). Frame threading holds one more decoded frame per thread. At 2160p the
   runner's callers use 2 threads (`admission.decoder_threads`) instead of the `ffmpeg_threads` setting (4): about a
   third less resident memory, about a third more time per job, the same pixels. Measured on the shipped image
   (peak resident MB / seconds, 4 s synthetic HEVC, one process alone): 2160p HDR still 307/2.05, 339/1.20,
@@ -336,7 +337,7 @@ running requests and the self-test and waits for their FFmpeg processes to exit.
 `media/paths.py` (`resolve`): the `file` key of the item's media JSON, translated by the path mappings, which must stay
 inside the media root or a mapped folder.
 
-Errors are JSON `{"error": "<plain sentence>"}` and never contain a path or a command line: 404 no such item or the
+Errors are JSON `{"error": "<plain sentence>", "code": "<short code>"}` (the codes are listed in `src/plexiac/web/errors.py`) and never contain a path or a command line: 404 no such item or the
 file is missing, 409 the file is outside the folders Plexiac may read, 422 validation (names the field, for example
 `The value for 'boxes.0.text' is not valid: ...`), 429 busy (`Retry-After: 2`), 502 FFmpeg failed, 504 timeout, 499 the
 client went away. Every route that can start FFmpeg watches `request.is_disconnected()` and sets the cancel event, so
