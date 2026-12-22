@@ -63,6 +63,9 @@ _LOAD_SQL = (
     "FROM item i JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND l.enabled = 1 ORDER BY i.id")
 
 
+_MASK_MEMO_MAX = 256
+
+
 class ItemFacets:
     """All items that can appear in results (not gone, library enabled), one row each, ordered by item id.
 
@@ -74,6 +77,9 @@ class ItemFacets:
         self.n_tokens = n_tokens
         self.title_rank = title_rank
         self._facets = facets
+        # Filter masks by (facet, values). This object never changes after load, so a mask never goes stale; a reload
+        # builds a new object and with it a new memo. shortcut: cleared when full, not an LRU; upgrade if hit rate matters.
+        self._mask_memo: dict[tuple[str, tuple[str, ...]], np.ndarray] = {}
 
     @classmethod
     def load(cls, con: sqlite3.Connection) -> ItemFacets:
@@ -125,6 +131,18 @@ class ItemFacets:
         return np.where(self.ids[pos] == item_ids, pos, -1)
 
     def _facet_mask(self, name: str, wanted: list[str]) -> np.ndarray:
+        """The rows holding any of `wanted` in facet `name`. Read-only, shared between calls."""
+        key = (name, tuple(sorted(set(wanted))))
+        out = self._mask_memo.get(key)
+        if out is None:
+            out = self._compute_mask(name, wanted)
+            out.flags.writeable = False
+            if len(self._mask_memo) >= _MASK_MEMO_MAX:
+                self._mask_memo.clear()
+            self._mask_memo[key] = out      # a racing thread stores an equal array: harmless
+        return out
+
+    def _compute_mask(self, name: str, wanted: list[str]) -> np.ndarray:
         facet = self._facets[name]
         codes = facet.selected(wanted)
         if facet.codes is not None:

@@ -4,6 +4,7 @@ import random
 from collections import Counter
 
 import numpy as np
+import pytest
 
 from plexiac.index.facets import ItemFacets
 from plexiac.models import MULTI_VALUED
@@ -143,3 +144,39 @@ def test_title_rank_orders_shows_by_season_and_episode(con):
     facets = ItemFacets.load(con)
     ordered = facets.ids[np.argsort(facets.title_rank)].tolist()
     assert ordered == [z, a, b]
+
+
+def test_counts_with_filters_build_each_filter_mask_once(con, monkeypatch):
+    build(con)
+    facets = ItemFacets.load(con)
+    matched = np.ones(len(facets), bool)
+    built: list[tuple[str, tuple[str, ...]]] = []
+    real = ItemFacets._compute_mask
+    monkeypatch.setattr(ItemFacets, "_compute_mask",
+                        lambda self, name, wanted: (built.append((name, tuple(wanted))), real(self, name, wanted))[1])
+    filters = {"genre": ["Comedy", "Horror"], "hdr": ["HDR"]}
+    facets.counts(matched, filters)
+    facets.counts(matched, {"genre": ["Horror", "Comedy"], "hdr": ["HDR"]})
+    assert len(built) == 2
+
+
+def test_a_cached_mask_cannot_be_changed_by_a_caller(con):
+    build(con)
+    facets = ItemFacets.load(con)
+    m = facets.mask({"genre": ["Comedy"]})
+    assert not m.flags.writeable
+    with pytest.raises(ValueError):
+        m[0] = True
+    assert (m & np.ones(len(facets), bool)).sum() == m.sum()
+
+
+def test_counts_after_the_memo_equal_brute_force(con):
+    rows = build(con)
+    facets = ItemFacets.load(con)
+    matched_ids = sorted(rows)[::2]
+    matched = np.zeros(len(facets), bool)
+    matched[facets.rows(np.array(matched_ids))] = True
+    for filters in ({"genre": ["Comedy", "Horror"], "hdr": ["HDR"]}, {"genre": ["Horror", "Comedy"], "hdr": ["HDR"]}) * 2:
+        got = facets.counts(matched, filters)
+        for facet in ("genre", "hdr", "decade", "actor"):
+            assert {v: c for v, c in got[facet] if c} == dict(brute(rows, matched_ids, filters, facet)), facet
