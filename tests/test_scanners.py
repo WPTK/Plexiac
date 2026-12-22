@@ -101,3 +101,24 @@ def test_the_image_job_scans_the_built_image_and_fails_on_fixable_serious_findin
     assert report and "--exit-code 0" in report.group(0) and "--ignore-unfixed" not in report.group(0)
     assert "continue-on-error" not in job
     assert re.search(r"upload-artifact@[^\n]+\n\s+if: always\(\)", job), "the full report is kept even when the scan fails"
+
+
+# ---- the audit's report file, for the release gate ---------------------------------------------------------------------
+
+def test_the_audit_can_write_its_findings_to_a_file_for_the_release_gate(tmp_path: Path) -> None:
+    report = tmp_path / "out" / "pip-audit.json"
+    cmd = audit.command(["GHSA-aaaa-bbbb-cccc"], report)
+    assert cmd[cmd.index("--format") + 1] == "json" and cmd[cmd.index("--output") + 1] == str(report)
+    assert cmd[-2:] == ["--ignore-vuln", "GHSA-aaaa-bbbb-cccc"]
+    assert "--format" not in audit.command([])                  # without a file the findings are printed as before
+
+
+def test_the_test_job_keeps_the_audit_report_and_both_browser_jobs_keep_the_browser_pass() -> None:
+    job = re.search(r"^  test:\n(.*?)(?=^  \w[\w-]*:\n|\Z)", CI, flags=re.M | re.S).group(1)
+    assert "python scripts/dependency_audit.py --report audit-out/pip-audit.json" in job
+    assert re.search(r"if: always\(\)\n\s+with:\n\s+name: dependency-audit\n\s+path: audit-out/", job)
+    for name, engine in (("browser", "chromium"), ("webkit", "webkit")):
+        job = re.search(rf"^  {name}:\n(.*?)(?=^  \w[\w-]*:\n|\Z)", CI, flags=re.M | re.S).group(1)
+        assert " --flow-report browser-pass" in job, name
+        assert re.search(r"if: always\(\)\n\s+run: python scripts/flow_report.py browser-pass", job), name
+        assert re.search(rf"if: always\(\)\n\s+with:\n\s+name: browser-pass-{engine}\n\s+path: browser-pass/", job), name

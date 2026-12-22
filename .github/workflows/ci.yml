@@ -70,7 +70,13 @@ jobs:
       - run: pip install -e ".[dev]"
       - run: ruff check .
       - name: No known vulnerability in the Python dependencies (accepted ones are dated, see docs/qa/scanners.md)
-        run: python scripts/dependency_audit.py
+        run: python scripts/dependency_audit.py --report audit-out/pip-audit.json
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: dependency-audit
+          path: audit-out/
+          if-no-files-found: warn
       - run: pytest -q
 
   browser:
@@ -89,7 +95,16 @@ jobs:
         run: sudo apt-get -o Acquire::Retries=3 update && sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
       - run: pip install -e ".[dev,browser]"
       - run: python -m playwright install --with-deps chromium
-      - run: pytest -m browser -q -n 4 --dist loadfile
+      - run: pytest -m browser -q -n 4 --dist loadfile --flow-report browser-pass
+      - name: The browser pass as one report (eleven flows at phone and wide size, with their pictures)
+        if: always()
+        run: python scripts/flow_report.py browser-pass --out browser-pass/report-chromium.md
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: browser-pass-chromium
+          path: browser-pass/
+          if-no-files-found: warn
 
   webkit:
     name: browser tests (WebKit)
@@ -111,7 +126,16 @@ jobs:
         env:
           PLEXIAC_BROWSER_ENGINE: webkit
           PLEXIAC_TEST_TRACE: "1"      # one line as each test starts, so the log of a run that hangs names the test
-        run: pytest -m browser -q -rs -n 4 --dist loadfile
+        run: pytest -m browser -q -rs -n 4 --dist loadfile --flow-report browser-pass
+      - name: The browser pass as one report (eleven flows at phone and wide size, with their pictures)
+        if: always()
+        run: python scripts/flow_report.py browser-pass --out browser-pass/report-webkit.md
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: browser-pass-webkit
+          path: browser-pass/
+          if-no-files-found: warn
 
   image:
     name: container build

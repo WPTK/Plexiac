@@ -1,14 +1,16 @@
 """Audit the project's Python dependencies for known vulnerabilities (pip-audit), leaving out the advisories that
 `scripts/audit_accepted.txt` accepts, each only until the day written next to it.
 
-    python scripts/dependency_audit.py
+    python scripts/dependency_audit.py [--report FILE]
 
 Exit status 0 means no finding outside the accepted list. An accepted advisory whose day has passed is audited
 again, so the check goes red by itself and somebody has to look. See docs/qa/scanners.md.
 """
 from __future__ import annotations
 
+import argparse
 import datetime as dt
+import json
 import re
 import subprocess
 import sys
@@ -39,20 +41,38 @@ def in_force(text: str, today: dt.date) -> list[str]:
     return [i for i, until, _ in entries(text) if today <= until]
 
 
-def command(ids: list[str]) -> list[str]:
+def command(ids: list[str], report: Path | None = None) -> list[str]:
     cmd = [sys.executable, "-m", "pip_audit", str(ROOT), "--progress-spinner", "off"]
+    if report is not None:
+        cmd += ["--format", "json", "--output", str(report)]
     for i in ids:
         cmd += ["--ignore-vuln", i]
     return cmd
 
 
-def main() -> int:
+def findings(report: Path) -> list[str]:
+    """One line per finding in a report file, so a run that wrote a file still says in its log what it found."""
+    data = json.loads(report.read_text(encoding="utf-8"))
+    return [f"{d.get('name')} {d.get('version')}: {v.get('id')} (fixed in {', '.join(v.get('fix_versions') or []) or 'no release yet'})"
+            for d in data.get("dependencies", []) for v in d.get("vulns", [])]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--report", type=Path, help="also write the findings to this file as JSON (the release gate reads it)")
+    a = ap.parse_args(argv)
     text = ACCEPTED.read_text(encoding="utf-8")
     today = dt.date.today()
     for i, until, _ in entries(text):
         if until < today:
             print(f"acceptance of {i} ended on {until}: it is audited again")
-    return subprocess.call(command(in_force(text, today)))
+    if a.report is not None:
+        a.report.parent.mkdir(parents=True, exist_ok=True)
+    code = subprocess.call(command(in_force(text, today), a.report))
+    if a.report is not None and a.report.is_file():
+        for line in findings(a.report):
+            print(line)
+    return code
 
 
 if __name__ == "__main__":

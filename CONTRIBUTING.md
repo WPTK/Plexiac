@@ -179,10 +179,25 @@ contain its own version. So the tagged commit still says `## Unreleased`, and th
 section (`scripts/changelog.py notes`). The next commit renames the section to the version and date and opens a new,
 empty `## Unreleased` (`scripts/changelog.py cut`). A section with no bullet points refuses to release.
 
-**The gate report.** Before the tag step, write the report for the exact commit:
+**The gate report.** Before the tag step, write the report for the exact commit. CI keeps the files it reads as
+artifacts of that commit's run, so fetch them first (`<run>` is the id of the CI run, from
+`gh run list --commit <commit>`):
 
 ```
-python scripts/release_gate.py <commit> --out RELEASE_GATE.md --browser-report <folder> --gate-metrics gate-metrics.json     --dependency-report pip-audit.json --image-report trivy.json --scorecard scorecard.json
+gh run download <run> -n browser-pass-chromium -D browser-pass
+gh run download <run> -n browser-pass-webkit -D browser-pass
+gh run download <run> -n dependency-audit -D .
+gh run download <run> -n image-scan -D .
+gh run download <run> -n container-gate -D .
+```
+
+Both browser results go into the one folder; the report needs both engines. The scorecard comes from the real-media
+run on your own library and is not a CI artifact. Then:
+
+```
+python scripts/release_gate.py <commit> --out RELEASE_GATE.md --browser-report browser-pass \
+    --gate-metrics gate-metrics.json --dependency-report pip-audit.json --image-report trivy-report.json \
+    --scorecard scorecard.json
 ```
 
 It reads the commit's check runs through `gh`, then each file given, and writes one row per gate: `pass`, `fail` or
