@@ -45,6 +45,9 @@
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   main:focus { outline: none; }
   .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* The announcer sits after the page. Absolute, its 1 px box reached below a page that fills the window exactly and made it scroll
+     by 1 px; fixed, it takes no part in the page's length. */
+  #live { position: fixed; }
   .skip-link { position: absolute; left: var(--space-2); top: var(--space-2); z-index: 10; padding: var(--space-3) var(--space-4);
     border-radius: var(--radius); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-2);
     text-decoration: none; transform: translateY(-200%); }

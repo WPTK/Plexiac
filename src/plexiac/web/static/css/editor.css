@@ -149,6 +149,8 @@
   /* one column and under 640 px high (landscape, 200 % zoom, small phones): nothing is pinned, the stage scrolls with the page */
   @media (max-width: 999px) and (max-height: 639.98px) {
     .stage { position: static; }
+    /* under 440 px high the send row would sit below the first view: the picture takes less (the same height as while typing) */
+    @media (max-height: 439.98px) { figure.pic { max-height: 24dvh; } }
   }
 
   /* one column, 640 px or taller: the picture, the scrubber, the caption and the buttons stay; the script scrolls under them.
@@ -178,7 +180,9 @@
     .lines { grid-column: 2; grid-row: 1 / span 2; padding: 0; position: sticky; top: 76px; max-height: calc(100dvh - 92px);
       overflow-y: auto; overscroll-behavior: contain; }
     .script li { scroll-margin-block: var(--space-5); }
-    figure.pic { background: none; max-height: 58dvh; }
+    /* the picture gives way to what grows under it (a three-line caption, the hold line), so the page never scrolls for them */
+    figure.pic { background: none; max-height: min(58dvh, calc(100dvh - 408px)); }
+    .make .cap textarea { max-height: calc(3lh + 22px); overflow-y: auto; }
     figure.pic img { border-radius: 8px; }
     .scrub, .panels { padding-left: 0; padding-right: 0; }
     [data-scrub-gif] .track { margin-inline: 44px; }
