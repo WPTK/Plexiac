@@ -91,7 +91,10 @@ with the reason). Only `fail` fails the gate. A budget with nothing to measure i
 5. **Frames.** For each sampled item at the hit's own time: a 240 px thumbnail (`h=240&accurate=false`), an accurate
    still, and a preview (`accurate=false`). Each must be 200, an image by its magic bytes, complete (the format's end
    marker is there), with width and height read from the header, and not blank when Pillow is importable (otherwise
-   `blank_picture_check` is `skip`). A second identical request must not be slower than the larger of twice the first and one second (a busy instance
+   `blank_picture_check` is `skip`). When the picture at a title's first spoken line is a decodable black frame, the gate tries the title's next spoken lines
+   (up to four lines in all, each one counted against the frame cap) and uses the first that is not black for the other pictures. A picture that
+   cannot be decoded, or is one flat colour that is not black, is never retried. Lines that fall on the same moment once cut to the file's length are tried once. A title whose every tried line is black still fails, and the
+   record says how many were tried; when the frame cap stopped the retries, the title is reported as `not retried: frame cap` and does not fail. `blank_picture_check` then reads `warn` and says how many first pictures were left unchecked: it never says "none is blank" for pictures it did not look at. A second identical request must not be slower than the larger of twice the first and one second (a busy instance
    may slow a cached answer a little; a repeat that renders again is far slower), return the same bytes and ETag, and say so if the response carries a cache header. The app sends no cache-hit header on the frame route (only `ETag` and `Cache-Control`), so the gate cannot read a hit directly: with the one second floor, a fast first answer can no longer show a re-render by time alone, and the same bytes and ETag are the evidence that remains. A `x-plexiac-cache` or `x-cache` header, if one ever appears, is read and a miss fails.
 6. **Renders.** A meme, a 2-panel strip, and a 2-second clip in GIF, WebP and MP4 for a lower-resolution item and, if
    the sample has one, a 2160p item. The container's magic bytes must match the format, the file must be complete and
@@ -109,13 +112,28 @@ must be at most the limit". All values are generous first guesses, **to be calib
 
 | Budget | Limit |
 |---|---|
-| Thumbnail, p95 of the first requests | 5 s |
+| First picture taken from a title, slowest | 20 s |
+| Thumbnail after a title's first picture (a warm one), p95 | 5 s |
 | Accurate still, p95 | 8 s |
 | Accurate still from a 2160p source, slowest | 15 s |
 | 2 s clip from a source of 1080p or less, slowest | 20 s |
 | 2 s clip from a 2160p source, slowest | 60 s |
 | Search, server's own total time, p95, leaving out the first query | 500 ms |
 | Responses with a 5xx status | 0 |
+
+The first picture of a title (its first look at the file, which may mean a disk waking) is timed on its own against
+`first_picture_max`, so one slow first look no longer fails the thumbnail or still p95. Only a first picture that
+answered 200 counts: a failed request is already reported by its status. That budget is new and its 20 s limit is a
+first guess, to be calibrated on the first real run: the owner decides whether to keep it. The thumbnail p95 covers
+warm thumbnails: once a title's first picture is good, the gate takes one more thumbnail of that title at another moment
+and times it (a thumbnail taken for a retry counts too). Those extra requests count against the frame cap, and they do not take it all: neither a warm thumbnail nor a retry of a black first picture may use the last frames, which are reserved for one still of a 2160p title (when the sample holds one) and one preview. A retry the reserve refuses is reported as `not retried: frame cap`. Before the first request the gate plans which
+titles get one: the first 8 of the sample, in the sample's order (never the order the answers arrive in), and only as many as
+the cap leaves room for after every first thumbnail, one still for a 2160p title (when the sample holds one) and one preview.
+The accurate stills then start with the 2160p titles and leave one frame for the previews. What the default run
+(cap 40, sample 24) covers: 24 first thumbnails, 8 warm thumbnails, the 2160p still and 6 more stills, and 1 preview. A smaller
+cap gives up warm thumbnails first. When no warm thumbnail could run (the cap left no room, or no title gave a good
+first picture) `thumb_p95` reads `na`, which is not a pass, and the `warm_thumbnails` check reads `skip` with the reason; when
+some were asked and none answered 200 that check fails.
 
 Calibration: after the first real run, set each limit to about twice the slowest value in `scorecard.json`
 (`measurements`), and say so in the pull request. Tighten freely; never loosen without telling the owner. With

@@ -763,3 +763,36 @@ async def test_resume_reads_the_same_title_again_and_finishes_it(path, con):
         await until(lambda: len(fake.indexed) == 1)
     assert calls == [2, 2] and states(path)[item] == "done"
     assert states(path, "job", "attempts")[item] == 0
+
+
+async def test_a_pause_during_a_tick_is_not_overwritten_by_the_announcement(path, con):
+    """pause() lands while the tick waits on Plex; the tick then claims a job and announces. Without the guard in
+    _announce the status flips from paused to running."""
+    add_item(con, add_library(con), "A")
+    inside, release = asyncio.Event(), asyncio.Event()
+
+    class SlowSessions(FakeClient):
+        async def sessions(self):
+            inside.set()
+            await release.wait()
+            return []
+
+    crawler = make(path, FakeDeps(), SlowSessions())
+    async with running(crawler):
+        await asyncio.wait_for(inside.wait(), 3)
+        crawler.pause()
+        release.set()
+        for _ in range(40):                  # the tick finishes within a few milliseconds
+            st = crawler.status()
+            assert st["state"] == "paused" and "Paused" in st["reason"]
+            await asyncio.sleep(0.01)
+
+
+async def test_pause_reason_survives_a_tick_and_resume_clears_it(path, con):
+    crawler = make(path, FakeDeps())
+    crawler.pause("Waiting for a thing.")
+    async with running(crawler):
+        await asyncio.sleep(0.1)
+        assert crawler.status()["state"] == "paused" and crawler.status()["reason"] == "Waiting for a thing."
+        crawler.resume()
+        assert crawler.status()["state"] != "paused"

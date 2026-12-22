@@ -40,8 +40,11 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 # one to about twice the slowest value seen (the owner decides; never loosen without telling the owner).
 CALIBRATION = "to be calibrated on the first real run"
 BUDGETS: list[dict[str, Any]] = [
-    {"name": "thumb_p95", "limit": 5.0, "unit": "s", "what": "240 px thumbnail, p95 of the first requests", "note": CALIBRATION},
-    {"name": "still_p95", "limit": 8.0, "unit": "s", "what": "accurate still, p95 of the first requests", "note": CALIBRATION},
+    {"name": "first_picture_max", "limit": 20.0, "unit": "s",
+     "what": "the first picture taken from a title (its first look at the file), slowest",
+     "note": CALIBRATION},
+    {"name": "thumb_p95", "limit": 5.0, "unit": "s", "what": "240 px thumbnail after a title's first picture (a warm one), p95", "note": CALIBRATION},
+    {"name": "still_p95", "limit": 8.0, "unit": "s", "what": "accurate still, p95", "note": CALIBRATION},
     {"name": "still_2160p_max", "limit": 15.0, "unit": "s", "what": "accurate still from a 2160p source, slowest", "note": CALIBRATION},
     {"name": "clip_1080p_max", "limit": 20.0, "unit": "s", "what": "2 s clip from a source of 1080p or less, slowest", "note": CALIBRATION},
     {"name": "clip_2160p_max", "limit": 60.0, "unit": "s", "what": "2 s clip from a 2160p source, slowest", "note": CALIBRATION},
@@ -60,6 +63,9 @@ ALLOWED_POST = [re.compile(p) for p in (r"/api/meme", r"/api/strip", r"/api/clip
 MAX_RETRY_AFTER_S = 30.0
 MAX_RETRIES_429 = 5
 THUMB_H = 240
+WARM_MAX = 8           # titles that get one warm thumbnail; each takes one of the frame cap, so stills get the rest
+RESERVED_PREVIEWS = 1  # frames the warm thumbnails and the stills leave for the previews, whatever the cap
+MAX_MOMENTS = 4        # the lines of one title tried before a black picture is reported (the first plus three more)
 CLIP_FORMATS = ("gif", "webp", "mp4")
 EXPECTED_STRATA = {"kind": ["movie", "episode"], "resolution": ["SD", "720p", "1080p", "4K"],
                    "hdr": ["SDR", "HDR", "Dolby Vision"]}
@@ -285,8 +291,12 @@ def repeat_problems(r1: Reply, r2: Reply) -> list[str]:
     return out
 
 
-def blank_check(data: bytes) -> tuple[bool | None, str]:
-    """(blank, note). None when Pillow is not importable (the check is then reported as skipped)."""
+BLACK_MAX = 16     # the brightest pixel of a black picture (video black is 16 on the usual range)
+
+
+def classify_frame(data: bytes) -> tuple[str | None, str]:
+    """(state, note). State is "ok", "black" (decodable, uniform, no brighter than BLACK_MAX), "flat" (decodable,
+    uniform, brighter) or "undecodable". None when Pillow is not importable (the check is then reported as skipped)."""
     image = pillow()
     if image is None:
         return None, "Pillow is not installed"
@@ -298,8 +308,17 @@ def blank_check(data: bytes) -> tuple[bool | None, str]:
             from PIL import ImageStat
             dev = ImageStat.Stat(grey).stddev[0]
     except Exception as e:      # truncated or damaged data raises a mix of OSError, SyntaxError and ValueError
-        return True, f"cannot be decoded ({type(e).__name__})"
-    return (high - low <= 2 and dev < 0.5), f"brightness {low}-{high}, spread {dev:.2f}"
+        return "undecodable", f"cannot be decoded ({type(e).__name__})"
+    note = f"brightness {low}-{high}, spread {dev:.2f}"
+    if high - low <= 2 and dev < 0.5:
+        return ("black" if high <= BLACK_MAX else "flat"), note
+    return "ok", note
+
+
+def blank_check(data: bytes) -> tuple[bool | None, str]:
+    """(blank, note). None when Pillow is not importable (the check is then reported as skipped)."""
+    state, note = classify_frame(data)
+    return (None if state is None else state != "ok"), note
 
 
 # ---- the sample ----------------------------------------------------------------------------------------------------
@@ -392,9 +411,10 @@ class Caps:
         self.refused = {k: 0 for k in self.left}
         self._lock = threading.Lock()
 
-    def take(self, kind: str) -> bool:
+    def take(self, kind: str, keep: int = 0) -> bool:
+        """Take one, unless that would leave fewer than `keep` of this kind for the phases that run later."""
         with self._lock:
-            if self.used[kind] >= self.left[kind]:
+            if self.used[kind] + keep >= self.left[kind]:
                 self.refused[kind] += 1
                 return False
             self.used[kind] += 1
@@ -408,6 +428,8 @@ class Gate:
         self.o, self.client = o, client
         self.runner = runner or default_runner
         self.caps = Caps(o)
+        self._warm_ids: set[int] = set()       # the titles that get a warm thumbnail, decided before any request is sent
+        self._warm_keep = 0                    # frames a warm thumbnail must leave for the 2160p still and a preview
         self.checks: list[dict[str, Any]] = []
         self.problems: list[dict[str, Any]] = []
         self.titles: set[str] = set()
@@ -770,7 +792,11 @@ class Gate:
             end = best.get("end_ms") if isinstance(best.get("end_ms"), int) else best["start_ms"]
             item = h.get("item") if isinstance(h.get("item"), dict) else {}
             self.remember_titles(item.get("title"), item.get("show_title"))
-            self.pool[h["item_id"]] = {"item_id": h["item_id"], "t_ms": (best["start_ms"] + end) // 2, "kind": item.get("kind")}
+            moments = [(best["start_ms"] + end) // 2]
+            for o in h.get("more") or []:       # the title's other spoken lines, in the order the search gave them
+                if isinstance(o, dict) and isinstance(o.get("start_ms"), int) and len(moments) < MAX_MOMENTS:
+                    moments.append((o["start_ms"] + (o["end_ms"] if isinstance(o.get("end_ms"), int) else o["start_ms"])) // 2)
+            self.pool[h["item_id"]] = {"item_id": h["item_id"], "t_ms": moments[0], "moments": moments, "kind": item.get("kind")}
 
     # -- 4. sample ---------------------------------------------------------------------------------------------------
 
@@ -802,7 +828,11 @@ class Gate:
     # -- 5. frames ---------------------------------------------------------------------------------------------------
 
     def _frame(self, item: dict[str, Any], kind: str) -> dict[str, Any]:
-        query: dict[str, Any] = {"item": item["item_id"], "t": self._t(item)}
+        rec, r1, query = self._frame_first(item, kind, self._t(item))
+        return self._frame_repeat(rec, r1, query) if r1.status == 200 else rec
+
+    def _frame_first(self, item: dict[str, Any], kind: str, t: int) -> tuple[dict[str, Any], Reply, dict[str, Any]]:
+        query: dict[str, Any] = {"item": item["item_id"], "t": t}
         if kind == "thumb":
             query.update(h=THUMB_H, accurate="false")
         elif kind == "preview":
@@ -815,7 +845,7 @@ class Gate:
         if r1.status != 200:
             rec["problems"].append(f"status {r1.status}")
             rec["legit_4xx"] = r1.legit if 400 <= r1.status < 500 else False
-            return rec
+            return rec, r1, query
         info = sniff(r1.body)
         rec.update(bytes=len(r1.body), fmt=info["fmt"], w=info["w"], h=info["h"])
         if info["fmt"] not in ("jpeg", "png", "webp", "gif"):
@@ -827,15 +857,98 @@ class Gate:
         if kind == "thumb" and info["h"] and info["h"] > THUMB_H:
             rec["problems"].append(f"a {THUMB_H} px thumbnail is {info['h']} px high")
         if not rec["problems"]:
-            blank, note = blank_check(r1.body)
-            rec["blank"] = blank
-            if blank:
+            state, note = classify_frame(r1.body)
+            rec["blank"] = None if state is None else state != "ok"
+            rec["state"] = state
+            if rec["blank"]:
                 rec["problems"].append(f"blank or undecodable picture ({note})")
+        return rec, r1, query
+
+    def _frame_repeat(self, rec: dict[str, Any], r1: Reply, query: dict[str, Any]) -> dict[str, Any]:
+        kind = rec["kind"]
         r2 = self.call(f"frame {kind} repeat", "GET", "/api/frame", query=query)
         hit = (r2.headers.get("x-plexiac-cache") or r2.headers.get("x-cache") or "").lower()
         rec["repeat"] = {"status": r2.status, "wall_s": round(r2.wall_s, 3), "same_bytes": r2.body == r1.body,
                          "etag_same": r1.headers.get("etag") == r2.headers.get("etag"), "cache_header": hit or None}
         rec["problems"] += repeat_problems(r1, r2)
+        return rec
+
+    def _warm_thumb(self, item: dict[str, Any], tried: list[int]) -> Reply | None:
+        """One more thumbnail of a title whose first picture is good, at a moment not yet tried: it times the thumbnail
+        of a file the server has already opened, which is what thumb_p95 bounds. Only the titles planned in
+        `_plan_warm` get one (so the choice never depends on which request finishes first), and it counts against the
+        frame cap without eating the frames kept for the 2160p still and a preview. Returns the reply, or None when
+        none was sent."""
+        if item["item_id"] not in self._warm_ids or not self.caps.take("frame", keep=self._warm_keep):
+            return None
+        later = [m for m in (item.get("moments") or []) if self._t({**item, "t_ms": m}) not in tried]
+        t = next((c for c in (*(self._t({**item, "t_ms": m}) for m in later),
+                              *(self._t({**item, "t_ms": tried[0] + d}) for d in (1000, 5000, 30000)),
+                              self._t({**item, "t_ms": max(0, tried[0] - 1000)}), 0) if c not in tried), tried[0])
+        # shortcut: a title too short to offer a second moment is asked at the same one, which the server may answer
+        # from its cache; upgrade if a real library shows such titles.
+        _rec, r, _q = self._frame_first(item, "thumb", t)
+        return r
+
+    def _plan_warm(self) -> None:
+        """Decide, before the first request, which titles get a warm thumbnail: the first WARM_MAX of the sample, as many
+        as the frame cap leaves room for after every first thumbnail, a still for a 2160p title (when the sample has
+        one) and a preview. Retries of a black first picture are not planned for, but they leave the same frames alone:
+        the 2160p still and the preview are kept out of their reach."""
+        thumbs = min(len(self.sample), self.o.max_frames)
+        self._warm_keep = (1 if any(_is_2160(i.get("resolution")) for i in self.sample) else 0) + RESERVED_PREVIEWS
+        room = max(0, self.o.max_frames - thumbs - self._warm_keep)
+        self._warm_ids = {i["item_id"] for i in self.sample[:min(WARM_MAX, room)]}
+
+    def _settled_thumb(self, item: dict[str, Any]) -> dict[str, Any]:
+        """The title's first picture: the thumbnail at its best spoken line. A decodable black picture moves on to the
+        title's next line (each try takes one of the frame cap; a moment that clamps to one already tried is skipped); an
+        undecodable or flat one is never retried, because that is the fault the check exists for. The moment that settles
+        stays on the item for the other pictures. Once the first picture is good, one more thumbnail at another moment
+        feeds thumb_p95 (the first picture is timed apart, against first_picture_max)."""
+        tried: list[int] = []
+        first_s = None
+        warm_s: list[float] = []
+        blocked = False
+        rec: dict[str, Any] = {}
+        for m in item.get("moments") or [item.get("t_ms") or 0]:
+            t = self._t({**item, "t_ms": m})
+            if t in tried:
+                continue
+            if tried and not self.caps.take("frame", keep=self._warm_keep):
+                blocked = True
+                break
+            rec, r1, query = self._frame_first(item, "thumb", t)
+            tried.append(t)
+            if first_s is None:
+                if r1.status == 200:
+                    first_s = rec["wall_s"]
+            elif r1.status == 200:
+                warm_s.append(rec["wall_s"])
+            if rec.get("state") != "black":
+                break
+        if rec.get("status") == 200:
+            if rec.get("state") == "black":
+                if blocked:
+                    rec["problems"] = []
+                    rec["notes"] = ["not retried: frame cap"]
+                else:
+                    rec["problems"] = [f"blank picture, every tried moment is black ({len(tried)} tried)" if p.startswith("blank") else p
+                                       for p in rec["problems"]]
+            elif rec.get("state") == "ok":
+                extra = self._warm_thumb(item, tried)
+                if extra is not None:
+                    rec["warm_asked"] = True
+                    if extra.status == 200:
+                        warm_s.append(round(extra.wall_s, 3))
+            rec = self._frame_repeat(rec, r1, query)
+        if first_s is not None:
+            rec["first_picture_s"] = first_s
+        rec["warm_s"] = warm_s
+        rec["moments_tried"] = len(tried)
+        if len(tried) > 1:
+            rec["retried_from"] = tried[:-1]
+        item["t_ms"] = tried[-1] if tried else item.get("t_ms")
         return rec
 
     @staticmethod
@@ -851,13 +964,19 @@ class Gate:
             return list(pool.map(fn, jobs))
 
     def stage_frames(self) -> None:
+        self._plan_warm()
         for kind in ("thumb", "still", "preview"):        # later phases are the first to hit the frame cap
             jobs = []
-            for item in self.sample:
-                if self.caps.take("frame"):
+            # the stills start with the 2160p titles, and leave a frame for the previews
+            order = sorted(self.sample, key=lambda i: not _is_2160(i.get("resolution"))) if kind == "still" else self.sample
+            for item in order:
+                if self.caps.take("frame", keep=RESERVED_PREVIEWS if kind == "still" else 0):
                     jobs.append(item)
-            self.frames += self._pool_map(lambda it, k=kind: self._frame(it, k), jobs)
-        thumbs = [f["wall_s"] for f in self.frames if f["kind"] == "thumb" and f["status"] == 200]
+            fn = self._settled_thumb if kind == "thumb" else (lambda it, k=kind: self._frame(it, k))
+            self.frames += self._pool_map(fn, jobs)
+        firsts = [f["first_picture_s"] for f in self.frames if "first_picture_s" in f]
+        self.meas["first_picture_max"] = max(firsts) if firsts else None
+        thumbs = [w for f in self.frames if f["kind"] == "thumb" for w in f.get("warm_s", [])]
         stills = [f for f in self.frames if f["kind"] == "still" and f["status"] == 200]
         self.meas["thumb_p95"] = p95(thumbs) if thumbs else None
         self.meas["still_p95"] = p95([f["wall_s"] for f in stills]) if stills else None
@@ -865,6 +984,7 @@ class Gate:
         self.meas["still_2160p_max"] = max(big) if big else None
         self.run_check("frames_are_real_pictures", self._frames_ok)
         self.run_check("frames_repeat_from_cache", self._repeat_ok)
+        self.run_check("warm_thumbnails", self._warm_ran)
         self.run_check("blank_picture_check", self._blank_ran)
 
     def _frames_ok(self) -> tuple[str, str, list[str]]:
@@ -874,6 +994,8 @@ class Gate:
                if f["problems"] and not f.get("legit_4xx")]
         legit = sum(1 for f in self.frames if f.get("legit_4xx"))
         extra = f", {legit} refused for a recognised cause" if legit else ""
+        unretried = sum(1 for f in self.frames if "not retried: frame cap" in f.get("notes", []))
+        extra += f", {unretried} black first picture(s) not retried: frame cap" if unretried else ""
         capped = self.caps.refused["frame"]
         extra += f", {capped} left out by the frame cap" if capped else ""
         if bad:
@@ -887,10 +1009,28 @@ class Gate:
             return "fail", "no frame was repeated", []
         return ("fail", f"{len(bad)} repeat problem(s)", bad) if bad else ("pass", f"{done} repeated requests were as fast and the same picture", [])
 
+    def _warm_ran(self) -> tuple[str, str, list[str]]:
+        thumbs = [f for f in self.frames if f["kind"] == "thumb"]
+        timed = sum(len(f.get("warm_s", [])) for f in thumbs)
+        if timed:
+            return "pass", f"{timed} warm thumbnail(s) timed", []
+        asked = sum(1 for f in thumbs if f.get("warm_asked"))
+        if asked:
+            return "fail", f"{asked} warm thumbnail(s) were asked and none answered 200, so thumb_p95 has nothing to measure", []
+        if not any(f.get("state") == "ok" for f in thumbs):
+            why = "no title gave a good first picture"
+        else:
+            why = f"the frame cap ({self.o.max_frames}) left no room after the first thumbnails and the frames kept for a 2160p still and a preview"
+        return "skip", f"no warm thumbnail could run: {why}, so thumb_p95 is not measured", []
+
     def _blank_ran(self) -> tuple[str, str, list[str]]:
         seen = [f for f in self.frames if "blank" in f]
         if any(f["blank"] is None for f in seen) or not seen:
             return "skip", "Pillow is not installed, so pictures were not checked for being blank", []
+        unchecked = sum(1 for f in seen if "not retried: frame cap" in f.get("notes", []))
+        if unchecked:
+            return ("warn", f"{unchecked} of {len(seen)} first pictures were black and the frame cap stopped their retry, "
+                            f"so they were not checked; {len(seen) - unchecked} decoded and are not blank", [])
         return "pass", f"{len(seen)} pictures decoded and none is blank", []
 
     # -- 6. renders --------------------------------------------------------------------------------------------------

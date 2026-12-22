@@ -138,6 +138,14 @@ async def test_strip_preview_lists_frame_urls(env):
     assert r.status_code == 422
 
 
+async def test_meme_names_the_characters_no_font_draws(env):
+    client, _, ids = env
+    r = await client.post("/api/meme", json={"item": ids["ok"], "t": 2000, "boxes": [{"text": "ok 漢字 漢"}]})
+    assert r.status_code == 200 and r.headers["x-plexiac-caption-missing"] == "%E6%BC%A2%E5%AD%97"
+    r = await client.post("/api/meme", json={"item": ids["ok"], "t": 2000, "boxes": [BOX]})
+    assert r.status_code == 200 and "x-plexiac-caption-missing" not in r.headers
+
+
 async def test_meme(env):
     client, _, ids = env
     r = await client.post("/api/meme", json={"item": ids["ok"], "t": 2000, "boxes": [BOX], "style": {"font": "noto"},

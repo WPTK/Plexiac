@@ -52,6 +52,22 @@ SECRET_KEYS = frozenset({"links_secret"})
 NETWORK_KEYS = ("allowed_hosts", "trusted_proxies", "root_path")
 
 GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
+READING_STARTED_KEY = "reading_started"   # a meta row, not a setting: set once Start reading or Resume has been pressed
+
+
+def reading_started(con: sqlite3.Connection) -> bool:
+    """Has reading been started? An install with a job the crawler has already worked on (any state but pending) was
+    reading before this flag existed, so it counts as started and the flag is written for it (no migration, so a rollback to the previous image stays possible)."""
+    if con.execute("SELECT 1 FROM meta WHERE key = ?", (READING_STARTED_KEY,)).fetchone():
+        return True
+    if con.execute("SELECT 1 FROM job WHERE state != 'pending' LIMIT 1").fetchone() is None:
+        return False
+    mark_reading_started(con)
+    return True
+
+
+def mark_reading_started(con: sqlite3.Connection) -> None:
+    con.execute("INSERT INTO meta(key, value) VALUES (?, '1') ON CONFLICT(key) DO NOTHING", (READING_STARTED_KEY,))
 
 
 def get(con: sqlite3.Connection, name: str) -> Any:

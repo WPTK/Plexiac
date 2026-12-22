@@ -1,4 +1,4 @@
-"""Command line: `plexiac serve`, `plexiac sync`, `plexiac index-status`."""
+"""Command line: `plexiac serve`, `plexiac sync`, `plexiac index-status`, `plexiac rebuild-index`."""
 from __future__ import annotations
 
 import argparse
@@ -62,15 +62,34 @@ def _index_status(cfg: config.Config) -> int:
     return 0
 
 
-COMMANDS = {"serve": _serve, "sync": _sync, "index-status": _index_status}
+def _rebuild_index(cfg: config.Config) -> int:
+    from plexiac.index.maintenance import rebuild_index
+
+    con = db.open_database(cfg.db_path)
+    try:
+        done = rebuild_index(con, progress=lambda n, total: print(f"{n} of {total} titles", file=sys.stderr, flush=True))
+    finally:
+        con.close()
+    print(file=sys.stderr)
+    print(f"Reset {done['items']} titles; the server (or `plexiac sync`) reads them again.")
+    return 0
+
+
+COMMANDS = {"serve": _serve, "sync": _sync, "index-status": _index_status, "rebuild-index": _rebuild_index}
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="plexiac", description="Search the dialogue of a Plex library.")
     parser.add_argument("command", choices=COMMANDS)
+    parser.add_argument("--yes", action="store_true", help="rebuild-index: do it without asking")
     args = parser.parse_args(argv)
+    if args.command == "rebuild-index" and not args.yes:
+        print("This empties the search index; every title is read again, which can take hours. Saved pictures, "
+              "settings and the Plex sign-in stay.", file=sys.stderr)
+        print("Run it again with --yes to go ahead.", file=sys.stderr)
+        return 2
     cfg = config.load()
-    problem = startup.check_data_dir(cfg) if args.command in ("serve", "sync") else None
+    problem = startup.check_data_dir(cfg) if args.command in ("serve", "sync", "rebuild-index") else None
     problem = problem or db.schema_problem(cfg.db_path)       # every command opens the database
     if problem:
         print(problem, file=sys.stderr)

@@ -1,13 +1,15 @@
 """Caption rendering: layout, outline, fallback font, composition. Pillow only, no FFmpeg."""
 from __future__ import annotations
 
+import hashlib
 import io
+import sys
 
 import numpy as np
 import pytest
-from PIL import Image
+from PIL import Image, features
 
-from plexiac.assets import font_path
+from plexiac.assets import font_chain, font_path
 from plexiac.media import caption
 from plexiac.models import CaptionBox, CaptionStyle
 
@@ -228,3 +230,100 @@ def test_multiple_boxes_are_all_drawn() -> None:
     assert alpha.crop((0, 0, SIZE[0], SIZE[1] // 3)).getbbox() is not None
     assert alpha.crop((0, SIZE[1] * 2 // 3, SIZE[0], SIZE[1])).getbbox() is not None
     assert alpha.crop((0, SIZE[1] // 3, SIZE[0], SIZE[1] * 2 // 3)).getbbox() is None
+
+
+# --- #51 layer A: Arabic, Hebrew and emoji ---------------------------------------------------------------------------
+
+ARABIC = "مرحبا"
+HEBREW = "שלום"
+EMOJI = "😀"
+HAS_RAQM = features.check("raqm")
+
+
+def test_every_bundled_font_has_a_readme_row_and_a_licence() -> None:
+    folder = font_path("anton").parent
+    readme = (folder / "README.md").read_text(encoding="utf-8")
+    faces = sorted(folder.glob("*.ttf"))
+    assert len(faces) >= 5
+    for face in faces:
+        digest = hashlib.sha256(face.read_bytes()).hexdigest()
+        assert f"`{face.name}`" in readme and digest in readme, f"{face.name}: README row or sha256 is missing"
+        assert folder.joinpath("OFL-" + face.name.removesuffix("-Regular.ttf") + ".txt").is_file(), (
+            f"{face.name}: no OFL-*.txt beside it")
+    assert sum(f.stat().st_size for f in faces if f.name not in ("Anton-Regular.ttf", "NotoSans-Regular.ttf")) < 3_000_000
+
+
+@pytest.mark.parametrize("text", [ARABIC, HEBREW, EMOJI], ids=["arabic", "hebrew", "emoji"])
+def test_arabic_hebrew_emoji_are_drawn_not_boxes(text: str) -> None:
+    layer = caption.caption_layer(SIZE, [CaptionBox(text)], STYLE)
+    boxes = caption.caption_layer(SIZE, [CaptionBox("￿" * len(text))], STYLE)
+    assert layer.tobytes() != boxes.tobytes(), "drawn as missing-glyph boxes"
+    x0, y0, x1, y1 = ink_bbox(layer)
+    assert x1 - x0 > 20 and y1 - y0 > 20
+
+
+def test_the_font_chain_starts_with_the_primary_and_keeps_every_face_once() -> None:
+    assert font_chain("anton") == ["anton", "noto", "noto-arabic", "noto-hebrew", "noto-emoji"]
+    assert font_chain("noto")[:2] == ["noto", "anton"]
+    assert sorted(font_chain("noto")) == sorted(font_chain("anton"))
+    with pytest.raises(KeyError):
+        font_chain("missing")
+
+
+def test_each_script_is_drawn_by_its_own_face() -> None:
+    for text, name in [("Ж", "noto"), (ARABIC[0], "noto-arabic"), (HEBREW[0], "noto-hebrew"), (EMOJI, "noto-emoji")]:
+        [(font, _)] = caption._runs(text, "anton", 40)
+        assert font.path == str(font_path(name)), name
+
+
+def test_zero_width_joiner_and_variation_selector_stay_with_the_previous_character() -> None:
+    text = "A" + EMOJI + "️" + "‍" + EMOJI
+    runs = caption._runs(text, "anton", 40)
+    assert [s for _, s in runs] == ["A", EMOJI + "️‍" + EMOJI]
+
+
+def test_visual_runs_keeps_left_to_right_text_in_order() -> None:
+    assert caption.visual_runs("abc def") == [("abc def", False)]
+    assert caption.visual_runs("") == []
+
+
+def test_visual_runs_orders_mixed_text_in_a_left_to_right_paragraph() -> None:
+    assert caption.visual_runs(f"abc {HEBREW} def") == [("abc ", False), (HEBREW, True), (" def", False)]
+
+
+def test_visual_runs_lays_a_right_to_left_paragraph_out_from_the_right() -> None:
+    assert caption.visual_runs(f"{HEBREW} abc") == [("abc", False), (f"{HEBREW} ", True)]
+    # numbers read left to right even inside Arabic; the neutral comma between two digits stays with them
+    assert caption.visual_runs(f"{ARABIC} 1,000") == [("1,000", False), (f"{ARABIC} ", True)]
+
+
+def test_visual_runs_follows_the_given_paragraph_direction() -> None:
+    assert caption.visual_runs("... abc", rtl=True) == [("abc", False), ("... ", True)]
+    assert caption.visual_runs(f"abc {HEBREW}", rtl=False) == [("abc ", False), (HEBREW, True)]
+
+
+def test_a_right_to_left_run_is_reversed_by_hand_only_without_raqm(monkeypatch) -> None:
+    """Basic layout draws left to right, so the code reverses a right-to-left run itself; Raqm gets the direction."""
+    monkeypatch.setattr(caption, "RAQM", False)
+    assert caption._shape(HEBREW, True) == (HEBREW[::-1], {})
+    assert caption._shape("abc", False) == ("abc", {})
+    monkeypatch.setattr(caption, "RAQM", True)
+    assert caption._shape(HEBREW, True) == (HEBREW, {"direction": "rtl"})
+    assert caption._shape("abc", False) == ("abc", {"direction": "ltr"})
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="only the Linux wheels (and so the image) ship Raqm")
+def test_pillow_has_raqm_on_linux() -> None:
+    assert features.check("raqm"), (
+        "Pillow was built without Raqm (libraqm, fribidi, harfbuzz): Arabic would not join and mixed text would "
+        "not be ordered. The base image or the Pillow wheel changed; restore a build with Raqm.")
+
+
+@pytest.mark.skipif(not HAS_RAQM, reason="this Pillow has no Raqm; the joining test runs in CI on Linux")
+def test_arabic_letters_are_joined() -> None:
+    """Two joined beh letters overlap, so they are narrower than the same two letters drawn apart."""
+    style = CaptionStyle(font="noto")
+    joined = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("بب")], style))
+    apart = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("ب ب")], style))
+    one = ink_bbox(caption.caption_layer(SIZE, [CaptionBox("ب")], style))
+    assert (joined[2] - joined[0]) < 2 * (one[2] - one[0]) < (apart[2] - apart[0])

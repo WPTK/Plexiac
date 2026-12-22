@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from plexiac.config import Config
-from plexiac.media import knobs, links, paths, selftest
+from plexiac.media import knobs, links, paths, selftest, userfonts
 from plexiac.media.cache import DiskCache
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import Runner
@@ -72,6 +72,7 @@ async def start_media(app: Any, cfg: Config) -> None:
         con.close()
     await asyncio.to_thread(clean_scratch, cfg.data_dir / "tmp")      # before the first request can use it
     await asyncio.to_thread(clean_pending, cfg.saved_dir)
+    userfonts.set_data_dir(cfg.data_dir)                              # the owner's caption fonts, read when the folder changes
     runner = Runner(workers)
     cache = DiskCache(connect, cfg.cache_dir, cap_bytes)
     await asyncio.to_thread(cache.reconcile)
