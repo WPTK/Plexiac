@@ -13,7 +13,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, features
 
-from plexiac.assets import font_chain, font_path
+from plexiac.assets import FONT_FILES, font_chain, font_path
 from plexiac.media import userfonts
 from plexiac.media.imagesafe import load_rgb
 from plexiac.models import CaptionBox, CaptionStyle
@@ -30,6 +30,8 @@ RAQM = features.check("raqm")   # joining and direction need it; without it a ri
 @lru_cache(maxsize=64)
 def _font(name: str, size: int) -> ImageFont.FreeTypeFont:
     path = userfonts.path_of(name) if name.startswith(userfonts.PREFIX) else font_path(name)
+    if path is None:     # the folder was read again after this render listed its faces: the face is gone, the render goes on
+        path = font_path(next(iter(FONT_FILES)))
     return ImageFont.truetype(str(path), size)
 
 

@@ -98,7 +98,7 @@ def faces() -> tuple[int, list[str]]:
         return _generation, list(_faces)
 
 
-def path_of(name: str) -> Path:
-    """The file behind a face name from `faces()`. Raises KeyError for a face that is gone."""
+def path_of(name: str) -> Path | None:
+    """The file behind a face name from `faces()`, or None when the folder was read again and the face is gone."""
     with _lock:
-        return _faces[name]
+        return _faces.get(name)

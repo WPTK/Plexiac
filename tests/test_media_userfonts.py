@@ -273,3 +273,15 @@ def test_pieces_keep_a_joiner_with_both_neighbours() -> None:
 def test_pieces_keep_a_mark_or_selector_with_the_character_before() -> None:
     assert caption._pieces("\u4e2d\u0301\u4e2d") == [("", "\u4e2d\u0301"), ("", "\u4e2d")]
     assert caption._pieces("\u231a\ufe0f\u4e2d") == [("", "\u231a\ufe0f"), ("", "\u4e2d")]
+
+
+def test_a_font_removed_while_a_render_is_under_way_falls_back_to_the_built_in_fonts(
+        data_dir: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    path = put(data_dir, "a.ttf")
+    caption._refresh()                         # this render saw the font in the folder ...
+    path.unlink()
+    touch_folder(data_dir)
+    userfonts.faces()                          # ... and another render read the folder again before this one drew
+    monkeypatch.setattr(caption, "_refresh", lambda: None)
+    assert layer(CJK).tobytes() == boxes_layer(len(CJK)).tobytes()
+    assert caption.missing(CJK, STYLE) == "".join(dict.fromkeys(CJK))
