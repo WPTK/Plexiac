@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -24,6 +25,10 @@ from test_crawler_support import FakeDeps
 from test_crawler_worker import make, running, states, until
 from test_readers_plumbing import add_lib, client_for, picture
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+from generators.pgs import make_subtitled  # (shared with the container gate)
+
+needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg is not installed")
 needs_tesseract = pytest.mark.skipif(shutil.which("tesseract") is None, reason="tesseract is not installed (runs in the container job)")
 
 W, H = 160, 90
@@ -34,9 +39,10 @@ def blank(pts: int) -> Frame:
     return Frame(pts, W, H, bytes([255]) * (W * H))
 
 
-def inked(pts: int, w: int = W, h: int = H) -> Frame:
+def inked(pts: int, w: int = W, h: int = H, shift: int = 0) -> Frame:
+    """A picture; a different `shift` is a different picture (a frame equal to the one before it is a repeat)."""
     canvas = np.full((h, w), 255, dtype=np.uint8)
-    canvas[30:44, 20:90] = 0
+    canvas[30:44, 20 + shift:90] = 0
     return Frame(pts, w, h, canvas.tobytes())
 
 
@@ -151,7 +157,7 @@ async def test_children_start_at_low_priority(monkeypatch):
 
 async def test_a_cue_runs_from_its_picture_to_the_next_frame_and_blank_frames_are_never_read():
     tess = Tess(["First", "Second", "Third"])
-    out = await read([blank(0), inked(1_000_000), blank(2_500_000), inked(3_000_000), inked(4_000_000)], tess)
+    out = await read([blank(0), inked(1_000_000), blank(2_500_000), inked(3_000_000), inked(4_000_000, shift=5)], tess)
     cues = parse(out, "srt")
     assert [c.text for c in cues] == ["First", "Second", "Third"] and tess.pages == 3      # the blank frames were not read
     assert (cues[0].start_ms, cues[0].end_ms) == (1000, 2500)
@@ -168,7 +174,7 @@ async def test_a_cue_with_no_end_gets_a_fixed_length_and_the_no_end_frame_is_not
 
 
 async def test_two_frames_at_the_same_time_are_both_kept():
-    out = await read([inked(1_000_000), inked(1_000_000), blank(2_000_000)], Tess(["One", "Two"]))
+    out = await read([inked(1_000_000), inked(1_000_000, shift=5), blank(2_000_000)], Tess(["One", "Two"]))
     cues = parse(out, "srt")
     assert [c.text for c in cues] == ["One", "Two"]                      # keyed by order, never by time
     assert cues[0].end_ms > cues[0].start_ms and cues[1].end_ms == 2000
@@ -200,7 +206,7 @@ async def test_fewer_pages_than_pictures_is_an_error():
     async def short(argv, threads):
         return "only one\f"
     with pytest.raises(ExtractError, match="1 pictures of 2"):
-        await read([inked(0), inked(1000)], short)
+        await read([inked(0), inked(1000, shift=5)], short)
 
 
 async def test_the_temporary_folder_is_gone_after_a_batch_and_after_an_error(tmp_path, monkeypatch):
@@ -447,3 +453,31 @@ async def test_tesseract_gets_its_thread_limit_without_the_app_reading_the_envir
     with pytest.raises(ExtractError):
         await ocr.run_tesseract(["tesseract"], 3)
     assert seen["env"] == {"OMP_THREAD_LIMIT": "3"}
+
+
+async def test_the_time_base_showinfo_states_scales_the_times_and_its_other_lines_are_not_frames(monkeypatch):
+    """A millisecond build (1/1000) gave 1000 times too small a time, and its 'config' and colour lines were read as
+    frames and refused. The base is read from the line FFmpeg prints before the first frame."""
+    lines = ["[Parsed_showinfo_5 @ 0x55d] config in time_base: 1/1000, frame_rate: 0/1",
+             "[Parsed_showinfo_5 @ 0x55d] config out time_base: 0/0, frame_rate: 0/0",
+             showinfo(1500, "1.5", 2, 2),
+             "[Parsed_showinfo_5 @ 0x55d] color_range:unknown color_space:unknown"]
+    got = await frames_from(monkeypatch, FakeFfmpeg(lines, bytes([1, 2, 3, 4])))
+    assert [(f.pts_us, f.width, f.height) for f in got] == [(1_500_000, 2, 2)]
+
+
+async def test_a_picture_repeated_just_before_the_next_change_is_not_a_second_cue():
+    """FFmpeg re-sends the picture on screen one tick before it is replaced or cleared."""
+    out = await read([blank(0), inked(1_000_000), inked(2_499_000), blank(2_500_000), inked(3_000_000, shift=5)],
+                     Tess(["One", "Two"]))
+    cues = parse(out, "srt")
+    assert [(c.text, c.start_ms, c.end_ms) for c in cues] == [("One", 1000, 2500), ("Two", 3000, 7000)]
+
+
+@needs_ffmpeg
+async def test_real_ffmpeg_gives_the_picture_cues_the_right_times_with_a_stand_in_for_tesseract(tmp_path):
+    """The generated track through the real render; only the recogniser is a fake, so this runs where Tesseract is absent."""
+    cues = [(1000, 2500, "First"), (3000, 4500, "Second")]
+    path = make_subtitled(shutil.which("ffmpeg"), tmp_path / "m.mkv", cues)
+    out = await read_track(path, 1, OPTS, ffmpeg=shutil.which("ffmpeg"), tesseract="tesseract", recognise=Tess(["First", "Second"]))
+    assert [(c.text, c.start_ms, c.end_ms) for c in parse(out, "srt")] == [("First", 1000, 2500), ("Second", 3000, 4500)]

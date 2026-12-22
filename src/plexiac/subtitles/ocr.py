@@ -38,10 +38,11 @@ SMALL_FRAME = 720                # a canvas shorter than this (DVD) is enlarged 
 NO_END_US = 4_000_000 * 1_000_000   # FFmpeg ends the last PGS event at 4294967295000 us: that means "no end"
 FIXED_US = 4_000_000             # the length given to a cue with no end
 GRAPH = ("format=yuva444p,extractplanes=y+a[y][a];[y][a]blend=all_expr=A*B/255,negate,format=gray,showinfo")
-# `pts:` is in the link time base. Sub2video frames carry a 1/1000000 base (whole microseconds), unlike `pts_time:`,
-# which is rounded text ("4.29497e+06") and cannot give microseconds back.
-# shortcut: the base is assumed, not read from the line; check it in the container gate with a real file.
-_SHOWINFO = re.compile(r"\bpts:\s*(-?\d+)\b.*?\bs:(\d+)x(\d+)")
+# `pts:` is in the filter's time base, which `showinfo` states once before the first frame ("config in time_base: 1/1000"):
+# FFmpeg 7.1 builds give 1/1000000, others 1/1000. `pts_time:` is rounded text ("4.29497e+06") and cannot give microseconds
+# back, so the time is the integer `pts:` scaled by the stated base.
+_SHOWINFO_FRAME = re.compile(r"\bn:\s*\d+\s+pts:\s*(-?\d+)\b.*?\bs:(\d+)x(\d+)")
+_SHOWINFO_BASE = re.compile(r"\bconfig in time_base:\s*(\d+)/(\d+)")
 # A lone pipe where a capital I belongs ("| gotta go", "| can't"): three of the three mistakes measured on a DVD sample.
 _LONE_PIPE = re.compile(r"(?<!\S)\|(?=$|\s|['’])")
 
@@ -81,6 +82,7 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
     assert proc.stdout is not None and proc.stderr is not None
     infos: asyncio.Queue[tuple[int, int, int] | None] = asyncio.Queue()
     tail: deque[str] = deque(maxlen=4)
+    base = [1, 1_000_000]            # the time base as numerator, denominator; replaced by the line FFmpeg prints
 
     async def pump() -> None:
         try:
@@ -88,8 +90,13 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
                 line = raw.decode(errors="replace")
                 if "Parsed_showinfo" not in line:
                     tail.append(line.strip())
-                elif found := _SHOWINFO.search(line):
-                    infos.put_nowait((int(found[1]), int(found[2]), int(found[3])))
+                elif found := _SHOWINFO_BASE.search(line):
+                    if int(found[1]) and int(found[2]):
+                        base[:] = [int(found[1]), int(found[2])]
+                elif " n:" not in line:
+                    continue         # the other lines showinfo prints (output config, colour description)
+                elif found := _SHOWINFO_FRAME.search(line):
+                    infos.put_nowait((int(found[1]) * 1_000_000 * base[0] // base[1], int(found[2]), int(found[3])))
                 else:
                     raise ExtractError(f"could not read a showinfo line: {line.strip()[:120]}")
         finally:
@@ -221,7 +228,11 @@ async def read_track(path: Path, stream_index: int, opts: Any, *, ffmpeg: str, t
         marks["media"], marks["wall"] = cues[batch[-1][0]][0], clock()
         batch.clear()
 
+    last = b""
     async for frame in render(argv):
+        if frame.gray == last:
+            continue                 # FFmpeg repeats the picture on screen one tick before it changes: not a new cue
+        last = frame.gray
         if open_cue is not None:
             open_cue[1] = frame.pts_us if frame.pts_us < NO_END_US else None
             open_cue = None
