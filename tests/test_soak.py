@@ -6,8 +6,8 @@ import random
 import re
 import sys
 import threading
-import types
 import time
+import types
 from pathlib import Path
 
 import pytest
