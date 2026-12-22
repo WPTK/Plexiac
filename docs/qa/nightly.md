@@ -22,7 +22,7 @@ app's open file count (`app_fds` in `scripts/gate/sampler.py`). The first fifth 
 | Check | Fails when |
 |---|---|
 | `samples`, `requests` | fewer than 8 distinct sample times, the sampler giving no new line for two points in a row, or no request sent. A point that repeats the sampler's last line is not a point. A check that could not run is a failure. |
-| `sampler_alive` | the in-container sampler process had exited at any point |
+| `sampler_alive` | the in-container sampler process had exited at any point, or a point carries no reading of its state (a check that could not run is a failure) |
 | `no_5xx` | any `5xx` answer or dropped connection (a connection-level error from the client: `OSError`, or `http.client.HTTPException` such as a short read; any other exception is a bug in the script and stops the run) |
 | `oom_kill` | the kernel killed anything, or the counter could not be read |
 | `memory_peak` | container peak over the gate's own budget (read from `container_gate.BUDGETS`, one source) |
@@ -54,8 +54,7 @@ peak. The time limit uses a worker thread, not `signal.alarm`, so it works on Wi
 it is reported and the run stops. Memory is measured with `tracemalloc` on a second run of any input that took 0.05 s or more
 (tracing slows a call several times over and would blame slow inputs for being slow).
 
-The script puts the checkout's own `src` first on the path, so it never fuzzes an installed or editable copy of another tree. Before fuzzing, a self-test first checks that the reader it imported lives under that `src`, then replays the inputs that once broke a reader, among them random bytes with a TTML hint, which let
-the XML reader's own error out. If any of them fails again the run stops with exit code 1.
+The script puts the checkout's own `src` first on the path, so it never fuzzes an installed or editable copy of another tree. Before fuzzing, a self-test checks that the reader it imported lives under that `src`. It then replays the inputs that once broke a reader. One of them is random bytes with a TTML hint, which let the XML reader's own error out. If any of them fails again the run stops with exit code 1.
 
 A failing input is saved as `fail-SEED-N.bin` with a `.json` beside it (seed, hint, reason). Replay it with
 `parse(open(path, "rb").read(), hint)`. The same `--seed` generates the same inputs. Speed is about 150 to 200 inputs a second
