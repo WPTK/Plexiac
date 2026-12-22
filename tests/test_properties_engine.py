@@ -70,7 +70,9 @@ def test_near_matches_the_reference(corpus, words, distance, read_batch):
         with engine_on(corpus) as (con, engine):
             got = {int(i) for i in engine.match_near(words, distance)[0]}
             everything = list(range(1, len(corpus) + 1))
-            located = set(everything) - locator.items_without_near_window(con, everything, words, distance)
+            dropped, unread = locator.items_without_near_window(con, everything, words, distance)
+            assert not unread                                   # no time limit was given, so every transcript is read
+            located = set(everything) - dropped
     finally:
         sqlite_engine.READ_BATCH = saved
     expected = {i for i, toks in enumerate(corpus, 1) if reference(toks, words, distance)}
