@@ -317,6 +317,21 @@ Open **Status** from the menu. What you see:
   (safe; pictures are cut again when needed).
 - **Recent problems**: files that could not be read, and errors since start.
 
+### Titles with no subtitles
+
+Plexiac only reads subtitles; it never fetches or writes them, and it calls no outside site. To fill the gaps, save
+the list and give it to a separate tool you run yourself (Bazarr is one well-known open-source example).
+
+1. Open **Status**, then the line for the state you want (*No subtitles*, *Picture subtitles only*, *Closed captions
+   only*, *Other language only* or *Could not be read*). Choose **Save list**. You get a spreadsheet file with one row
+   per title: the video's path below your media folder, the name its subtitle file should have (for example
+   `Films/Some Film (1999).en.srt`), the show, the title, the season and the episode.
+2. Use the list as the scope for that tool. It writes each subtitle file into the same folder as the video, under the
+   name in the *sidecar* column. Plex reads a file named like the video, then `.en`, then `.srt`.
+3. Ask Plex to scan the library, then choose **Sync now** on Status. Plexiac sees the new subtitle track and reads it.
+
+The list is your own data. It is answered only on the addresses Plexiac is set up to answer on, and no share link reaches it. A file name can still name a title, so check a saved list before you pass it on.
+
 ## 9. Troubleshooting
 
 Each problem below lists what you see, why, and what to do. Commands run in the setup folder.

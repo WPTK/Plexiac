@@ -7,16 +7,18 @@ JSON API routes use (`web/api.py`, `web/api_plex.py`); nothing here goes over HT
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import json
 import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 
 from plexiac import settings
-from plexiac.crawler.coverage import bucket_items
+from plexiac.crawler.coverage import EXPORT_HEADER, EXPORT_STATES, bucket_items, export_chunk
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.plex import connection
 from plexiac.web import api, api_plex
@@ -719,10 +721,40 @@ async def coverage_page(request: Request, library: Whole | None = None, state: s
     more = len(items) > PAGE_SIZE
     rows = [{**it, **_title_line(it)} for it in items[:PAGE_SIZE]]
     base = f"/status/coverage?{f'library={library}&' if library is not None else ''}state={state}"
+    save_url = url(request, f"/status/coverage.csv?{f'library={library}&' if library is not None else ''}state={state}")         if state in EXPORT_STATES else None
     return render(request, "coverage_list.html", title=STATE_LABELS[state], nav="status",
-                  state_label=STATE_LABELS[state], rows=rows, page=page, first=(page - 1) * PAGE_SIZE + 1,
+                  state_label=STATE_LABELS[state], rows=rows, page=page, save_url=save_url, first=(page - 1) * PAGE_SIZE + 1,
                   prev_url=url(request, f"{base}&page={page - 1}") if page > 1 else None,
                   next_url=url(request, f"{base}&page={page + 1}") if more else None)
+
+
+@router.get("/status/coverage.csv")
+async def coverage_csv(request: Request, state: str, library: Whole | None = None) -> Response:
+    """The titles in one state as a spreadsheet file, for a separate tool that writes subtitle files. It is the owner's
+    own list: it sits on the same host and origin checks as every page and is linked from no page a share link opens."""
+    if state not in EXPORT_STATES:
+        raise HTTPException(404)
+    con = request.app.state.con
+    if library is not None and con.execute("SELECT 1 FROM library WHERE id = ?", (library,)).fetchone() is None:
+        raise HTTPException(404)
+    cfg = request.app.state.cfg
+
+    def chunk(after: int) -> tuple[list[tuple[Any, ...]], int, bool]:
+        return export_chunk(api._read(request), cfg, state, library, after)
+
+    def encode(rows: list[Any]) -> bytes:
+        out = io.StringIO()
+        csv.writer(out, lineterminator="\r\n").writerows(rows)
+        return out.getvalue().encode("utf-8")
+
+    async def body():
+        yield b"\xef\xbb\xbf" + encode([EXPORT_HEADER])      # a byte order mark, so a spreadsheet reads UTF-8
+        after, more = 0, True
+        while more:
+            rows, after, more = await run_in_threadpool(chunk, after)
+            yield encode(rows)
+    return StreamingResponse(body(), media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="no-subtitles-{state}.csv"', "Cache-Control": "no-store"})
 
 
 # ==== Settings ========================================================================================================
