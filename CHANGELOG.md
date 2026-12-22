@@ -8,6 +8,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- The Status page says which colour path Dolby Vision profile 5 titles use.
 - Error answers from the API now carry a short code next to the sentence, so a tool can tell a missing file from a
   missing title without reading the words.
 - A search for words close together stops when you type the next letter or leave the page. When it runs out of
@@ -17,6 +18,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
+- Dolby Vision profile 5 pictures and clips go through FFmpeg's Vulkan tone-mapping filter. The image now carries a
+  software Vulkan device for it (about 12 MB). Where no device works, the earlier conversion is used as before.
 - Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
   vocabulary.
 - Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
@@ -43,6 +46,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Maintenance
 
+- The container gate fails an image whose Vulkan tone-mapping self-test does not pass.
 - Every FFmpeg start now fixes its own thread counts (decode, filter, encode) instead of following the machine's
   processor count, so a render uses the same few threads on a small machine and a large one. The container gate
   records the most processes the container used and has a budget for it.
