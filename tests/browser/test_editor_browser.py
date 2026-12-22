@@ -8,7 +8,7 @@ import contextlib
 import itertools
 import json
 import re
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -26,6 +26,19 @@ def open_editor(page, base: str, t: int = 5000, item: int = ITEM, query: str = "
     page.goto(f"{base}/edit/{item}?t={t}{query}", wait_until="domcontentloaded")   # the first frame can take a while
     page.locator("#script button").first.wait_for()
     wait_for_picture(page)
+    wait_fit(page)
+
+
+def open_editor_with_frame_length(page, base: str, t: int) -> None:
+    """Open the editor and let the scrubber's own fetch of the file's frame length answer: until it has, a step is a default one."""
+    with page.expect_response(lambda r: r.url.split("?")[0].endswith(f"/api/items/{ITEM}/media")):
+        open_editor(page, base, t=t)
+
+
+def wait_fit(page) -> None:
+    """The editor's fit pass (a frame after the pinned block changes size) has caught up: --pin is the block's height."""
+    page.wait_for_function("""() => { const e = document.getElementById('editor'); const p = e && e.querySelector('.pin');
+      return !p || e.style.getPropertyValue('--pin') === Math.round(p.getBoundingClientRect().height) + 'px'; }""")
 
 
 def wait_for_picture(page) -> None:
@@ -35,11 +48,12 @@ def wait_for_picture(page) -> None:
 
 def forgive(page, status: int) -> None:
     """The browser logs a console error for every failed request, and the test made that request fail on purpose."""
-    page.guard.problems[:] = [p for p in page.guard.problems if f"status of {status}" not in p]
+    page.guard.forgive(status)
 
 
 def address_t(page) -> int:
-    return int(parse_qs(urlsplit(page.url).query)["t"][0])
+    """The moment in the address, read inside the page: page.url is Playwright's copy and can lag a replaceState."""
+    return int(page.evaluate("() => Number(new URL(location.href).searchParams.get('t'))"))
 
 
 def clock_text(page) -> str:
@@ -194,8 +208,7 @@ def test_typing_cancels_the_earlier_request_and_no_stale_picture_arrives_late(pa
     page.route("**/api/meme", slow_first)
     box = page.locator("#caption")
     box.fill("a")
-    page.wait_for_function("() => document.querySelector('#pic-fail').hidden")
-    page.wait_for_timeout(400)                         # shorter than nothing in the app: the debounce is 150 ms
+    page.wait_for_function("() => window.__signals.length === 1")      # the request for 'a' has been made, after the debounce
     shown = page.locator("#pic").get_attribute("src")
     box.fill("final words")
     page.wait_for_function("src => document.getElementById('pic').src !== src", arg=shown)    # the final picture, not 'a'
@@ -217,10 +230,12 @@ def test_quick_typing_makes_one_request_for_the_final_text(page_wide, app_url):
     texts: list[str] = []
     page.on("request", lambda r: texts.append((json.loads(r.post_data)["boxes"] or [{"text": ""}])[0]["text"])
             if r.url.endswith("/api/meme") and r.method == "POST" else None)
-    page.locator("#caption").fill("")
+    with page.expect_request(lambda r: r.url.endswith("/api/meme") and r.method == "POST"):
+        page.locator("#caption").fill("")                        # the empty caption is asked for too, after the debounce
     wait_for_picture(page)
     texts.clear()
-    page.locator("#caption").press_sequentially("abcdef")        # no delay between the keys: well inside 150 ms
+    with page.expect_request(lambda r: r.url.endswith("/api/meme") and r.method == "POST"):
+        page.locator("#caption").press_sequentially("abcdef")    # no delay between the keys: well inside 150 ms
     page.wait_for_function("() => document.getElementById('pic').alt.includes('abcdef')")
     wait_for_picture(page)
     page.wait_for_load_state("networkidle")
@@ -331,6 +346,7 @@ def test_the_pinned_block_is_never_taller_than_the_window_so_the_buttons_can_be_
         page.evaluate(TALL)
         page.locator("#caption").fill(chr(10).join(f"line {n} of a long caption" for n in range(1, 11)))
         page.locator("#caption").blur()
+        page.wait_for_function("() => document.querySelector('.pin').getBoundingClientRect().bottom <= 640 - 60")   # the fit pass has shrunk the figure
         pin = page.locator(".pin")
         assert pin.evaluate("el => getComputedStyle(el).position") == "sticky"
         box = pin.bounding_box()
@@ -381,7 +397,7 @@ def test_the_strip_has_twelve_frames_a_head_and_a_range_that_reads_out_the_time(
 
 def test_keys_on_the_scrubber_arrows_page_home_end(page_wide, app_url):
     page = page_wide
-    open_editor(page, app_url, t=9000)
+    open_editor_with_frame_length(page, app_url, t=9000)
     page.wait_for_function("() => document.querySelectorAll('#thumbs img').length === 12")
     page.locator("#scrubber").focus()
     start = address_t(page)
@@ -407,7 +423,7 @@ def test_keys_on_the_scrubber_arrows_page_home_end(page_wide, app_url):
 
 def test_one_tap_on_a_chevron_is_one_real_frame_and_holding_repeats_then_slides(page_wide, app_url):
     page = page_wide
-    open_editor(page, app_url, t=3000)
+    open_editor_with_frame_length(page, app_url, t=3000)
     page.wait_for_function("() => document.querySelectorAll('#thumbs img').length === 12")
     frame_ms = page.request.get(f"{app_url}/api/items/{ITEM}/media").json()["frame_ms"]
     forward = page.locator("[data-step='1']")
@@ -614,7 +630,7 @@ def test_options_position_and_size_change_the_picture_and_are_remembered_on_this
     assert json.loads(request.value.post_data)["height"] == 1080
     page.keyboard.press("Escape")
     expect(page.locator("#options")).to_be_hidden()
-    assert page.evaluate("document.activeElement.dataset.openSheet") == "options", "focus returns to the opener"
+    expect(page.locator("[data-open-sheet=options]")).to_be_focused()      # focus returns to the opener
     page.goto(f"{app_url}/edit/{ITEM}?t=5000")          # a new page on this device
     page.locator("[data-open-sheet=options]").click()
     expect(page.locator("[data-opt=position] [data-value=top]")).to_have_attribute("aria-pressed", "true")

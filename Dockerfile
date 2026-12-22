@@ -17,7 +17,9 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg tini \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --system --uid 10001 --home-dir /data --shell /usr/sbin/nologin plexiac \
-    && mkdir -p /data /media && chown plexiac:plexiac /data
+    && mkdir -p /data /media && chown plexiac:plexiac /data \
+    # The app installs nothing at run time, so the installer and the libraries bundled inside it do not ship.
+    && python -m pip uninstall -y pip
 COPY --from=build /install /usr/local
 USER plexiac
 VOLUME ["/data"]

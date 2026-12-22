@@ -13,7 +13,7 @@ from playwright.sync_api import expect
 from plexiac.web import pages_search
 
 from .conftest import PHONE, Guard, shot
-from .search_support import tiny_frames, wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
+from .search_support import blobs_shown, tiny_frames, wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
 
 pytestmark = pytest.mark.browser
 
@@ -168,6 +168,36 @@ def test_a_frame_that_fails_stays_a_tinted_box_with_no_broken_image(page_phone, 
     page.guard.problems.clear()          # the 500s were arranged
 
 
+def test_a_frame_that_leaves_the_page_as_it_arrives_is_released_only_once_the_browser_has_read_it(page_wide, wall_app_url):
+    """Results can be swapped out at the very moment a picture is put in. Its blob address must not be withdrawn while
+    the browser is still reading it: WebKit reports that as a failed load."""
+    page = page_wide
+    tiny_frames(page)
+    page.add_init_script("""(() => {
+      window.__early = []; window.__released = 0;
+      const read = new WeakSet();            // pictures the browser has finished with (loaded or failed)
+      const shown = new Map();               // blob address -> the picture it was given to
+      const src = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
+      Object.defineProperty(HTMLImageElement.prototype, 'src', { ...src, set(value) {
+        src.set.call(this, value);
+        if (!String(value).startsWith('blob:')) return;
+        for (const type of ['load', 'error']) this.addEventListener(type, () => read.add(this), { once: true, capture: true });
+        shown.set(value, this);
+        if (shown.size === 1) this.closest('.hit')?.remove();      // the first picture leaves the page as it arrives
+      } });
+      const revoke = URL.revokeObjectURL.bind(URL);
+      URL.revokeObjectURL = (url) => {
+        const img = shown.get(url);
+        if (img) { window.__released += 1; if (!read.has(img)) window.__early.push(url); }
+        revoke(url);
+      };
+    })()""")
+    page.goto(wall_app_url + "/search?q=you")
+    blobs_shown(page, 3)
+    page.wait_for_function("() => window.__released >= 1")
+    assert page.evaluate("window.__early") == []
+
+
 def test_the_counts_of_the_results_screen_hold(page_phone, wall_app_url):
     page = page_phone
     tiny_frames(page)
@@ -225,7 +255,8 @@ def test_n_lines_opens_that_title_with_a_chip_that_removes_it(page_wide, wall_ap
     assert page.locator("#wall .hit").count() > 1
     page.go_back()
     page.wait_for_function("() => new URL(location.href).searchParams.has('item')")
-    assert page.locator("#wall .hit").count() == n
+    expect(page.locator("#wall .hit")).to_have_count(n)             # Back reloads the page: the address comes first
+    expect(page.locator(".chips .chip")).to_have_count(1)
     shot(page, "search-lines-wide")
 
 
@@ -268,6 +299,7 @@ def test_show_more_appends_the_next_page_and_shows_the_count(page_wide, wall_app
     expect(page.locator(".more .count")).to_have_text("10 of 17")
     page.wait_for_function("() => document.activeElement === document.querySelectorAll('#wall .hit')[5].querySelector('a.go')")
     page.get_by_role("link", name="Show more").click()
+    expect(page.locator("#wall .hit")).to_have_count(15)            # the link is the new one only when the answer is in
     page.get_by_role("link", name="Show more").click()
     expect(page.locator("#wall .hit")).to_have_count(17)
     expect(page.locator(".more a")).to_have_count(0)
@@ -398,6 +430,79 @@ def test_the_sheet_keeps_the_typed_words_not_yet_searched(page_wide, wall_app_ur
     page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidding'")
 
 
+def test_a_picture_keeps_its_address_while_it_is_on_the_page_and_gives_it_back_when_it_has_left(page_wide, wall_app_url):
+    """Open or Save from the browser's own menu reads the picture's address again, so it must work for as long as the
+    picture is shown; and the address must not outlive the picture, or a long session keeps every picture it ever drew."""
+    page = page_wide
+    tiny_frames(page)
+    page.goto(wall_app_url + "/search?q=you")
+    wait_wall(page)
+    blobs_shown(page)
+    # read each address again the way the browser's own Open and Save do: as a picture (the page's policy forbids fetch)
+    reads = """(urls) => Promise.all(urls.map((u) => new Promise((done) => {
+      const again = new Image();
+      again.onload = () => done(true);
+      again.onerror = () => done(false);
+      again.src = u;
+    })))"""
+    shown = page.locator("#wall img[src^='blob:']").evaluate_all("(imgs) => imgs.filter((i) => i.complete).map((i) => i.src)")
+    assert shown, "no picture was drawn"
+    assert all(page.evaluate(reads, shown)), "a picture on the page has an address that no longer works"
+    page.locator("#q").fill("kidding")
+    page.wait_for_function("(old) => ![...document.querySelectorAll('#wall img')].some((i) => old.includes(i.src))", arg=shown)
+    assert not any(page.evaluate(reads, shown)), "the address of a picture that left the page still works"
+    problems = page.guard.problems           # each read of a withdrawn address is a failed load in the console: expected here
+    assert problems and all("Failed to load resource" in text for text in problems), problems
+    problems.clear()
+
+
+def test_adding_a_search_to_history_makes_no_copy_of_the_page(page_wide, wall_app_url):
+    """htmx copies the whole page when it adds an entry to history, unless the page says it keeps none. A copy holds a
+    copy of every picture, and each one is read again from its address: wasted work, and a failed load in the console
+    whenever the address has just been given back."""
+    page = page_wide
+    tiny_frames(page)
+    page.add_init_script("""
+      window.__copies = 0;
+      const plain = Node.prototype.cloneNode;
+      Node.prototype.cloneNode = function (deep) {
+        if (this === document.body) window.__copies += 1;
+        return plain.call(this, deep);
+      };
+    """)
+    page.goto(wall_app_url + "/search?q=you")
+    wait_wall(page)
+    blobs_shown(page)
+    entries = page.evaluate("history.length")
+    page.locator("#q").fill("kidding")
+    page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'kidding'")
+    wait_wall(page)
+    assert page.evaluate("history.length") == entries + 1, "the typed search was not added to history, so nothing was tried"
+    assert page.evaluate("window.__copies") == 0
+
+
+def test_leaving_the_page_while_a_typed_search_is_still_on_its_way_reports_no_failed_request(page_wide, wall_app_url):
+    """Show in the sheet loads a new page. A typed search that has not been answered yet is ended by that, and some
+    browsers then report it to the page as a request that failed: the page must end it itself first, so that its own
+    "Could not reach the server." answer never runs for a request the person walked away from. The fixture fails the
+    test on any console error, which is how a failed request shows."""
+    page = page_wide
+    tiny_frames(page)
+    page.goto(wall_app_url + "/search?q=you")
+    wait_wall(page)
+    held = []
+    page.route(re.compile(r"/search\?.*prefix=1"), held.append)          # the typed search is never answered
+    with page.expect_request(lambda r: "/search?" in r.url and "prefix=1" in r.url):
+        page.locator("#q").fill("kidding")
+    _, sheet = open_sheet(page)
+    page.wait_for_function("() => document.querySelectorAll('#filter-sheet .picks li').length > 0")
+    with page.expect_navigation():
+        sheet.locator("[data-show]").click()
+    wait_wall(page)
+    assert held and page.locator("#q").input_value() == "kidding"
+    assert page.locator("#results [role=alert]").count() == 0
+
+
 # ---- without script ------------------------------------------------------------------------------------------------
 
 @pytest.fixture
@@ -416,6 +521,7 @@ def test_without_script_the_form_submits_and_the_wall_draws(no_script, wall_app_
     page.locator("#q").fill("kidding")
     page.keyboard.press("Enter")
     page.wait_for_url(re.compile(r"/search\?q=kidding"), wait_until="commit")
+    wait_wall(page)      # the address changes when the answer starts to arrive; the wall is in it a moment later
     assert page.locator("#wall .hit").count() >= 1
     assert page.locator("#wall img[src]").count() == page.locator("#wall .hit").count()      # the noscript picture, one each
     assert page.locator("#wall img[data-src]:visible").count() == 0, "the empty placeholder would sit above the picture"
@@ -429,7 +535,7 @@ def test_without_script_filter_is_a_plain_page_and_show_more_is_a_link(no_script
     assert page.locator("#wall .hit").count() == 5
     page.get_by_role("link", name="Show more").click()
     page.wait_for_url(re.compile(r"page=2"), wait_until="commit")
-    assert page.locator("#wall .hit").count() == 10
+    expect(page.locator("#wall .hit")).to_have_count(10)            # the address is committed before the wall is there
     page.get_by_role("link", name="Filter").click()
     page.wait_for_url(re.compile(r"/search/filter\?q=you"), wait_until="commit")
     page.locator("label", has_text="Shows").click()
@@ -437,4 +543,5 @@ def test_without_script_filter_is_a_plain_page_and_show_more_is_a_link(no_script
     page.get_by_role("button", name=re.compile(r"Show \d+")).click()
     page.wait_for_url(re.compile(r"/search\?"), wait_until="commit")
     assert "f.title=" in page.url and "f.kind=episode" in page.url
-    assert page.locator(".chips .chip").count() == 2 and page.locator("#wall .hit").count() >= 1
+    expect(page.locator(".chips .chip")).to_have_count(2)
+    expect(page.locator("#wall .hit")).not_to_have_count(0)

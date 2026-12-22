@@ -1,0 +1,5 @@
+# Advisories the dependency audit leaves out, each until the day written next to it (see docs/qa/scanners.md).
+# One per line: <advisory id> <last day, YYYY-MM-DD> <why this project is not affected, or what is being waited for>
+#
+# Pillow, image arithmetic (ImageMath) divide and modulo crash on one value. No fixed release exists yet.
+GHSA-rr9w-vmjp-9cg9 2027-03-15 The app never imports Pillow's ImageMath (tests/test_scanners.py checks that); raise the pillow floor when a fixed release exists.
