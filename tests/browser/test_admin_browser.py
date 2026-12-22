@@ -470,6 +470,43 @@ def test_a_refused_server_address_puts_focus_on_the_field(page_phone, app_url):
     assert page.evaluate("document.activeElement.id") == "m-url"
 
 
+def _focused_field_is_clear_of_the_bar(page, error: str) -> None:
+    """The refused field has focus, sits at or below the bottom of the sticky bar, and its error line is on screen."""
+    box = page.evaluate("""(sel) => {
+      const field = document.activeElement, err = document.querySelector(sel), bar = document.querySelector('.bar');
+      const f = field.getBoundingClientRect(), e = err.getBoundingClientRect();
+      return { id: field.id, top: f.top, bar: bar ? bar.getBoundingClientRect().bottom : 0,
+               errTop: e.top, errBottom: e.bottom, height: innerHeight };
+    }""", error)
+    assert box["id"], "a field has focus"
+    assert box["top"] >= box["bar"], f"the focused field is under the bar: {box}"
+    assert box["errTop"] >= 0 and box["errBottom"] <= box["height"], f"the error line is off screen: {box}"
+
+
+def test_the_refused_connect_field_with_focus_is_not_under_the_bar(page_phone, app_url):
+    page = page_phone
+    page.goto(app_url + "/setup/connect", wait_until="domcontentloaded")
+    page.locator("summary").click()
+    page.locator("#m-url").fill("not an address")
+    page.locator("#m-token").fill("token")
+    with page.expect_navigation():
+        page.locator("form[action$='/setup/connect/manual'] button[type=submit]").click()
+    expect(page.locator("#m-url-err")).to_be_visible()
+    assert page.evaluate("document.activeElement.id") == "m-url"
+    _focused_field_is_clear_of_the_bar(page, "#m-url-err")
+
+
+def test_the_refused_web_address_field_with_focus_is_not_under_the_bar(page_phone, scratch_app_url):
+    page = page_phone
+    page.goto(scratch_app_url + "/settings/web", wait_until="domcontentloaded")
+    page.locator("#l-public_url").fill("not an address")
+    with page.expect_navigation():
+        page.locator("button.btn.main").click()
+    expect(page.locator("#l-public_url-err")).to_be_visible()
+    assert page.evaluate("document.activeElement.id") == "l-public_url"
+    _focused_field_is_clear_of_the_bar(page, "#l-public_url-err")
+
+
 def test_a_malformed_web_address_gets_the_apps_sentence(page_phone, scratch_app_url):
     page = page_phone
     page.goto(scratch_app_url + "/settings/web", wait_until="domcontentloaded")
