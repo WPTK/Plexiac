@@ -22,6 +22,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
 - A search for words close together has a time budget: half a second while you type, two seconds once submitted.
 - Thumbnails of 1080p or smaller video no longer wait behind two large 2160p renders.
+- Reading subtitles from Matroska and transport-stream video files is faster on slow storage: the file is fed to
+  FFmpeg in large pieces instead of FFmpeg's own small reads.
 
 ### Fixed
 
@@ -29,6 +31,17 @@ plus a "Maintenance" section for upkeep that users do not see.
 - Two Plexiac processes starting together on an older database no longer fail on the upgrade.
 - A result picture that left the page just as it arrived no longer logs a failed load in Safari.
 - A search that found nothing no longer runs the close-together match up to three times.
+- The demo library's generated videos hold the same pictures on every build. Their colours were picked at random,
+  and one video could come out as a single flat colour.
+- Leaving the results while a search was still loading (Show in the filter, or a tap on a result) no longer runs the
+  "Could not reach the server." answer in Safari.
+
+### Security
+
+- A release can now only be started by hand from the main branch. The rule is a repository environment, so a tagged
+  commit that changes the release workflow cannot get around it. Pushing a tag alone publishes nothing.
+- The image no longer contains pip. The app installs nothing at run time, and the libraries bundled inside pip were
+  the only fixable high findings in the first scan of the image.
 
 ### Maintenance
 
@@ -37,6 +50,9 @@ plus a "Maintenance" section for upkeep that users do not see.
   records the most processes the container used and has a budget for it.
 - Tests upgrade every earlier database version with data and pin the released database steps.
 - The browser tests in CI run four files at a time, and each test server holds its port from the moment it is chosen.
+- CI audits the Python dependencies and scans the built image for known vulnerabilities, and fails on a high or
+  critical finding that has a fix. An accepted finding needs a reason and a last day.
+- Adding a search to history no longer makes a throwaway copy of the whole page.
 - The browser tests wait for the page to change before they read it, everywhere: 43 places read too early once the
   files ran side by side. A console error now names the request that failed.
 - The container gate times twelve 1080p thumbnails requested while two 2160p GIFs render, with a 5 s median budget,
