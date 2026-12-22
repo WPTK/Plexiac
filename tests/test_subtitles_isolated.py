@@ -1,0 +1,140 @@
+"""The isolated subtitle reader: one kept process, a hard time limit, a bounded input and a bounded answer."""
+from __future__ import annotations
+
+import time
+
+import psutil
+import pytest
+
+from plexiac.subtitles import isolated
+from plexiac.subtitles.isolated import ParseWorker, ReaderFailed, ReaderStopped, TooLarge
+
+SRT = b"1\n00:00:01,000 --> 00:00:02,000\nHello there\n\n2\n00:00:03,000 --> 00:00:04,000\nGeneral Kenobi\n"
+
+
+@pytest.fixture
+def make():
+    made: list[ParseWorker] = []
+
+    def build(target: str, limit_s: float = 5.0, **kw) -> ParseWorker:
+        w = ParseWorker(target, limit_s=limit_s, **kw)
+        made.append(w)
+        return w
+    yield build
+    for w in made:
+        w.close()
+
+
+def gone(pid: int) -> bool:
+    return not psutil.pid_exists(pid) or psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
+
+
+def test_the_real_reader_gives_the_same_cues_as_a_call_in_this_process(make):
+    from plexiac.subtitles.parse import parse
+    w = make("plexiac.subtitles.parse:parse")
+    assert w.parse(SRT, "srt") == parse(SRT, "srt")
+    assert w.parse(SRT, None, strip_sdh=True) == parse(SRT, None, strip_sdh=True)
+
+
+def test_one_process_serves_many_files(make):
+    w = make("hang_readers:echo")
+    assert w.parse(b"abc", "srt", strip_sdh=True)[0].text == "3 srt True"
+    pid = w.pid
+    for _ in range(5):
+        w.parse(b"x")
+    assert w.pid == pid
+
+
+def test_not_a_known_format_is_still_a_value_error(make):
+    with pytest.raises(ValueError, match="unrecognised subtitle format"):
+        make("hang_readers:not_found").parse(b"x")
+
+
+def test_any_other_error_comes_back_as_a_plain_failure_naming_the_kind(make):
+    w = make("hang_readers:broken")
+    with pytest.raises(ReaderFailed, match="KeyError"):
+        w.parse(b"x")
+    assert w.parse.__self__ is w and isolated.ReaderFailed.__mro__[1] is isolated.SubtitleReadError
+
+
+def test_a_reader_that_never_returns_is_stopped_at_the_limit_and_the_next_file_still_works(make):
+    w = make("hang_readers:spin", limit_s=1.0)
+    t0 = time.monotonic()
+    with pytest.raises(ReaderStopped, match="took too long"):
+        w.parse(b"x")
+    assert 0.9 < time.monotonic() - t0 < 4.0
+    assert w.pid is None
+
+
+def test_the_stopped_process_is_gone_and_a_new_one_serves_the_next_file(make):
+    w = make("hang_readers:spin", limit_s=1.0)
+    with pytest.raises(ReaderStopped):
+        w.parse(b"x")
+    # the hanging target is wrong for the next call, so check the replacement with the same worker object but another target
+    first = w.last_pid
+    assert first is not None and gone(first)
+    w.target = "hang_readers:echo"
+    assert w.parse(b"x")[0].text.startswith("1 ")
+    assert w.pid != first
+    pid = w.pid
+    w.close()
+    assert gone(pid)
+
+
+def test_a_reader_that_dies_is_a_failure_and_is_replaced(make):
+    w = make("hang_readers:dies")
+    with pytest.raises(ReaderFailed, match="stopped"):
+        w.parse(b"x")
+    w.target = "hang_readers:echo"
+    assert w.parse(b"x")
+
+
+def test_a_file_over_the_size_limit_is_refused_before_anything_is_sent(make):
+    w = make("hang_readers:echo")
+    with pytest.raises(TooLarge, match="too large"):
+        w.parse(b"x" * (isolated.MAX_INPUT_BYTES + 1))
+    assert w.pid is None
+    assert w.parse(b"x" * isolated.MAX_INPUT_BYTES)
+
+
+def test_an_answer_over_the_limit_is_refused_and_the_process_replaced(make):
+    w = make("hang_readers:huge_answer")
+    with pytest.raises(ReaderFailed, match="too large"):
+        w.parse(b"x")
+    assert w.pid is None
+
+
+def test_the_reader_cannot_open_a_connection_or_start_a_program(make):
+    with pytest.raises(ReaderFailed, match="PermissionError"):
+        make("hang_readers:open_a_socket").parse(b"x")
+    with pytest.raises(ReaderFailed, match="PermissionError"):
+        make("hang_readers:start_a_program").parse(b"x")
+
+
+def test_a_target_that_cannot_be_imported_is_a_failure_not_a_hang(make):
+    with pytest.raises(ReaderFailed, match="could not start"):
+        make("no_such_module_here:parse").parse(b"x")
+
+
+def test_the_traced_call_reports_its_peak_memory(make):
+    w = make("hang_readers:hungry")
+    cues, peak = w.run(b"x", None, False, trace=True)
+    assert cues and peak > 30 * 2**20
+    assert w.run(b"x", None, False)[1] is None
+
+
+def test_a_slow_but_finishing_call_is_not_stopped(make):
+    assert make("hang_readers:sleepy", limit_s=3.0).parse(b"x")[0].text == "slow but fine"
+
+
+def test_the_process_is_not_given_the_open_handles_of_the_server(make, tmp_path):
+    keep = tmp_path / "held.txt"
+    with keep.open("w") as held:
+        w = make("hang_readers:echo")
+        w.parse(b"x")
+        pid = w.pid
+        child_files = {Path(f.path).name for f in psutil.Process(pid).open_files()}
+        assert held.name and "held.txt" not in child_files
+
+
+from pathlib import Path  # noqa: E402
