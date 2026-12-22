@@ -126,7 +126,7 @@ The first picture of a title (its first look at the file, which may mean a disk 
 answered 200 counts: a failed request is already reported by its status. That budget is new and its 20 s limit is a
 first guess, to be calibrated on the first real run: the owner decides whether to keep it. The thumbnail p95 covers
 warm thumbnails: once a title's first picture is good, the gate takes one more thumbnail of that title at another moment
-and times it (a thumbnail taken for a retry counts too). Those extra requests count against the frame cap, and they do not take it all. Before the first request the gate plans which
+and times it (a thumbnail taken for a retry counts too). Those extra requests count against the frame cap, and they do not take it all: neither a warm thumbnail nor a retry of a black first picture may use the last frames, which are reserved for one still of a 2160p title (when the sample holds one) and one preview. A retry the reserve refuses is reported as `not retried: frame cap`. Before the first request the gate plans which
 titles get one: the first 8 of the sample, in the sample's order (never the order the answers arrive in), and only as many as
 the cap leaves room for after every first thumbnail, one still for a 2160p title (when the sample holds one) and one preview.
 The accurate stills then start with the 2160p titles and leave one frame for the previews. What the default run

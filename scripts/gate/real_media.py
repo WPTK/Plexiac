@@ -914,7 +914,7 @@ class Gate:
             t = self._t({**item, "t_ms": m})
             if t in tried:
                 continue
-            if tried and not self.caps.take("frame"):
+            if tried and not self.caps.take("frame", keep=self._warm_keep):
                 blocked = True
                 break
             rec, r1, query = self._frame_first(item, "thumb", t)

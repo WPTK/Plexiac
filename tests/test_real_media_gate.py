@@ -426,7 +426,7 @@ def frames_of(card: dict, kind: str) -> list[dict]:
 @needs_pillow
 def test_a_black_first_moment_is_retried_with_the_next_line(fake, tmp_path):
     fake.black_first_n = 1
-    code, card = run(fake, tmp_path)
+    code, card = run(fake, tmp_path, "--max-frames", "8")  # a retry leaves a still and a preview, so 6 is too few for both titles
     assert code == 0, [c for c in card["checks"] if c["status"] == "fail"]
     assert check(card, "frames_are_real_pictures")["status"] == "pass"
     thumbs = frames_of(card, "thumb")
@@ -586,6 +586,18 @@ def test_a_retry_the_cap_blocked_is_not_reported_as_black(fake, tmp_path):
     assert blank["status"] == "warn" and "none is blank" not in blank["detail"]
     assert "2 of 2 first pictures were black" in blank["detail"] and "not checked" in blank["detail"]
     assert all(f["notes"] == ["not retried: frame cap"] and not f["problems"] for f in frames_of(card, "thumb"))
+
+
+@needs_pillow
+def test_retries_leave_the_2160p_still_and_a_preview(fake, tmp_path):
+    fake.black_first_n = 9           # every first picture is black, so every title asks for retries
+    _code, card = run(fake, tmp_path, "--sample", "12", "--max-frames", "20")
+    assert any(i["resolution"] == "4K" for i in card["sample"])
+    assert card["measurements"]["still_2160p_max"] is not None      # the 2160p still ran although the retries wanted the frames
+    assert len(frames_of(card, "preview")) >= 1
+    unretried = [f for f in frames_of(card, "thumb") if f.get("notes") == ["not retried: frame cap"]]
+    assert unretried and card["render_caps"]["used"]["frame"] == 20
+    assert "not retried: frame cap" in check(card, "frames_are_real_pictures")["detail"]
 
 
 @needs_pillow
