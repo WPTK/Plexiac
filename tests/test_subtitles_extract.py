@@ -254,6 +254,29 @@ async def test_a_failed_piped_read_falls_back_to_the_direct_read(multi: Path, sp
     assert "pipe:0" in spy[0][0] and str(multi) in spy[1][0]
 
 
+@needs_ffmpeg
+@pytest.mark.parametrize("fault", [OSError("share went away"), ValueError("read of closed file")])
+async def test_a_read_that_fails_part_way_never_passes_for_the_whole_text(multi: Path, spy, monkeypatch, fault):
+    """FFmpeg given the first part of a file and then the end of input can exit cleanly with the lines it found. Whatever
+    kind of failure stopped the reading, that short result must not be taken for the file's text."""
+    monkeypatch.setattr(extract, "PIECE", 1024)
+    real_read = extract._Source.read
+    reads = []
+
+    def breaks_on_the_third(self):
+        reads.append(1)
+        if len(reads) == 3:
+            raise fault
+        return real_read(self)
+
+    monkeypatch.setattr(extract._Source, "read", breaks_on_the_third)
+    data = await extract_embedded(multi, 1, readrate=None, timeout_s=60)
+    monkeypatch.setattr(extract._Source, "read", real_read)
+    assert len(reads) >= 3, "the file is too small for this test to break part way"
+    assert [c.text for c in parse(data, "srt")][-1] == "Track 0 last."
+    assert "pipe:0" in spy[0][0] and str(multi) in spy[1][0], "the direct read did not follow the failed piped one"
+
+
 async def test_the_one_caller_refuses_a_path_outside_the_media_folder_before_any_read(tmp_path):
     """The path guard is local_path, the crawler's one translation; the extractor itself opens whatever it is given.
     So this tests the caller: a path outside the media folder never reaches extract_embedded, piped or direct."""

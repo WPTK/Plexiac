@@ -119,7 +119,9 @@ async def _run(cmd: list[str], source: _Source | None, timeout_s: float) -> byte
     finally:
         if source is not None:
             await asyncio.to_thread(source.close)
-    if source is not None and isinstance(results[0], OSError) and not isinstance(
+    # Any failure of the reading, whatever its kind, means FFmpeg may have been given only part of the file and may
+    # still have exited cleanly with the lines it found. (A cancelled feeder is not a failure: FFmpeg had finished.)
+    if source is not None and isinstance(results[0], Exception) and not isinstance(
             results[0], (BrokenPipeError, ConnectionResetError)):
         raise _PipeFailed(str(results[0]))
     if proc.returncode != 0:
