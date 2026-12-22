@@ -203,7 +203,18 @@ class transaction:
         return self.con
 
     def __exit__(self, exc_type, exc, tb) -> None:
-        self.con.execute("ROLLBACK" if exc_type else "COMMIT")
+        # SQLite ends the transaction itself on some errors (a full disk, an I/O error): a ROLLBACK then raises "no
+        # transaction is active" and hides the real error. Only a transaction still open is rolled back.
+        if exc_type is None:
+            try:
+                self.con.execute("COMMIT")
+                return
+            except sqlite3.Error:
+                if self.con.in_transaction:
+                    self.con.execute("ROLLBACK")
+                raise
+        if self.con.in_transaction:
+            self.con.execute("ROLLBACK")
 
 
 class NewerSchema(RuntimeError):
@@ -232,14 +243,39 @@ def schema_problem(path: Path | str) -> str | None:
         con.close()
 
 
+def _statements(script: str):
+    """The statements of a schema script, one at a time (so they can run inside a transaction we hold)."""
+    buffer = ""
+    for line in script.splitlines(keepends=True):
+        buffer += line
+        if sqlite3.complete_statement(buffer):
+            yield buffer
+            buffer = ""
+
+
 def migrate(con: sqlite3.Connection) -> int:
-    """Bring the database to the latest schema. Returns the schema version."""
-    current = con.execute("PRAGMA user_version").fetchone()[0]
-    newer = _newer(current)
-    if newer:
-        raise NewerSchema(newer)
-    for n in range(current, len(MIGRATIONS)):
-        con.executescript("BEGIN;" + MIGRATIONS[n] + f"PRAGMA user_version={n + 1};COMMIT;")
+    """Bring the database to the latest schema. Returns the schema version.
+
+    The version is read again once the write lock is held, so two processes starting together on an old database
+    take turns: the second finds the first one's work done and changes nothing. All missing steps run in that one
+    transaction, so a failure or a crash leaves the old version."""
+    if con.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS):
+        return len(MIGRATIONS)      # nothing to do: do not take the write lock on every start
+    con.execute("BEGIN IMMEDIATE")
+    try:
+        current = con.execute("PRAGMA user_version").fetchone()[0]
+        newer = _newer(current)
+        if newer:
+            raise NewerSchema(newer)
+        for n in range(current, len(MIGRATIONS)):
+            for statement in _statements(MIGRATIONS[n]):
+                con.execute(statement)
+            con.execute(f"PRAGMA user_version={n + 1}")
+        con.execute("COMMIT")
+    except BaseException:
+        if con.in_transaction:
+            con.execute("ROLLBACK")
+        raise
     return len(MIGRATIONS)
 
 

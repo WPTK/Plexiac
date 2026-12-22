@@ -160,4 +160,17 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         response.headers["cross-origin-resource-policy"] = "same-origin"
         return response
 
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(request: Request, e: sqlite3.OperationalError) -> Response:
+        """A full data folder is the owner's to fix and Plexiac keeps running, so say so plainly (507). Any other
+        database error is an unexpected one and goes on to `crashed`. Runs inside the security middleware, which adds
+        the headers."""
+        if e.sqlite_errorcode != sqlite3.SQLITE_FULL:
+            raise e
+        log.error("the data folder is full (%s %s)", request.method, request.url.path)
+        message = "The data folder is full. Free some space and try again; Plexiac keeps running."
+        if wants_html(request):
+            return error_page(request, 507, message)
+        return JSONResponse({"error": message}, status_code=507)
+
     return app
