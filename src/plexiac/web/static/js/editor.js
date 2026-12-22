@@ -75,6 +75,7 @@ const state = {
   position: data.position ?? (memory.position === "top" ? "top" : "bottom"),
   size: data.size ?? (["small", "medium", "large"].includes(memory.size) ? memory.size : "medium"),
   file: data.file ?? (memory.file === "video" ? "video" : "gif"),
+  follow: (data.restored ? data.follow === true : memory.follow === "each") ? "each" : "one",
 };
 
 const captionBox = document.getElementById("caption");
@@ -99,7 +100,7 @@ const picture = createPicture({
 document.getElementById("pic-retry").addEventListener("click", () => picture.retry());
 const stripRender = createRenderer({ href, key: "strip-render", onChange: () => send.changed() });
 
-const ctx = () => ({ itemId: data.item.id, t: state.t, caption: state.caption, position: state.position, size: state.size, file: state.file });
+const ctx = () => ({ itemId: data.item.id, t: state.t, caption: state.caption, position: state.position, size: state.size, file: state.file, follow: state.follow });
 const title = data.item.title;
 
 // ---- the file each mode hands to Share, Copy and Save --------------------------------------------------------------------
@@ -267,12 +268,14 @@ captionBox.addEventListener("input", () => {
 
 const options = createOptions({
   sheet: document.getElementById("options"), itemId: data.item.id, href, position: state.position, size: state.size,
-  file: state.file, offsetMs: data.offsetMs,
-  onChange({ position, size, file }) {
-    if (position === state.position && size === state.size && file === state.file) return;
+  file: state.file, follow: state.follow, offsetMs: data.offsetMs,
+  onChange({ position, size, file, follow }) {
+    if (position === state.position && size === state.size && file === state.file && follow === state.follow) return;
     state.position = position;
     state.size = size;
     state.file = file;
+    state.follow = follow;
+    followCaption();
     if (state.mode === "gif" && gif.recap()) state.t = gif.t;     // the new file type may allow less
     touch();
     draw();
@@ -293,6 +296,9 @@ const options = createOptions({
 const tabs = document.querySelector("[data-modes]");
 let switching = 0;
 
+/** Lines that follow the dialogue come from the script, so the caption field has nothing to take while they do. */
+function followCaption() { captionBox.disabled = state.mode === "gif" && state.follow === "each"; }
+
 async function setMode(id, { initial = false } = {}) {
   if (!initial && id === state.mode) return;
   const token = ++switching;
@@ -307,6 +313,7 @@ async function setMode(id, { initial = false } = {}) {
   }
   scrubRoot.hidden = id === "gif";
   options.showFor(id);
+  followCaption();
   if (id !== "gif") state.t = scrubber.moveTo(state.t);
   if (id === "gif") gif.enter({ end: initial ? data.end : null });
   else if (id === "strip") await strip.enter();

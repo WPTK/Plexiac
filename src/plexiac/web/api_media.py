@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from starlette.datastructures import FormData
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from plexiac.index import timing
 from plexiac.lifecycle import RETRY_AFTER_S
 from plexiac.media import clip as clips
 from plexiac.media import frames, history, knobs, links, probe
@@ -38,7 +39,8 @@ from plexiac.media.imagesafe import ImageTooLarge, open_image_safely
 from plexiac.media.paths import MediaMissing, MediaOutsideRoots
 from plexiac.media.runner import Busy, Cancelled, FFmpegError
 from plexiac.media.strip import compose_strip
-from plexiac.models import CaptionBox, CaptionStyle
+from plexiac.models import CaptionBox, CaptionStyle, TimedCaption
+from plexiac.textnorm import caption_from_line
 from plexiac.web import errors
 from plexiac.web.params import MAX_INT, MAX_PARAMS_CHARS, Whole, saved_params_problem, whole_or_none
 
@@ -143,10 +145,35 @@ class ClipIn(BaseModel):
     boxes: Boxes = []
     style: StyleIn = StyleIn()
     sound: bool = False
+    follow: bool = False
 
 
 def _boxes(boxes: list[BoxIn]) -> list[CaptionBox]:
     return [CaptionBox(**b.model_dump()) for b in boxes]
+
+
+MAX_FOLLOW_LINES = 12
+MIN_LINE_MS = 100
+
+
+def _timed_lines(cues: list[tuple[int, int, str]], start: int, end: int, box: BoxIn | None) -> list[TimedCaption]:
+    """The lines of a followed clip: cues cut to [start, end], times relative to the start, one line on screen at a time
+    (a line ends where the next begins), lines under MIN_LINE_MS dropped. Each carries the request's first box (position,
+    size, align) with the words of the line; the words never leave the picture that is drawn from them."""
+    base = box or BoxIn(text="")
+    out: list[TimedCaption] = []
+    for a, b, text in cues:
+        words = caption_from_line(text)[:MAX_TEXT]
+        if words:
+            out.append(TimedCaption(max(a, start) - start, min(b, end) - start,
+                                    (CaptionBox(**{**base.model_dump(), "text": words}),)))
+    for i in range(len(out) - 1):
+        if out[i].end_ms > out[i + 1].start_ms:
+            out[i] = TimedCaption(out[i].start_ms, out[i + 1].start_ms, out[i].boxes)
+    out = [line for line in out if line.end_ms - line.start_ms >= MIN_LINE_MS]
+    if len(out) > MAX_FOLLOW_LINES:
+        raise ValueError("Use a shorter GIF for line-by-line captions.")
+    return out
 
 
 def _style(style: StyleIn) -> CaptionStyle:
@@ -329,9 +356,13 @@ async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pin
     cap = (await _db(request, lambda con: knobs.get(con, "clip_max_s")))[body.format]
     if body.end - body.start > cap * 1000:
         raise ValueError(f"Use {cap} seconds or less.")
+    lines: list[TimedCaption] = []
+    if body.follow:      # the server reads the lines itself: the offset is applied in one place, and no text comes from the browser
+        cues = await _db(request, lambda con: timing.cues_between(con, body.item, body.start, body.end))
+        lines = _timed_lines(cues, body.start, body.end, body.boxes[0] if body.boxes else None)
     return await clips.render_clip(_ctx(request), body.item, body.start, body.end, fmt=body.format,
-                                   preset=body.preset, boxes=_boxes(body.boxes), style=_style(body.style),
-                                   cancel=cancel, hold=hold, sound=body.sound)
+                                   preset=body.preset, boxes=[] if body.follow else _boxes(body.boxes),
+                                   style=_style(body.style), cancel=cancel, hold=hold, sound=body.sound, lines=lines)
 
 
 def _item_label(con: sqlite3.Connection, item_id: int | None) -> str | None:

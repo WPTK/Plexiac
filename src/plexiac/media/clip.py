@@ -8,16 +8,17 @@ from __future__ import annotations
 import asyncio
 import math
 import re
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Literal
+from typing import Literal, NamedTuple
 
 from plexiac.media import admission, caption, chains, frames, knobs, probe
 from plexiac.media.cache import Pins
 from plexiac.media.caption import compose_still
 from plexiac.media.context import MediaContext
 from plexiac.media.runner import FFmpegError
-from plexiac.models import CaptionBox, CaptionStyle, MediaFacts
+from plexiac.models import CaptionBox, CaptionStyle, MediaFacts, TimedCaption
 
 MAX_ATTEMPTS = 3
 MIN_WIDTH = 96
@@ -60,6 +61,14 @@ class Shape:
     colors: int = 256                  # GIF only
 
 
+class Layer(NamedTuple):
+    """One caption picture and, for a followed line, the seconds (from the clip's start) it is shown between.
+    Only these numbers enter the filter graph; the words stay in the picture."""
+    png: str
+    start_s: float | None = None
+    end_s: float | None = None
+
+
 @dataclass(frozen=True)
 class ClipResult:
     path: Path
@@ -86,15 +95,30 @@ def _frames(dur_ms: int, shape: Shape) -> str:
     return str(max(1, round(dur_ms * shape.fps / 1000)))
 
 
+def _layers(caption_png: str | None, captions: Sequence[Layer]) -> list[Layer]:
+    """The caption pictures of a command, in order: `captions`, or the one static layer of `caption_png`."""
+    return list(captions) or ([Layer(caption_png)] if caption_png else [])
+
+
 def _graph(f: MediaFacts, shape: Shape, *, crop: str | None, tonemap: str, dv5_placebo: bool,
-           caption_input: int | None, no_tonemap: bool = False) -> str:
-    """Filters from input 0 to the label `[o]`: shared chain, frame rate, exact size, then the caption overlay."""
+           first_input: int, layers: Sequence[Layer], run_in: float = 0.0, no_tonemap: bool = False) -> str:
+    """Filters from input 0 to the label `[o]`: shared chain, frame rate, exact size, then one overlay per caption layer.
+
+    The layers are the inputs from `first_input` on. A timed layer is shown while `start <= t < end`; `run_in` is the
+    seconds the filter's clock is ahead of the clip's start (the hybrid seek's output-side `-ss` is applied after the
+    filters), so it is added to both bounds. The frame is exact to about one output frame."""
     vf = chains.video_filters(f, height=shape.height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                              no_tonemap=no_tonemap)
     graph = f"[0:v:0]{vf},fps={shape.fps},scale={shape.width}:{shape.height}:flags=lanczos,setsar=1"
-    if caption_input is None:
+    if not layers:
         return graph + "[o]"
-    return graph + f"[v];[v][{caption_input}:v]overlay=format=auto[o]"
+    last = len(layers) - 1
+    for i, layer in enumerate(layers):
+        src = "v" if i == 0 else f"v{i}"
+        out = "o" if i == last else f"v{i + 1}"
+        enable = "" if layer.start_s is None else             f":enable='gte(t,{layer.start_s + run_in:.3f})*lt(t,{layer.end_s + run_in:.3f})'"
+        graph += ("" if i else f"[{src}]") + f";[{src}][{first_input + i}:v]overlay=format=auto{enable}[{out}]"
+    return graph
 
 
 def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list[str], *,
@@ -112,8 +136,13 @@ def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list
             "-i", f.path, *extra], after
 
 
-def _caption_input(caption_png: str | None) -> list[str]:
-    return [*chains.input_threads(1), "-i", caption_png] if caption_png else []   # one picture gains nothing from threads
+def _caption_inputs(layers: Sequence[Layer]) -> list[str]:
+    """One input per layer; a picture gains nothing from threads."""
+    return [a for layer in layers for a in (*chains.input_threads(1), "-i", layer.png)]
+
+
+def _run_in(after: list[str]) -> float:
+    return float(after[1]) if after else 0.0
 
 
 def _sound_args(dur_ms: int, shape: Shape, audio_kbps: int, sound: bool, run_in: str | None) -> list[str]:
@@ -134,11 +163,12 @@ def _sound_args(dur_ms: int, shape: Shape, audio_kbps: int, sound: bool, run_in:
 def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,
             tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False, caption_png: str | None = None,
             maxrate_kbps: int | None = None, no_tonemap: bool = False, sound: bool = False,
-            audio_kbps: int = AUDIO_KBPS) -> list[str]:
-    head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png),
+            audio_kbps: int = AUDIO_KBPS, captions: Sequence[Layer] = ()) -> list[str]:
+    layers = _layers(caption_png, captions)
+    head, after = _inputs(f, start_ms, dur_ms, threads, _caption_inputs(layers),
                          device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap))
-    graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
-                   caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
+    graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo, first_input=1, layers=layers,
+                   run_in=_run_in(after), no_tonemap=no_tonemap)
     cmd = [*head, *after, "-filter_complex", graph, "-map", "[o]", *_sound_args(dur_ms, shape, audio_kbps, sound, after[1] if after else None),
            "-sn", "-dn", "-frames:v", _frames(dur_ms, shape),
            "-c:v", "libx264", "-preset", "medium", "-crf", "23"]
@@ -149,11 +179,12 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
 
 def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,
              tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
-             caption_png: str | None = None, no_tonemap: bool = False) -> list[str]:
-    head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png),
+             caption_png: str | None = None, no_tonemap: bool = False, captions: Sequence[Layer] = ()) -> list[str]:
+    layers = _layers(caption_png, captions)
+    head, after = _inputs(f, start_ms, dur_ms, threads, _caption_inputs(layers),
                          device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap))
-    graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
-                   caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
+    graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo, first_input=1, layers=layers,
+                   run_in=_run_in(after), no_tonemap=no_tonemap)
     return [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn",
            "-frames:v", _frames(dur_ms, shape),
             "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "60", "-loop", "0", *chains.output_threads(threads), "-y", out]
@@ -161,7 +192,8 @@ def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shap
 
 def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, shape: Shape, crop: str | None,
                     tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
-                    caption_png: str | None = None, no_tonemap: bool = False) -> list[str]:
+                    caption_png: str | None = None, no_tonemap: bool = False,
+                    captions: Sequence[Layer] = ()) -> list[str]:
     """Pass 1: one palette image, written to disk.
 
     Plain input seek, never the hybrid run-in: palettegen emits its single frame at the end of the stream with an
@@ -169,10 +201,11 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
     start do not matter for a palette. A filter that emits only at end of stream never sees an output-side limit, so
     the clip's exact length is a `trim` in the graph, before `palettegen`; the input bound only has its margin.
     """
-    head, _ = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png), hybrid=False,
+    layers = _layers(caption_png, captions)
+    head, _ = _inputs(f, start_ms, dur_ms, threads, _caption_inputs(layers), hybrid=False,
                     device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap))
-    graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
-                   caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
+    graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo, first_input=1, layers=layers,
+                   no_tonemap=no_tonemap)
     graph += f";[o]trim=duration={_secs(dur_ms)},palettegen=stats_mode=diff:max_colors={shape.colors}[p]"
     return [*head, "-filter_complex", graph, "-map", "[p]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
             "-frames:v", "1", "-update", "1", *chains.output_threads(threads), "-y", out_png]
@@ -180,12 +213,13 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
 
 def gif_render_cmd(f: MediaFacts, start_ms: int, dur_ms: int, palette: str, out: str, *, shape: Shape,
                    crop: str | None, tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
-                   caption_png: str | None = None, no_tonemap: bool = False) -> list[str]:
-    """Pass 2: the media and the palette file as two inputs (the caption is a third). Never a `split` graph."""
-    head, after = _inputs(f, start_ms, dur_ms, threads, [*chains.input_threads(1), "-i", palette, *_caption_input(caption_png)],
+                   caption_png: str | None = None, no_tonemap: bool = False, captions: Sequence[Layer] = ()) -> list[str]:
+    """Pass 2: the media and the palette file as two inputs (the captions follow). Never a `split` graph."""
+    layers = _layers(caption_png, captions)
+    head, after = _inputs(f, start_ms, dur_ms, threads, [*chains.input_threads(1), "-i", palette, *_caption_inputs(layers)],
                          device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap))
-    graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
-                   caption_input=2 if caption_png else None, no_tonemap=no_tonemap)
+    graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo, first_input=2, layers=layers,
+                   run_in=_run_in(after), no_tonemap=no_tonemap)
     graph += ";[o][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[g]"
     return [*head, *after, "-filter_complex", graph, "-map", "[g]", "-an", "-sn", "-dn",
            "-frames:v", _frames(dur_ms, shape),
@@ -291,16 +325,17 @@ def _from_name(path: Path) -> ClipResult:
 
 
 async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms: int, dur_ms: int, shape: Shape,
-                  caption_png: Path | None, mode: str, preset: Preset, sound: bool = False) -> Path:
+                  layers: list[Layer], mode: str, preset: Preset, sound: bool = False) -> Path:
     """One encode of `fmt` at `shape`; returns the file inside `work`."""
     f = plan.facts
     common = dict(shape=shape, crop=plan.crop, tonemap=plan.tonemap, threads=plan.threads,
                   dv5_placebo=mode == "placebo", no_tonemap=mode == "none",
-                  caption_png=str(caption_png) if caption_png else None)
+                  captions=layers)
     timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
     out = work / f"clip-{shape.width}x{shape.height}-{shape.fps}-{shape.colors}.{fmt}"
     weight = admission.estimate_mb(f, kind="clip", threads=plan.threads,
-                                  placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
+                                  placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"),
+                                  layers=sum(layer.start_s is not None for layer in layers))
     if fmt == "gif":
         palette = work / f"palette-{shape.width}x{shape.height}-{shape.fps}-{shape.colors}.png"
         await ctx.runner.run(gif_palette_cmd(f, start_ms, dur_ms, str(palette), **common),
@@ -322,11 +357,13 @@ async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms
 async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: int, *, fmt: Format,
                       preset: str = "universal", boxes: list[CaptionBox] | tuple = (),
                       style: CaptionStyle | None = None, cancel: asyncio.Event | None = None,
-                      hold: Pins | None = None, sound: bool = False) -> ClipResult:
+                      hold: Pins | None = None, sound: bool = False,
+                      lines: Sequence[TimedCaption] = ()) -> ClipResult:
     """Cut [start_ms, end_ms] (real file time) into a clip, captioned, within the preset's size budget.
 
     The whole render (attempts, size loop, cache put, poster) runs once per cache key however many callers ask at
-    once. With `hold`, the clip and its poster are pinned (kept from eviction) until the caller releases the holder.
+    once. With `lines` (times relative to the clip's start) each line is shown only while it is spoken, one picture and
+    one timed overlay per line, and `boxes` is ignored; without, the one static caption stays. With `hold`, the clip and its poster are pinned (kept from eviction) until the caller releases the holder.
     The probe happens before the key exists (the key includes the file's fingerprint); `probe` shares its own runs.
     """
     if fmt not in ("mp4", "webp", "gif"):
@@ -335,7 +372,8 @@ async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: in
         raise ValueError(f"unknown preset: {preset}")
     if sound and fmt != "mp4":
         raise ValueError("sound is only available for mp4 clips")
-    boxes = list(boxes)
+    lines = list(lines)
+    boxes = [] if lines else list(boxes)
     style = style or CaptionStyle()
     chosen = PRESETS[preset]
     plan = await _plan(ctx, item_id, fmt)
@@ -349,15 +387,16 @@ async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: in
     first = shape_for(f, plan.crop, chosen)
     key = ctx.cache.key("clip-v1", f.fingerprint, start, end, fmt, asdict(chosen), plan.crop, plan.tonemap, placebo,
                         [asdict(b) for b in boxes], asdict(style),
-                    *(["sound"] if sound else []))      # a silent clip keeps its old key
+                    *(["sound"] if sound else []),      # a silent clip keeps its old key
+                    *(["lines", [asdict(line) for line in lines]] if lines else []))   # so does a single-caption one
     pkey = ctx.cache.key("clip-poster-v1", key)
 
     async def produce() -> ClipResult:
         hit = await asyncio.to_thread(ctx.cache.get, key)
         if hit is None:
-            hit = await _render(ctx, plan, key, fmt, chosen, start, dur_ms, first, boxes, style, placebo, sound)
+            hit = await _render(ctx, plan, key, fmt, chosen, start, dur_ms, first, boxes, style, placebo, sound, lines)
         result = await asyncio.to_thread(_from_name, hit)
-        poster = await _poster_for(ctx, item_id, key, start, dur_ms, result.height, boxes, style)
+        poster = await _poster_for(ctx, item_id, key, start, dur_ms, result.height, boxes, style, lines)
         return replace(result, poster=poster)
 
     pins = hold if hold is not None else ctx.cache.holder()   # a clip is always pinned while it renders: the poster's writes must not evict it
@@ -384,8 +423,9 @@ async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: in
 
 
 async def _poster_for(ctx: MediaContext, item_id: int, key: str, start: int, dur_ms: int, height: int,
-                      boxes: list[CaptionBox], style: CaptionStyle) -> Path | None:
-    """A captioned JPEG from the middle of the clip, cached beside it. None when the frame cannot be cut."""
+                      boxes: list[CaptionBox], style: CaptionStyle, lines: Sequence[TimedCaption] = ()) -> Path | None:
+    """A captioned JPEG from the middle of the clip, cached beside it. None when the frame cannot be cut.
+    With followed lines it carries the line spoken at the middle, if any."""
     pkey = ctx.cache.key("clip-poster-v1", key)
     hit = await asyncio.to_thread(ctx.cache.get, pkey)
     if hit is not None:
@@ -397,8 +437,11 @@ async def _poster_for(ctx: MediaContext, item_id: int, key: str, start: int, dur
         except FFmpegError:
             return None
 
+        middle = dur_ms // 2
+        shown = list(next((line.boxes for line in lines if line.start_ms <= middle < line.end_ms), ())) if lines else boxes
+
         def make() -> Path:
-            data = compose_still(frame.path, boxes, style) if boxes else frame.path.read_bytes()
+            data = compose_still(frame.path, shown, style) if shown else frame.path.read_bytes()
             return ctx.cache.put(pkey, "poster", data, POSTER_SUFFIX)
         return await asyncio.to_thread(make)
     finally:
@@ -410,7 +453,8 @@ def _write_caption(path: Path, size: tuple[int, int], boxes: list[CaptionBox], s
 
 
 async def _render(ctx: MediaContext, plan: _Plan, key: str, fmt: str, preset: Preset, start: int, dur_ms: int,
-                  first: Shape, boxes: list[CaptionBox], style: CaptionStyle, placebo: bool, sound: bool = False) -> Path:
+                  first: Shape, boxes: list[CaptionBox], style: CaptionStyle, placebo: bool, sound: bool = False,
+                  lines: Sequence[TimedCaption] = ()) -> Path:
     f = plan.facts
     with ctx.scratch() as work:
         shape = first
@@ -419,13 +463,15 @@ async def _render(ctx: MediaContext, plan: _Plan, key: str, fmt: str, preset: Pr
         attempt = 0
         while True:
             attempt += 1
-            png = None
-            if boxes:
-                png = work / f"caption-{shape.width}x{shape.height}.png"
-                await asyncio.to_thread(_write_caption, png, (shape.width, shape.height), boxes, style)
+            layers: list[Layer] = []
+            for n, (a, b, shown) in enumerate([(None, None, boxes)] if boxes and not lines else
+                                             [(ln.start_ms / 1000, ln.end_ms / 1000, list(ln.boxes)) for ln in lines]):
+                png = work / f"caption-{shape.width}x{shape.height}-{n}.png"        # a number, never the words
+                await asyncio.to_thread(_write_caption, png, (shape.width, shape.height), shown, style)
+                layers.append(Layer(str(png), a, b))
             while True:
                 try:
-                    out = await _encode(ctx, plan, fmt, work, start, dur_ms, shape, png, modes[step], preset, sound)
+                    out = await _encode(ctx, plan, fmt, work, start, dur_ms, shape, layers, modes[step], preset, sound)
                     break
                 except FFmpegError:
                     if step == len(modes) - 1:

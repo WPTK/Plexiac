@@ -391,6 +391,32 @@ def make_and_wait(page) -> None:
     expect(page.locator("#kind")).to_be_visible(timeout=MADE)
 
 
+def test_each_line_sends_follow_without_typed_words_and_is_remembered(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script("if (!sessionStorage.cleared) { localStorage.clear(); sessionStorage.cleared = '1'; }")
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    expect(page.locator("#caption")).to_be_enabled()
+    page.locator("[data-open-sheet=options]").click()
+    page.locator("[data-opt=follow] [data-value=each]").click()
+    expect(page.locator("[data-opt=follow] [data-value=each]")).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Escape")
+    expect(page.locator("#caption")).to_be_disabled()
+    release = hold_clip(page)
+    with page.expect_request(lambda r: r.url.endswith("/api/clip") and r.method == "POST") as request:
+        page.locator("#make-gif").click()
+    body = json.loads(request.value.post_data)
+    assert body["follow"] is True
+    assert body["boxes"] == [{"text": "", "position": "bottom", "size": 1, "align": "center"}]
+    release()
+    page.unroute("**/api/clip")
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    expect(page.locator("#caption")).to_be_disabled()
+    page.evaluate("localStorage.clear()")
+
+
 def test_make_gif_sends_one_request_shows_progress_and_then_plays_the_gif_in_a_loop(page_wide, scratch_app_url):
     page = page_wide
     page.add_init_script(RECORDERS)
@@ -646,7 +672,7 @@ def test_options_in_gif_mode_has_one_file_row_and_the_file_choice_is_remembered(
     expect(sheet).to_be_visible()
     words = sheet.inner_text()
     assert not BANNED.search(words), words
-    assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "GIF", "Video with sound", "Earlier", "On time", "Later"]
+    assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "GIF", "Video with sound", "One", "Each line", "Earlier", "On time", "Later"]
     assert "WebP" not in words and sheet.locator("details, [aria-expanded]").count() == 0
     for el in sheet.locator("button:visible").all():
         box = el.bounding_box()

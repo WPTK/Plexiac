@@ -86,6 +86,11 @@ def built_commands() -> list[tuple[str, list[str]]]:
             out.append(("clip", clip.webp_cmd(f, 3000, 4000, "/tmp/o.webp", **common)))
             out.append(("clip", clip.gif_palette_cmd(f, 3000, 4000, "/tmp/p.png", **common)))
             out.append(("clip", clip.gif_render_cmd(f, 3000, 4000, "/tmp/p.png", "/tmp/o.gif", **common)))
+        timed = dict(shape=SHAPE, crop=None, captions=[clip.Layer("/tmp/a.png", 0.0, 1.0), clip.Layer("/tmp/b.png", 2.0, 3.0)])
+        out.append(("clip", clip.mp4_cmd(f, 3000, 4000, "/tmp/o.mp4", maxrate_kbps=2000, **timed)))
+        out.append(("clip", clip.webp_cmd(f, 3000, 4000, "/tmp/o.webp", **timed)))
+        out.append(("clip", clip.gif_palette_cmd(f, 3000, 4000, "/tmp/p.png", **timed)))
+        out.append(("clip", clip.gif_render_cmd(f, 3000, 4000, "/tmp/p.png", "/tmp/o.gif", **timed)))
     return out
 
 

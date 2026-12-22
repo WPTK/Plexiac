@@ -286,6 +286,10 @@ async def render_clip(ctx, item_id: int, start_ms: int, end_ms: int, *, fmt: Lit
 - The output is never wider than the source picture, never upscaled, and both sides are even.
 - The caption layer is rendered once by `caption_layer` at the output size and written as a PNG in a temporary
   directory under `ctx.tmp_dir`; a clip with no caption has no overlay input. User text never enters a filter graph.
+  A followed clip (`follow`) has one such PNG per subtitle line and one `overlay` per PNG, each with
+  `enable=gte(t,A)*lt(t,B)` (seconds, plus the hybrid seek's run-in). The server reads the lines from the cues itself
+  (`timing.cues_between`, offset applied once), at most 12; a line ends where the next begins. A clip with the option
+  off keeps its single static layer and its command line.
 - **MP4:** `libx264 -preset medium -pix_fmt yuv420p -movflags +faststart -an`, CRF 23 with `-maxrate` and
   `-bufsize` (twice the rate) derived from the budget and the duration (92 percent of it, as a rate cap).
 - **WebP:** `libwebp_anim -lossless 0 -quality 60 -loop 0`.

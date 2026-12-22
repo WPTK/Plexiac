@@ -500,3 +500,11 @@ def test_a_small_placebo_render_is_estimated_from_its_own_size() -> None:
 def test_placebo_changes_nothing_for_a_crop_or_for_other_estimates() -> None:
     f = facts_of("2160pHDR")
     assert admission.estimate_mb(f, kind="crop", threads=2, placebo=True) == admission.estimate_mb(f, kind="crop", threads=2)
+
+
+def test_estimate_grows_with_caption_layers():
+    f = facts_of("1080pSDR")
+    base = admission.estimate_mb(f, kind="clip", threads=4)
+    assert admission.estimate_mb(f, kind="clip", threads=4, layers=0) == base
+    assert admission.estimate_mb(f, kind="clip", threads=4, layers=12) >= base + 12 * admission.CAPTION_LAYER_MB
+    assert admission.estimate_mb(f, kind="still", threads=4, layers=12) == admission.estimate_mb(f, kind="still", threads=4)

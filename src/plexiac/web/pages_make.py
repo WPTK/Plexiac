@@ -6,7 +6,6 @@ The old maker addresses (`/make/meme`, `/make/strip`, `/make/clip`) answer 308 t
 """
 from __future__ import annotations
 
-import re
 import sqlite3
 from typing import Any
 from urllib.parse import urlencode
@@ -17,6 +16,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from plexiac.index import timing
 from plexiac.media import history
+from plexiac.textnorm import caption_from_line
 from plexiac.web import api
 from plexiac.web.params import MAX_CAPTION, MAX_PANELS, POSITIONS, SIZES, Whole, scene_time
 from plexiac.web.params import is_ms as _is_ms
@@ -64,26 +64,6 @@ def current_cue(cues: list[dict], t: int) -> dict | None:
         if cue["end_ms"] <= t < cue["end_ms"] + GRACE_MS:
             best = cue
     return best
-
-
-_DASH = r"[-\u2013\u2014]"
-
-
-def caption_from_line(text: str) -> str:
-    """The words of a line as a caption: speaker dashes removed, each speaker's part on its own row.
-
-    "- I support you. - How?" becomes two rows. A dash inside a line that does not begin with one is left alone.
-    shortcut: a hyphen between spaces inside a dialogue line also splits; real lines rarely have one, revisit if they do.
-    """
-    rows: list[str] = []
-    for row in str(text).replace("\r", "").split("\n"):
-        row = row.strip()
-        if re.match(rf"{_DASH}\s*\S", row):
-            parts = re.split(rf"\s+{_DASH}\s+", re.sub(rf"^{_DASH}\s*", "", row))
-            rows.extend(p.strip() for p in parts if p.strip())
-        elif row:
-            rows.append(row)
-    return "\n".join(rows)
 
 
 def _clamp(t: int, duration: int) -> int:
@@ -139,7 +119,7 @@ def restore_from_params(params: Any) -> dict[str, Any]:
     for a strip its `frames` ({t, caption} each), for a GIF its `end` and `file` ("gif" or "video").
 
     Entries come in two shapes: the editor's own (the render body: boxes, height, panels, preset) and the plain keys of
-    an upload (caption, position, size, panels with a caption each). Rows from before any of it existed give less, never
+    an upload (caption, position, size, panels with a caption each); `follow` comes back as True only when it was on. Rows from before any of it existed give less, never
     an error."""
     out: dict[str, Any] = {}
     if not isinstance(params, dict):
@@ -182,6 +162,8 @@ def restore_from_params(params: Any) -> dict[str, Any]:
         out["size"] = PRESET_SIZE[params["preset"]]
     if _is_ms(params.get("start")) and _is_ms(params.get("end")) and params["end"] > params["start"]:
         out["end"] = params["end"]
+    if params.get("follow") is True:
+        out["follow"] = True
     if params.get("format") in ("gif", "webp", "mp4"):
         out["file"] = "video" if params["format"] == "mp4" and params.get("sound") is True else "gif"
     return out
@@ -235,6 +217,7 @@ def _edit_data(request: Request, loaded: dict[str, Any], mode: str, end: int | N
     return {"item": desc, "t": t, "mode": mode, "modes": list(BUILT_MODES),
             "caption": loaded["caption"], "captionAuto": "caption" not in restored,
             "position": restored.get("position"), "size": restored.get("size"), "file": restored.get("file"),
+            "follow": restored.get("follow"),
             "frames": _clamp_frames(restored.get("frames"), duration) if mode == "strip" else None, "end": end,
             "restored": bool(restored), "offsetMs": loaded["offset"], "heights": HEIGHTS, **loaded["around"]}
 

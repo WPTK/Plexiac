@@ -1,4 +1,4 @@
-// The Options sheet: Caption (Top or Bottom), Size (Small, Medium, Large), File (GIF mode only: GIF or Video with sound)
+// The Options sheet: Caption (Top or Bottom), Size (Small, Medium, Large), File and Captions (GIF mode only: GIF or Video with sound; One or Each line)
 // and Subtitle timing. Nothing opens inside
 // it. Position and size are remembered on this device (localStorage inside try/catch; the page works without it).
 // Timing is kept on the server per title: each press of Earlier or Later moves the lines by 0.25 s.
@@ -21,8 +21,8 @@ function remember(values) {
   try { localStorage.setItem(KEY, JSON.stringify({ ...remembered(), ...values })); } catch { /* no storage: fine */ }
 }
 
-export function createOptions({ sheet, itemId, href, position, size, file, offsetMs, onChange, onShift }) {
-  const state = { position, size, file, offsetMs };
+export function createOptions({ sheet, itemId, href, position, size, file, follow, offsetMs, onChange, onShift }) {
+  const state = { position, size, file, follow, offsetMs };
   const output = sheet.querySelector("#shift");
   const problem = sheet.querySelector("#timing-error");
   let queue = Promise.resolve();
@@ -62,7 +62,7 @@ export function createOptions({ sheet, itemId, href, position, size, file, offse
       state[group.dataset.opt] = button.dataset.value;
       remember({ [group.dataset.opt]: button.dataset.value });
       paint();
-      onChange({ position: state.position, size: state.size, file: state.file });
+      onChange({ position: state.position, size: state.size, file: state.file, follow: state.follow });
     } else if (button.dataset.shift !== undefined) {
       const amount = Number(button.dataset.shift);
       queue = queue.then(() => setOffset(amount === 0 ? 0 : state.offsetMs + amount));   // presses are answered in order
@@ -74,6 +74,7 @@ export function createOptions({ sheet, itemId, href, position, size, file, offse
     get position() { return state.position; },
     get size() { return state.size; },
     get file() { return state.file; },
+    get follow() { return state.follow; },
     /** Rows that belong to one mode (data-only="gif") show only in it. */
     showFor(mode) {
       for (const row of sheet.querySelectorAll("[data-only]")) row.hidden = row.dataset.only !== mode;
