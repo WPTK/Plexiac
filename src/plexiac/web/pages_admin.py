@@ -558,8 +558,9 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
     ctx = await _status_counts_ctx(request, flash, flash_tone)
     app, crawler = request.app, ctx["crawler"]
     media = getattr(app.state, "media", None)
-    cache = encoder = None
+    cache = encoder = dv5 = None
     if media is not None:
+        dv5 = "Vulkan tone mapping" if getattr(media, "dv5_placebo", False) else "Basic conversion, colours may be off"
         usage = await run_in_threadpool(media.cache.usage)
         cache = {"used": _size(usage["bytes"]), "cap": _size(usage["cap"]), "entries": _number(usage["entries"])}
         st = media.runner.stats()
@@ -574,7 +575,7 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
     return {**ctx, "sync": sync, "synced_libraries": len(sync.get("stats") or {}),
             "search_ready": app.state.search_ready.is_set(),
             "media_ready": bool(getattr(app.state, "media_ready", False)),
-            "cache": cache, "saved": saved, "encoder": encoder,
+            "cache": cache, "saved": saved, "encoder": encoder, "dv5": dv5,
             "failed": [{**f, **_title_line(f)} for f in failed],
             "error_count": int(crawler.get("errors") or 0),
             "rate": crawler.get("items_per_minute"), "current": (crawler.get("current") or {}).get("title")}

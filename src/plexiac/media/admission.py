@@ -39,6 +39,11 @@ BASE_MB = 90                      # a process with nothing decoded yet: librarie
 POOL_FRAMES = 7.6                 # decoded frames held whatever the thread count (reference pictures, output queue)
 FRAMES_PER_THREAD = 2.4           # frame threading keeps about this many more decoded frames per thread
 TONEMAP_MB = 30                   # float buffers of the tone-map chain (it runs after the scale-down)
+PLACEBO_MB_PER_MPIXEL = 61.5      # the libplacebo chain on the software Vulkan device replaces TONEMAP_MB. Measured
+                                  # with start-up and without a decoder: one 2160p frame (8.3 Mpixel) peaked near 598
+                                  # MB, one 1080p frame 196; less the 90 of BASE_MB that is 508 and 106, about 61 and 51
+                                  # per Mpixel (shortcut: clips of several frames are not measured, they use the one-frame
+                                  # figure; measure a 3-frame 2160p pass and add a per-frame term if it grows)
 CLIP_MB = 25                      # an encode: encoder lookahead, overlay and frame-rate buffers
 DEINTERLACE_FRAMES = 3            # bwdif keeps the previous, current and next frame
 SAFETY = 1.2                      # the model is fitted to measurements; estimates must not fall below them
@@ -75,23 +80,32 @@ def frame_mb(width: int, height: int, ten_bit: bool) -> float:
     return width * height * 1.5 * (2 if ten_bit else 1) / 2**20
 
 
-def estimate_mb(f: MediaFacts, *, kind: str, threads: int) -> int:
+def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False) -> int:
     """Peak resident megabytes of one FFmpeg process for `f`, over-estimated on purpose. The one place that knows.
 
     `kind` is "still" (one frame), "crop" (one keyframe) or "clip" (an encode, either GIF pass). Bit depth is not
     in `MediaFacts`: every HDR and Dolby Vision class is 10-bit, and so are HEVC, AV1 and VP9 files that say SDR
     (most 2160p SDR remuxes are; a real 2160p SDR file peaked 30% above the 8-bit estimate).
+
+    `placebo` is true when the libplacebo filter is in the chain: it replaces the tone-map term. For a 2160p
+    10-bit file at 2 threads: (90 + 23.7 * (7.6 + 2.4 * 2) + 510) * 1.2 = 1074; real peak about 600 + 294 decoded.
+    A placebo job on a frame over BIG_FRAME_PIXELS is raised to the whole budget, so it runs alone: beside the
+    small-job reserve its real peak (892 + 167) would pass the 1024 MiB the container gate allows FFmpeg in total.
     """
     ten_bit = f.hdr != "SDR" or f.codec in TEN_BIT_LIKELY or _unknown_size(f)   # unknown: the largest class
     frame = frame_mb(*frame_size(f), ten_bit)
     total = BASE_MB + frame * (POOL_FRAMES + FRAMES_PER_THREAD * threads)
     if f.interlaced:
         total += DEINTERLACE_FRAMES * frame
-    if (f.hdr in chains.TONEMAPPED or f.hdr == "DV5") and kind != "crop":
-        total += TONEMAP_MB
+    in_chain = (f.hdr in chains.TONEMAPPED or f.hdr == "DV5") and kind != "crop"
+    if in_chain:
+        total += PLACEBO_MB_PER_MPIXEL * math.prod(frame_size(f)) / 1e6 if placebo else TONEMAP_MB
     if kind == "clip":
         total += CLIP_MB
-    return math.ceil(total * SAFETY)
+    got = math.ceil(total * SAFETY)
+    if placebo and in_chain and math.prod(frame_size(f)) > BIG_FRAME_PIXELS:
+        got = max(got, DEFAULT_BUDGET_MB)
+    return got
 
 
 # --- the budget --------------------------------------------------------------------------------------------------

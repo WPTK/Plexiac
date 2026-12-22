@@ -315,6 +315,10 @@ Open **Status** from the menu. What you see:
 - **Search** and **Pictures and clips**: *Ready*, or *Warming up* for a short while after start.
 - **Picture cache**: how much of its size limit is used, and how many pictures are kept. **Clear cache** empties it
   (safe; pictures are cut again when needed).
+- **Dolby colour**: which path pictures and clips of Dolby Vision profile 5 files take. *Vulkan tone mapping* means
+  the image has a software Vulkan device and the filter that handles these files runs. *Basic conversion, colours
+  may be off* means it does not, so these pictures are made without tone mapping and are labelled approximate. This
+  is decided once when Plexiac starts. The Vulkan path needs about 1 GB of memory at 2160p, so it runs mostly alone.
 - **Recent problems**: files that could not be read, and errors since start.
 
 ## 9. Troubleshooting

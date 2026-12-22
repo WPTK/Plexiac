@@ -498,3 +498,18 @@ class TestRender:
         with pytest.raises(FFmpegError):
             await clip.render_clip(ctx, item, 0, 2_000, fmt="gif")
         assert tmp_files(ctx) == []
+
+
+@pytest.mark.parametrize("build", [clip.mp4_cmd, clip.webp_cmd, clip.gif_palette_cmd])
+def test_a_placebo_clip_makes_its_own_vulkan_device_before_the_input(build) -> None:
+    dev = ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]
+    out = "o.png" if build is clip.gif_palette_cmd else "o.mp4"
+    on = build(facts(hdr="DV5"), 0, 3_000, out, **{**COMMON, "dv5_placebo": True})
+    assert any(on[i:i + 4] == dev for i in range(len(on))) and on.index("vulkan=vk") < on.index("-i")
+    off = build(facts(hdr="DV5"), 0, 3_000, out, **COMMON)
+    assert "vulkan=vk" not in off
+
+
+def test_the_second_gif_pass_makes_the_device_too() -> None:
+    cmd = clip.gif_render_cmd(facts(hdr="DV5"), 0, 3_000, "p.png", "o.gif", **{**COMMON, "dv5_placebo": True})
+    assert "vulkan=vk" in cmd and cmd.index("vulkan=vk") < cmd.index("-i")
