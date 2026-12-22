@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import shutil
 import socket
 import sys
@@ -124,6 +125,16 @@ def test_roll_up_repeats_are_merged():
                    "2\n00:00:02,970 --> 00:00:04,338\n>> Safety remains our number one\n\n"
                    "3\n00:00:04,339 --> 00:00:07,000\nthen the weather\n\n")
     assert merge_roll_up(b"") == b""
+
+
+def test_three_line_roll_up_repeats_are_merged():
+    """RU3: each cue shows the last three lines, so a cue repeats the TWO lines the cue before it ended with."""
+    def cue(n, *lines):
+        return f"{n}\n00:00:0{n},000 --> 00:00:0{n},900\n" + "\n".join(lines) + "\n\n"
+    srt = (cue(1, "ONE") + cue(2, "ONE", "TWO") + cue(3, "ONE", "TWO", "THREE") + cue(4, "TWO", "THREE", "FOUR")).encode()
+    text = merge_roll_up(srt).decode()
+    for word in ("ONE", "TWO", "THREE", "FOUR"):
+        assert text.count(word) == 1, text
 
 
 def test_a_line_that_is_said_again_later_is_kept():
@@ -306,7 +317,7 @@ class TestRealFfmpeg:
 
 @pytest.mark.ffmpeg
 class TestRealFfmpegRefusesPlaylists:
-    pytestmark = real
+    pytestmark = needs_ffmpeg
 
     @pytest.fixture
     def trap(self, tmp_path):
@@ -330,6 +341,8 @@ class TestRealFfmpegRefusesPlaylists:
         files = {
             "concat.mkv": f"ffconcat version 1.0\nfile '{secret.as_posix()}'\n",
             "concat_http.mkv": f"ffconcat version 1.0\nfile 'http://127.0.0.1:{port}/x.ts'\n",
+            # The one FFmpeg follows with no protection: a relative entry is read from the folder the opened name is in.
+            "concat_rel.mkv": "ffconcat version 1.0\nfile 'secret.m2v'\n",
             "list.m3u8": f"{head}file:///{secret.as_posix().lstrip('/')}\n#EXT-X-ENDLIST\n",
             "list_http.mp4": f"{head}http://127.0.0.1:{port}/x.ts\n#EXT-X-ENDLIST\n",
             "list.ts": f"{head}file:///{secret.as_posix().lstrip('/')}\n#EXT-X-ENDLIST\n",
@@ -339,9 +352,22 @@ class TestRealFfmpegRefusesPlaylists:
         yield tmp_path, hits
         sock.close()
 
-    @pytest.mark.parametrize("name,container", [("concat.mkv", "mkv"), ("concat_http.mkv", "mkv"), ("list.m3u8", "mkv"),
-                                                 ("list_http.mp4", "mp4"), ("list.ts", "ts")])
-    async def test_a_concat_script_or_playlist_renamed_to_a_video_is_refused(self, trap, name, container):
+    @pytest.fixture
+    def copies(self, trap, monkeypatch):
+        """The reader opens the media through a link in its own private folder. A relative entry in a script is read
+        from the folder the opened name is in, so the link is a copy and the file it names sits beside it: the same
+        bare names the reader uses, with the secret within reach."""
+        folder, _ = trap
+
+        def copy_instead(src, dst):
+            shutil.copy(src, dst)
+            shutil.copy(folder / "secret.m2v", Path(dst).parent / "secret.m2v")
+        monkeypatch.setattr(captions.os, "symlink", copy_instead)
+        return folder
+
+    @pytest.mark.parametrize("name,container", [("concat.mkv", "mkv"), ("concat_http.mkv", "mkv"), ("concat_rel.mkv", "mkv"),
+                                                 ("list.m3u8", "mkv"), ("list_http.mp4", "mp4"), ("list.ts", "ts")])
+    async def test_a_concat_script_or_playlist_renamed_to_a_video_is_refused(self, trap, copies, name, container):
         folder, hits = trap
         with pytest.raises(CaptionsError):
             out = await read_captions(None, folder / name, {"media": {"container": container, "height": 64}}, opts())
@@ -349,16 +375,42 @@ class TestRealFfmpegRefusesPlaylists:
         await asyncio.sleep(0.2)
         assert hits == [], "FFmpeg connected to the address named in the file"
 
-    async def test_the_quoted_whitelists_hold_on_their_own_when_the_demuxer_is_wrong(self, trap):
-        """Defence in depth: even a table entry that named a playlist demuxer would be held to the format whitelist."""
+    async def test_the_attack_file_is_followed_when_the_graph_is_not_protected(self, trap, copies, monkeypatch):
+        """The control: without the forced demuxer and the whitelists FFmpeg reads the file the script names. Without
+        this, the refusals above could be FFmpeg's own and prove nothing about the graph."""
+        folder, _ = trap
+        monkeypatch.setattr(captions, "filter_graph", lambda link, demuxer, threads: f"movie={link}:dec_threads=1[out0+subcc]")
+        out = await read_captions(None, folder / "concat_rel.mkv", {"media": {"container": "mkv", "height": 64}}, opts())
+        assert b"SECRET" in out
+
+    async def test_a_graph_without_the_forced_demuxer_and_the_whitelists_is_followed(self, trap, copies, monkeypatch):
+        """Made from what `filter_graph` returns, so a change to the builder that has the same effect shows here: the
+        same attack file is then followed."""
+        folder, _ = trap
+        real_graph = captions.filter_graph
+
+        def damaged(link, demuxer, threads):
+            graph = re.sub(r":format_opts='[^']*'", "", real_graph(link, demuxer, threads).replace(f":f={demuxer}", ""))
+            assert graph != real_graph(link, demuxer, threads)
+            return graph
+        monkeypatch.setattr(captions, "filter_graph", damaged)
+        try:
+            out = await read_captions(None, folder / "concat_rel.mkv", {"media": {"container": "mkv", "height": 64}}, opts())
+        except CaptionsError as err:
+            pytest.fail(f"the file was refused without the protection, so this graph proves nothing: {err}")
+        assert b"SECRET" in out
+
+    async def test_the_shipped_whitelists_hold_on_their_own_when_the_demuxer_is_wrong(self, trap):
+        """Defence in depth: the graph the builder returns, with only the forced demuxer swapped for a playlist one, is
+        still held to the format whitelist."""
         folder, _hits = trap
         link_folder = Path(tempfile.mkdtemp())
         try:
             (link_folder / "script.mkv").write_text("ffconcat version 1.0\nfile 'secret.m2v'\n")
             shutil.copy(folder / "secret.m2v", link_folder / "secret.m2v")      # the file the script names, next to it
-            os.symlink(link_folder / "script.mkv", link_folder / "cc1")
-            graph = ("movie=cc1:f=concat:dec_threads=1:"
-                     "format_opts='protocol_whitelist=file\\,pipe\\:format_whitelist=concat'[out0+subcc]")
+            shutil.copy(link_folder / "script.mkv", link_folder / "cc1")
+            graph = filter_graph("cc1", "matroska", 1).replace(":f=matroska:", ":f=concat:")
+            assert "f=concat" in graph and "format_whitelist=matroska" in graph
             cmd = runner.ffmpeg_argv(FFMPEG, ["-f", "lavfi", "-i", graph, "-map", "0:s:0", "-c:s", "text", "-f", "srt", "pipe:1"])
             proc = await asyncio.create_subprocess_exec(*cmd, cwd=link_folder, stdin=asyncio.subprocess.DEVNULL,
                                                         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)

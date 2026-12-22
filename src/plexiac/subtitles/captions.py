@@ -127,13 +127,14 @@ def merge_roll_up(srt: bytes) -> bytes:
     the end of the cue before it is dropped, and a cue left with nothing lengthens the one before it, so a person
     searching does not meet every line twice."""
     cues: list[list] = []
+    shown: list[str] = []               # the lines the cue before showed, as FFmpeg gave them (not what was kept)
     for block in srt.decode("utf-8", errors="replace").replace("\r\n", "\n").split("\n\n"):
         got = _lines(block)
         if got is None:
             continue
         start, end, lines = got
+        before, shown = shown, lines
         if cues:
-            before = cues[-1][2]
             shared = next((k for k in range(min(len(before), len(lines)), 0, -1) if before[-k:] == lines[:k]), 0)
             lines = lines[shared:]
             if not lines:
