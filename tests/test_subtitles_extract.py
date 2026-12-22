@@ -204,6 +204,29 @@ async def test_a_transport_stream_is_piped_and_fails_the_same_way_as_the_direct_
     assert piped == await _outcome(ts_clip, 0, False, monkeypatch) == "error"
 
 
+async def test_a_transport_stream_reaches_ffmpeg_whole_through_one_pipe(tmp_path: Path, monkeypatch):
+    # FFmpeg cannot write a text subtitle into MPEG-TS, so no real file can compare text. A stand-in process that
+    # copies standard input to standard output proves every byte of the stream is fed, in order, in one piped run.
+    ts = tmp_path / "long.ts"
+    ts.write_bytes(bytes(([0x47, *range(187)]) * 3) * (extract.PIECE // 188))   # several pieces, valid sync bytes
+    assert ts.stat().st_size > extract.PIECE
+    spawned = []
+    real = asyncio.create_subprocess_exec
+    copier = "import sys; sys.stdout.buffer.write(sys.stdin.buffer.read())"
+
+    async def spawn(*args, **kw):
+        spawned.append((list(args), kw.get("stdin")))
+        return await real(sys.executable, "-c", copier, **kw)
+
+    monkeypatch.setattr(extract.shutil, "which", lambda _: "ffmpeg")
+    monkeypatch.setattr(extract.asyncio, "create_subprocess_exec", spawn)
+    assert await extract_embedded(ts, 1, readrate=None, timeout_s=60) == ts.read_bytes()
+    assert len(spawned) == 1   # one run: the piped read worked, there was no fallback to the direct read
+    argv, stdin = spawned[0]
+    assert argv[argv.index("-f") + 1] == "mpegts" and "pipe:0" in argv and str(ts) not in argv
+    assert stdin == asyncio.subprocess.PIPE
+
+
 @pytest.mark.ffmpeg
 @needs_ffmpeg
 async def test_an_mp4_is_still_read_directly(tmp_path: Path, spy):
@@ -231,27 +254,30 @@ async def test_a_failed_piped_read_falls_back_to_the_direct_read(multi: Path, sp
     assert "pipe:0" in spy[0][0] and str(multi) in spy[1][0]
 
 
-async def test_the_piped_reader_is_never_reached_for_a_path_outside_the_media_folder(tmp_path, monkeypatch):
-    """The path guard is local_path (the crawler's one translation); a path it refuses never reaches the extractor."""
+async def test_the_one_caller_refuses_a_path_outside_the_media_folder_before_any_read(tmp_path):
+    """The path guard is local_path, the crawler's one translation; the extractor itself opens whatever it is given.
+    So this tests the caller: a path outside the media folder never reaches extract_embedded, piped or direct."""
     from types import SimpleNamespace
 
     from tests.test_crawler_support import FakeDeps
 
     from plexiac.crawler.worker import Crawler
     from plexiac.plex.sync import local_path
-    opened = []
-    real = extract._Source.__init__
-    monkeypatch.setattr(extract._Source, "__init__", lambda self, p: (opened.append(p), real(self, p))[1])
-    outside = tmp_path.parent / "outside.mkv"
+    reached = []
+
+    async def recorder(path, *args, **kw):
+        reached.append(path)
+        return b""
+
     deps = FakeDeps().deps()
     deps.local_path = local_path
-    deps.extract_embedded = extract_embedded
+    deps.extract_embedded = recorder
     crawler = Crawler(SimpleNamespace(media_root=tmp_path), lambda: None, lambda: None, deps=deps)
-    row = {"sub_detail": '{"track": {"index": 1}}', "media": json.dumps({"file": str(outside)}),
+    row = {"sub_detail": '{"track": {"index": 1}}', "media": json.dumps({"file": str(tmp_path.parent / "outside.mkv")}),
            "locations": "[]", "duration_ms": 1000}
     with pytest.raises(RuntimeError, match="outside"):
         await crawler._fetch("embedded", row, None, {"path_mappings": []})
-    assert opened == []
+    assert reached == []
 
 
 class _Handles:
