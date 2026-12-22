@@ -47,6 +47,7 @@ export function createPicture({ img, fail, retry, figure, href, onChange, onMiss
     } catch (error) {
       if (error.aborted || number !== latest) return;
       failed = number;
+      onMissing?.("");                                     // the note belonged to a picture this render did not replace
       fail.hidden = false;
       firstDone();
       settle(error);

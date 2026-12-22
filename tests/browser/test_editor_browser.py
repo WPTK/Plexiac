@@ -786,3 +786,21 @@ def test_without_script_the_page_shows_the_frame_and_one_line(browser, app_url):
         expect(page.locator(".lines")).to_be_hidden()
     finally:
         context.close()
+
+
+def test_the_missing_characters_note_is_cleared_when_a_render_fails(page_wide, app_url):
+    open_editor(page_wide, app_url)
+    note = page_wide.locator("#caption-missing")
+    page_wide.locator("#caption").fill("ok 漢")
+    expect(note).to_contain_text("漢")
+
+    def refuse(route):
+        route.fulfill(status=502, content_type="application/json",
+                      body='{"error": "The file for this title could not be read. Try again."}')
+
+    page_wide.route("**/api/meme", refuse)
+    page_wide.locator("#caption").fill("ok 漢字")
+    expect(page_wide.locator("#pic-fail")).to_be_visible()
+    expect(note).to_have_text("")
+    page_wide.unroute("**/api/meme")
+    forgive(page_wide, 502)
