@@ -64,6 +64,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 - Old results cannot be tapped while new ones load.
 - A refused setting puts the cursor on the field to fix.
 - A mistyped address shows the app's own message.
+- Stills and clips from MPEG transport stream (.ts) recordings could fail near the end, show a frame other than the one asked for, or come out empty.
 - The Start page no longer says reading is unfinished because titles wait for a reader that is switched off.
 - A search repeated just after items were removed or changed no longer answers from the previous result while the index reloads.
 - The GIF editor no longer replaces "Making GIF" or "Cancelled" with a late length announcement for screen readers.

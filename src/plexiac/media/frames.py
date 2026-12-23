@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,13 +12,16 @@ from plexiac.media import admission, chains, knobs, probe
 from plexiac.media.cache import Pins
 from plexiac.media.context import MediaContext
 from plexiac.media.flight import together
-from plexiac.media.runner import FFmpegError
+from plexiac.media.runner import FFmpegError, _redact
 from plexiac.models import MediaFacts
 
+log = logging.getLogger("plexiac.frames")
 APPROX_SUFFIX = ".approx.jpg"       # the cached file's name records that the colours are approximate
 THUMBNAIL_MAX_HEIGHT = 240          # a still this small or smaller never waits for black-bar detection (search page 180,
                                     # strip builder list 240); it keeps its exact frame
 PLACEBO_TIMEOUT_FACTOR = 3          # the software Vulkan path is slow; give it longer before falling back
+
+NO_FRAME = "received no packets"     # FFmpeg 7: the encoder was given no frame
 
 
 @dataclass(frozen=True)
@@ -78,23 +82,42 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
     with ctx.scratch() as work:
         out = work / "frame.jpg"
         modes = chains.render_modes(f.hdr, placebo)
+        # A transport stream is sought by its keyframes. A preview takes the quick seek first and pays for the lookup
+        # only when that gave no picture.
+        passes = [False, True] if chains.indexless(f) and not accurate else [accurate]
+        seek: chains.TsSeek | None = None
         for i, mode in enumerate(modes):
             out.unlink(missing_ok=True)
-            args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=accurate,
-                                    tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
-                                    no_tonemap=mode == "none")
             timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
             try:
                 weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
                                            placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
-                await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout)
+                tails: list[str] = []
+                for exact in passes:
+                    if exact and chains.indexless(f) and seek is None:
+                        seek = await probe.keyframe_before(ctx.runner, f, t_ms, timeout_s=plan.timeout_s)
+                    args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=exact,
+                                            tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
+                                            no_tonemap=mode == "none", seek=seek)
+                    try:
+                        await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
+                    except FFmpegError as e:
+                        # A seek that decodes nothing: newer FFmpeg fails here, older exits 0 with no file.
+                        if not (chains.indexless(f) and NO_FRAME in e.stderr_tail):
+                            raise
+                        tails.append(e.stderr_tail)
+                    if out.is_file():
+                        break
+                if not out.is_file():
+                    log.warning("FFmpeg wrote no picture: %s ... %s",
+                                " ".join(_redact(args)), (tails[-1] if tails else "").strip()[-300:])
             except FFmpegError:
                 if i < len(modes) - 1:
                     continue            # any failure of a special path: retry with the next, plainer chain
                 raise
             break
         if not out.is_file():
-            raise FFmpegError(0, "FFmpeg wrote no frame", [])
+            raise FFmpegError(0, "FFmpeg wrote no picture", _redact(args))
         approximate = f.hdr == "DV5" and mode != "placebo"
         return await asyncio.to_thread(ctx.cache.put, key, "still" if accurate else "preview", out,
                                        APPROX_SUFFIX if approximate else ".jpg")
@@ -106,7 +129,8 @@ async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, 
     t_ms = _clamp(f, t_ms)
     height = height or plan.still_height
     placebo = f.hdr == "DV5" and ctx.dv5_placebo
-    key = ctx.cache.key("frame-v1", f.fingerprint, t_ms, height, plan.crop, accurate, plan.tonemap, placebo)
+    key = ctx.cache.key("frame-v1", f.fingerprint, t_ms, height, plan.crop, accurate, plan.tonemap, placebo,
+                        *(["keyframe"] if chains.indexless(f) else []))   # pictures cached from the old seek are not reused
     if hold is not None:
         hold.reserve(key)               # before the lookup and the render: the entry is never unpinned and evictable
     try:
