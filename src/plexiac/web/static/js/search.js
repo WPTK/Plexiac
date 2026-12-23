@@ -49,7 +49,10 @@ const referrerIsStart = () => {
     return from.origin === home.origin && from.pathname === home.pathname && !from.search;
   } catch { return false; }
 };
-if (results() && location.search && history.state === null && referrerIsStart()) history.replaceState({ fromStart: true }, "");
+// A new tab has nothing below it, and a #fragment entry has this same search below it.
+if (results() && location.search && !location.hash && history.length > 1 && history.state === null && referrerIsStart()) {
+  history.replaceState({ fromStart: true }, "");
+}
 
 window.addEventListener("pageshow", () => { settled = true; });
 const kinds = new WeakMap();   // request config -> "typing" | "more" | "settled"
