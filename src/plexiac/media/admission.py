@@ -74,8 +74,10 @@ SELFTEST_MB = 300                 # the start-up self-test: a software Vulkan de
 # The optional readers (`Admission.beside`)
 AUDIO_MB = 110                    # FFmpeg decoding one audio stream: nothing but BASE_MB, times SAFETY
 SPEECH_MB = 300                   # the speech program; the container gate's limit for the reader (200 MiB measured)
-OCR_MB = 150                      # FFmpeg and Tesseract together; the container gate's limit (103 MiB measured)
-                                  # shortcut: measured on a 320x180 track; measure a 1080p and a 4K canvas and raise it
+# The picture reader: FFmpeg, Tesseract and the app's own growth together, on long tracks of two-line pictures, Latin and
+# Japanese, 1 and 2 threads. FFmpeg draws at the subtitle canvas, whatever the video's size.
+OCR_MB = 210                      # a canvas up to 1080p (175 MiB measured; 107 at 720 x 480)
+OCR_LARGE_MB = 540                # a larger one (450 MiB measured at 4096 x 2304, the largest the reader takes)
 
 
 UNKNOWN_SIZE = (3840, 2160)       # a probe that reports no frame size is assumed to be the largest class
