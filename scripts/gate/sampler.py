@@ -21,7 +21,7 @@ import sys
 import time
 
 CG = "/sys/fs/cgroup"
-OUT = "/tmp/gate-samples.jsonl"
+OUT = "/tmp/gate-samples.jsonl"  # noqa: S108 - a path inside the test container
 READER_PROGRAMS = ("tesseract", "whisper-cli")      # the process names (comm) of the picture and speech programs
 
 

@@ -775,11 +775,13 @@ async def test_a_pause_during_a_tick_is_not_overwritten_by_the_announcement(path
     async with running(crawler):
         await asyncio.wait_for(inside.wait(), 3)
         crawler.pause()
+        # every change is recorded: the wrong one lasts only until the claimed job is cancelled, too short to sample
+        seen, set_state = [], crawler._set
+        crawler._set = lambda state, reason: (seen.append(state), set_state(state, reason))
         release.set()
-        for _ in range(40):                  # the tick finishes within a few milliseconds
-            st = crawler.status()
-            assert st["state"] == "paused" and "Paused" in st["reason"]
-            await asyncio.sleep(0.01)
+        await until(lambda: "paused" in seen)       # the next tick: the one that was under way has ended
+        assert set(seen) == {"paused"}, seen
+        assert "Paused" in crawler.status()["reason"]
 
 
 async def test_pause_reason_survives_a_tick_and_resume_clears_it(path, con):

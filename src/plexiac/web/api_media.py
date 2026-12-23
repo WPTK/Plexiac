@@ -758,11 +758,16 @@ async def saved_file(request: Request, saved_id: Whole, download: bool = False) 
 @router.get("/api/saved/{saved_id}/thumb")
 async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
+
+    def find(con: sqlite3.Connection) -> Path | None:     # the file is looked for here, off the event loop
+        path = history.thumb(con, cfg, saved_id)
+        return path if path is not None and path.is_file() else None
+
     try:
-        path: Path | None = await _db(request, lambda con: history.thumb(con, cfg, saved_id))
+        path = await _db(request, find)
     except KeyError:
         return _fail(404, "That is no longer in Saved.", code="saved_gone")
-    if path is None or not path.is_file():
+    if path is None:
         return _fail(404, "That Saved entry has no frame.")
     return FileResponse(path, media_type=JPEG, headers={"Cache-Control": "private, max-age=86400"})
 
