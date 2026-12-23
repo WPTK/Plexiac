@@ -143,11 +143,13 @@ async def communicate_tail(proc: asyncio.subprocess.Process, data: bytes | None 
     tail: deque[int] = deque(maxlen=STDERR_KEEP)
 
     async def feed() -> None:
+        if proc.stdin is None:
+            return
         if data is not None:
             with contextlib.suppress(BrokenPipeError, ConnectionResetError):
                 proc.stdin.write(data)
                 await proc.stdin.drain()
-            proc.stdin.close()
+        proc.stdin.close()      # as communicate() does, with or without data
 
     async def drain() -> None:
         while chunk := await proc.stderr.read(65536):

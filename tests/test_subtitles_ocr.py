@@ -493,7 +493,7 @@ async def test_real_ffmpeg_gives_the_picture_cues_the_right_times_with_a_stand_i
 
 
 async def test_a_frame_larger_than_a_4k_picture_is_refused_before_it_is_read(monkeypatch):
-    proc = FakeFfmpeg([showinfo(0, "0", 3841, 2160)], b"")
+    proc = FakeFfmpeg([showinfo(0, "0", 4097, 2304)], b"")
     with pytest.raises(ExtractError, match="larger than"):
         await frames_from(monkeypatch, proc)
     assert proc.killed

@@ -114,7 +114,7 @@ start-up cost never lands on the minute-20 time.
 The three reader limits were tightened on 2026-12-22 from the first run in the container (picture 103 MiB, captions
 51.6 MiB, speech 200 MiB measured), to about 1.5x each. They describe the small fixtures: a picture track on a 1080p or
 4K canvas makes FFmpeg and Tesseract hold more, and that has not been measured. The picture reader itself refuses a
-canvas over 3840x2160 and holds at most 32 MiB of cropped pictures before reading them.
+canvas over 4096x2304 and holds at most 32 MiB of cropped pictures before reading them.
 
 The time budgets were calibrated on 2026-12-20 from four runs (two on a 4-core Linux box, two on the CI runner): each
 is about twice the slowest value seen, with a floor of 0.5 s (50 ms for the cached figure) for figures too small to

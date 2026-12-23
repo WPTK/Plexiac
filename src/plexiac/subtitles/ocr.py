@@ -33,7 +33,7 @@ from plexiac.subtitles.select import is_english_code
 
 BATCH = 40                       # crops per Tesseract process
 BATCH_BYTES = 32 * 2**20         # and no more crop pixels than this held at once (40 full 4K crops would be 330 MB)
-MAX_PIXELS = 3840 * 2160         # a subtitle canvas is as large as its video; anything bigger is not read
+MAX_PIXELS = 4096 * 2304         # a subtitle canvas is as large as its video; anything bigger is not read
 PAD = 12                         # white margin around a crop, pixels
 INK = 245                        # a pixel darker than this is part of a picture (the canvas is white after the graph)
 SMALL_FRAME = 720                # a canvas shorter than this (DVD) is enlarged 2x before reading
@@ -109,7 +109,7 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
         while (info := await infos.get()) is not None:
             pts, width, height = info
             if width * height > MAX_PIXELS:       # the size is the file's claim: check it before holding a frame that big
-                raise ExtractError(f"a subtitle picture of {width}x{height} is larger than a 4K picture")
+                raise ExtractError(f"a subtitle picture of {width}x{height} is larger than a 4K picture can be")
             try:
                 gray = await proc.stdout.readexactly(width * height)
             except asyncio.IncompleteReadError as exc:
