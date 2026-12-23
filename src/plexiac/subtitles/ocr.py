@@ -124,7 +124,8 @@ async def render_frames(argv: list[str]) -> AsyncGenerator[Frame, None]:
         pumping.cancel()
         if proc.returncode is None:
             proc.kill()
-        await proc.wait()
+        await asyncio.wait({pumping})
+        await proc.communicate()      # read what is left: before 3.13 `wait()` hangs on a pipe nobody empties
 
 
 async def run_tesseract(argv: list[str], threads: int) -> str:
@@ -272,8 +273,8 @@ async def read_pictures(deps: Any, path: Path, track: dict, opts: Any) -> bytes:
     if tesseract is None:
         raise ExtractError("tesseract was not found on PATH")
     async def read() -> bytes:       # one share for the two programs: FFmpeg waits on its pipe while Tesseract reads
-        return await read_track(path, int(track["index"]), opts, ffmpeg=ffmpeg, tesseract=tesseract,
-                                render=render_frames, recognise=run_tesseract)     # looked up now, so tests can replace them
+        async with asyncio.timeout(opts.timeout_s):      # per run: waiting for memory is not counted
+            return await read_track(path, int(track["index"]), opts, ffmpeg=ffmpeg, tesseract=tesseract,
+                                    render=render_frames, recognise=run_tesseract)     # looked up now, for the tests
 
-    async with asyncio.timeout(opts.timeout_s):
-        return await opts.room.beside(OCR_MB, read, opts.timeout_s)
+    return await opts.room.beside(OCR_MB, read)

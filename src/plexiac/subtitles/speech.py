@@ -133,19 +133,31 @@ def _tail(err: bytes, path: Path) -> str:
 async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run = run_process,
                      ffmpeg: str | None = None) -> bytes:
     """The speech of one audio stream as SRT bytes (empty when no speech was heard). Between pieces the pace is asked
-    again (`opts.now()`), so a stream that starts meanwhile slows the next piece at once. The whole read stops at
-    `opts.timeout_s` (TimeoutError)."""
+    again (`opts.now()`), so a stream that starts meanwhile slows the next piece at once. The programs together may run
+    for `opts.timeout_s` (TimeoutError); waiting for memory, and a run stopped to free it, are not counted."""
     ffmpeg = ffmpeg or shutil.which("ffmpeg")
     if ffmpeg is None:
         raise SpeechError("ffmpeg was not found on PATH")
-    deadline = time.monotonic() + opts.timeout_s
+    left = opts.timeout_s
+
+    async def child(weight_mb: int, argv: list[str], stdin: bytes | None) -> tuple[int, bytes, bytes]:
+        nonlocal left
+
+        async def once() -> tuple[tuple[int, bytes, bytes], float]:
+            if left <= 0:
+                raise TimeoutError("speech reading took too long")
+            began = time.monotonic()
+            return await run(argv, stdin, left), time.monotonic() - began
+
+        result, took = await opts.room.beside(weight_mb, once)
+        left -= took
+        return result
+
     cues: list[tuple[int, int, str]] = []
     start = 0
     while True:
         now = opts.now()
-        audio = audio_command(ffmpeg, path, audio_index, start, now.readrate)
-        code, pcm, err = await opts.room.beside(AUDIO_MB, lambda audio=audio: run(audio, None, _left(deadline)),
-                                                _left(deadline))
+        code, pcm, err = await child(AUDIO_MB, audio_command(ffmpeg, path, audio_index, start, now.readrate), None)
         if code != 0:
             raise SpeechError(f"ffmpeg exited with {code}: {_tail(err, path)}")
         samples = len(pcm) // 2
@@ -153,8 +165,7 @@ async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run =
             break
         argv, wav = speech_command(now.threads), wav_of(pcm)
         del pcm
-        code, out, err = await opts.room.beside(SPEECH_MB, lambda argv=argv, wav=wav: run(argv, wav, _left(deadline)),
-                                                _left(deadline))
+        code, out, err = await child(SPEECH_MB, argv, wav)
         del wav
         if code != 0:
             raise SpeechError(f"the speech program exited with {code}: {_tail(err, path)}")
@@ -167,13 +178,6 @@ async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run =
             break
         start += PIECE_S
     return to_srt(cues)
-
-
-def _left(deadline: float) -> float:
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise TimeoutError("speech reading took too long")
-    return left
 
 
 async def read_speech(deps: Any, path: Path, track: dict, opts: ReadOpts) -> bytes:

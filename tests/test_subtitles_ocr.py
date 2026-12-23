@@ -414,6 +414,11 @@ class FakeFfmpeg:
         self.killed = True
         self.returncode = -9
 
+    async def communicate(self) -> tuple[bytes, bytes]:
+        out, err = await self.stdout.read(), await self.stderr.read()
+        await self.wait()
+        return out, err
+
 
 def showinfo(pts: int, pts_time: str, w: int, h: int) -> str:
     return (f"[Parsed_showinfo_6 @ 0x55d] n:   0 pts: {pts:>7} pts_time:{pts_time} duration:      1 "

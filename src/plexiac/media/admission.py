@@ -14,8 +14,9 @@ It is admitted when the estimate fits in what is free and fewer than `max_jobs` 
 4. A job larger than the whole budget is clamped to the budget: it waits until nothing else runs and then runs alone: nothing, small jobs included, starts beside it.
    It is never rejected for its size.
 5. Background work (`beside`: the crawler's optional readers) borrows from the same budget. It takes no worker, stands
-   in no line and is lent memory only while no job waits. When the memory it holds is all that keeps the job at the head
-   of the line out, its work is stopped and started again later: a render never waits for a reader.
+   in no line and is lent memory only while no job waits. When the memory it holds is all that keeps out a waiting job that
+   could otherwise start (the head of the line, or one that may pass it), its work is stopped and started again later:
+   a render never waits for a reader.
 """
 from __future__ import annotations
 
@@ -160,6 +161,22 @@ class _Waiter:
     wake: asyncio.Event = field(default_factory=asyncio.Event)
 
 
+async def _end(task: asyncio.Future) -> None:
+    """Cancel `task` if it still runs, once, and wait until it has finished cleaning up. A cancellation of the caller
+    meanwhile is passed on afterwards: it must not cut the clean-up short."""
+    if task.done():
+        return
+    task.cancel()
+    cancelled: asyncio.CancelledError | None = None
+    while not task.done():
+        try:
+            await asyncio.wait([task])
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled is not None:
+        raise cancelled
+
+
 @dataclass(eq=False)
 class _Loan:
     weight: int
@@ -203,9 +220,11 @@ class Admission:
         self._settle_loans()
 
     def _settle_loans(self) -> None:
-        """Lend to background work while no job waits; call it in when only its memory keeps the head job out."""
+        """Lend to background work while no job waits; call it in when only its memory keeps a waiting job out."""
         if self._line:
-            if self._loans and self._fits(self._line[0], sum(loan.weight for loan in self._loans)):
+            lent = sum(loan.weight for loan in self._loans)
+            may_start = self._line if self._line[0].passed < MAX_PASSES else [self._line[0]]
+            if lent and any(self._fits(w, lent) for w in may_start):
                 for loan in self._loans:
                     loan.recall.set()
             return
@@ -224,37 +243,28 @@ class Admission:
             self._borrowers.remove(loan)
         self._pump()
 
-    async def beside[T](self, weight_mb: int, work: Callable[[], Awaitable[T]], wait_s: float) -> T:
+    async def beside[T](self, weight_mb: int, work: Callable[[], Awaitable[T]]) -> T:
         """Run background `work` holding `weight_mb` of the budget (rule 5). `work` must stop its child processes when
         it is cancelled. When a job needs the room it is cancelled, and called again from the start once there is
-        room. Raises TimeoutError when there was no room for `wait_s` seconds."""
+        room. Waiting has no limit and is never an error, so `work` times itself: neither the wait nor a run that was
+        stopped counts against a reader's time."""
         while True:
             loan = _Loan(max(1, min(int(weight_mb), self.budget_mb)))
             self._borrowers.append(loan)
             self._pump()
-            tasks: list[asyncio.Future] = []
             try:
-                try:
-                    await asyncio.wait_for(loan.granted.wait(), wait_s)
-                except TimeoutError:
-                    raise TimeoutError("there was no memory free for reading in time") from None
+                await loan.granted.wait()
                 task = asyncio.ensure_future(work())
                 recalled = asyncio.ensure_future(loan.recall.wait())
-                tasks = [task, recalled]
-                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
-                if not task.done():
-                    task.cancel()
-                    await asyncio.wait({task})
+                try:
+                    await asyncio.wait([task, recalled], return_when=asyncio.FIRST_COMPLETED)
+                finally:
+                    recalled.cancel()
+                    await _end(task)           # the child is gone before its memory is someone else's
                 if not task.cancelled():
                     return task.result()
             finally:
-                for t in tasks:
-                    t.cancel()
-                try:
-                    if tasks:
-                        await asyncio.wait(tasks)      # the child is gone before its memory is someone else's
-                finally:
-                    self._repay(loan)
+                self._repay(loan)
 
     def _admit(self) -> None:
         """Admit what can start now, in the order the rules give."""

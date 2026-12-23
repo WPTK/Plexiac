@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import os
 import secrets
 import shutil
@@ -154,7 +155,7 @@ async def read_captions(deps: Any, path: Path, track: dict, opts: ReadOpts) -> b
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise CaptionsError("ffmpeg was not found on PATH")
-    deadline = time.monotonic() + opts.timeout_s
+    left = opts.timeout_s          # FFmpeg's running time: waiting for memory and a stopped run are not counted
     folder = tempfile.mkdtemp(prefix="plexiac-cc-")         # private (owner only), never in or beside the media folder
     name = f"cc{secrets.token_hex(8)}"
     link = Path(folder) / name
@@ -164,11 +165,16 @@ async def read_captions(deps: Any, path: Path, track: dict, opts: ReadOpts) -> b
         except OSError as exc:
             raise CaptionsError(f"Could not open the file for reading captions: {exc.strerror or exc}") from exc
         while True:
-            async def read() -> bytes | None:       # the pace is asked when the child starts, after any wait
-                now = opts.now()
-                return await _run(build_command(ffmpeg, name, demuxer, now), folder, now, opts, deadline)
+            threads = opts.now().threads              # weighed and run with the same count
 
-            out = await opts.room.beside(captions_mb(opts.now().threads), read, deadline - time.monotonic())
+            async def read(threads: int = threads, left: float = left) -> tuple[bytes | None, float]:
+                began = time.monotonic()
+                now = dataclasses.replace(opts.now(), threads=threads)     # the rate is asked when the child starts
+                out = await _run(build_command(ffmpeg, name, demuxer, now), folder, now, opts, began + left)
+                return out, time.monotonic() - began
+
+            out, took = await opts.room.beside(captions_mb(threads), read)
+            left -= took
             if out is not None:
                 return merge_roll_up(out)
     finally:
