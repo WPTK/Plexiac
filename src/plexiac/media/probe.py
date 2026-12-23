@@ -167,7 +167,7 @@ def _walk(packets: list[dict], at: float, video_start: float | None, from_start:
 
 def _fingerprint(path: Path) -> str:
     st = os.stat(path)
-    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode(), usedforsecurity=False).hexdigest()[:16]
 
 
 def _row_key(fingerprint: str) -> str:

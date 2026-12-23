@@ -38,7 +38,7 @@ class _Transcript:
             return []   # an item that vanished or was re-indexed since the caller looked: nothing to place
         marks = ",".join("?" * len(wanted))
         rows = {r["seq"]: r for r in self.con.execute(
-            f"SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? AND seq IN ({marks})",
+            f"SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? AND seq IN ({marks})",  # noqa: S608 - only '?' marks are built into the text; values are bound
             (self.item_id, *wanted))}
         out = []
         for a, b in spans:

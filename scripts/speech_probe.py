@@ -26,7 +26,7 @@ UNKNOWN = b"\xff\xff\xff\xff"
 
 
 def show(title: str, argv: list[str], wav: bytes) -> None:
-    done = subprocess.run(argv, input=wav, capture_output=True, timeout=600, check=False)
+    done = subprocess.run(argv, input=wav, capture_output=True, timeout=600, check=False)  # noqa: S603 - argument list built by our own code, no shell
     print(f"--- {title}: exit {done.returncode}, {len(done.stdout)} bytes on standard output")
     print(done.stdout.decode("utf-8", "replace").strip()[:2000] or "(nothing)")
     print("    standard error, last lines:")
@@ -37,7 +37,7 @@ def show(title: str, argv: list[str], wav: bytes) -> None:
 def main(argv: list[str]) -> int:
     path, index = Path(argv[1]), int(argv[2]) if len(argv) > 2 else 0
     ffmpeg = shutil.which("ffmpeg")
-    audio = subprocess.run(speech.audio_command(ffmpeg, path, index, 0, None), capture_output=True, timeout=600, check=False)
+    audio = subprocess.run(speech.audio_command(ffmpeg, path, index, 0, None), capture_output=True, timeout=600, check=False)  # noqa: S603 - argument list built by our own code, no shell
     print(f"audio: exit {audio.returncode}, {len(audio.stdout)} bytes, {len(audio.stdout) / 2 / speech.SAMPLE_RATE:.1f} s")
     if audio.returncode != 0 or not audio.stdout:
         print("    " + audio.stderr.decode("utf-8", "replace").strip()[-600:])

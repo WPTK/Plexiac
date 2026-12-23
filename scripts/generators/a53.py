@@ -48,7 +48,7 @@ def user_data(pair: bytes) -> bytes:
 def make_captioned(ffmpeg: str, out: Path, script: dict[int, bytes], seconds: int = 4, size: str = "64x64") -> Path:
     """An MPEG-2 elementary stream (30 fps, no B frames, so decode order is display order) with `script` in it."""
     raw = out.with_suffix(".raw.m2v")
-    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30:duration={seconds}",
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=30:duration={seconds}",  # noqa: S603 - argument list built by our own code, no shell
                     "-c:v", "mpeg2video", "-bf", "0", "-g", "15", "-y", str(raw)], check=True)
     data = raw.read_bytes()
     picture, slice_ = b"\x00\x00\x01\x00", b"\x00\x00\x01\x01"
