@@ -31,8 +31,10 @@ app's open file count (`app_fds` in `scripts/gate/sampler.py`). The first fifth 
 | `fd_growth` | open files at the end exceed the second quarter's maximum plus 5 |
 | `healthy_at_end` | `/healthz` does not answer `200` |
 
-The slope limit is provisional (marked `shortcut:` in the script). Run three 20-minute soaks on a Docker host, set it to
-about twice the largest slope seen, and from then on only tighten it.
+The nightly run soaks for 60 minutes. One reading of memory every 30 seconds swings by about 20 MB, so a 20-minute run
+cannot tell the 24 MiB/h limit from noise (it failed about one night in seven on noise alone). The slope limit is
+provisional (marked `shortcut:` in the script). Run three 60-minute soaks on a Docker host, set it to about twice the
+largest slope seen, and from then on only tighten it.
 
 It writes `soak.json`, `soak.md` and `samples.csv` to OUT_DIR and appends the table to the job summary. Exit code 0 means
 every check held. The seed is printed; the same seed sends the same requests in the same order per worker.
