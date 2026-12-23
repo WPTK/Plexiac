@@ -26,7 +26,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
-from plexiac.media.admission import OCR_MB
+from plexiac.media.admission import OCR_LARGE_MB, OCR_MB
 from plexiac.media.chains import input_threads, output_threads
 from plexiac.media.runner import ffmpeg_argv, spawn_low_priority
 from plexiac.subtitles.extract import ExtractError
@@ -35,6 +35,7 @@ from plexiac.subtitles.select import is_english_code
 BATCH = 40                       # crops per Tesseract process
 BATCH_BYTES = 32 * 2**20         # and no more crop pixels than this held at once (40 full 4K crops would be 330 MB)
 MAX_PIXELS = 4096 * 2304         # a subtitle canvas is as large as its video; anything bigger is not read
+ORDINARY_PIXELS = 1920 * 1080    # a canvas up to this is read on the ordinary share of memory (`OCR_MB`)
 PAD = 12                         # white margin around a crop, pixels
 INK = 245                        # a pixel darker than this is part of a picture (the canvas is white after the graph)
 SMALL_FRAME = 720                # a canvas shorter than this (DVD) is enlarged 2x before reading
@@ -48,6 +49,10 @@ _SHOWINFO_FRAME = re.compile(r"\bn:\s*\d+\s+pts:\s*(-?\d+)\b.*?\bs:(\d+)x(\d+)")
 _SHOWINFO_BASE = re.compile(r"\bconfig in time_base:\s*(\d+)/(\d+)")
 # A lone pipe where a capital I belongs ("| gotta go", "| can't"): three of the three mistakes measured on a DVD sample.
 _LONE_PIPE = re.compile(r"(?<!\S)\|(?=$|\s|['’])")
+
+
+class _LargeCanvas(Exception):
+    """The track's canvas needs the large share of memory: the read starts again holding it."""
 
 
 @dataclass(frozen=True)
@@ -211,7 +216,7 @@ async def _recognise_batch(crops: list[np.ndarray], tesseract: str, recognise: R
 
 async def read_track(path: Path, stream_index: int, opts: Any, *, ffmpeg: str, tesseract: str,
                      render: Render = render_frames, recognise: Recognise = run_tesseract,
-                     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+                     sleep: Callable[[float], Awaitable[None]] = asyncio.sleep, max_pixels: int = MAX_PIXELS,
                      clock: Callable[[], float] = time.monotonic) -> bytes:
     """The track as SRT bytes. Between batches it asks `opts.now()` what it may use: the threads for Tesseract follow
     the answer at once, and a slower read rate is kept by waiting, so the demuxer stalls on the pipe.
@@ -241,6 +246,8 @@ async def read_track(path: Path, stream_index: int, opts: Any, *, ffmpeg: str, t
     last = b""
     async with contextlib.aclosing(render(argv)) as frames:     # closed here, so a cancelled read takes FFmpeg with it
         async for frame in frames:
+            if frame.width * frame.height > max_pixels:
+                raise _LargeCanvas
             if frame.gray == last:
                 continue                 # FFmpeg repeats the picture on screen one tick before it changes: not a new cue
             last = frame.gray
@@ -272,9 +279,14 @@ async def read_pictures(deps: Any, path: Path, track: dict, opts: Any) -> bytes:
         raise ExtractError("ffmpeg was not found on PATH")
     if tesseract is None:
         raise ExtractError("tesseract was not found on PATH")
-    async def read() -> bytes:       # one share for the two programs: FFmpeg waits on its pipe while Tesseract reads
+    async def read(max_pixels: int) -> bytes:    # one share for the two programs: FFmpeg waits while Tesseract reads
         async with asyncio.timeout(opts.timeout_s):      # per run: waiting for memory is not counted
             return await read_track(path, int(track["index"]), opts, ffmpeg=ffmpeg, tesseract=tesseract,
-                                    render=render_frames, recognise=run_tesseract)     # looked up now, for the tests
+                                    render=render_frames, recognise=run_tesseract,     # looked up now, for the tests
+                                    max_pixels=max_pixels)
 
-    return await opts.beside(OCR_MB, read)
+    # The canvas is known only from the first picture: a large one is dropped there and read again on the large share.
+    try:
+        return await opts.beside(OCR_MB, lambda: read(ORDINARY_PIXELS))
+    except _LargeCanvas:
+        return await opts.beside(OCR_LARGE_MB, lambda: read(MAX_PIXELS))

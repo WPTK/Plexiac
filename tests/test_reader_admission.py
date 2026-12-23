@@ -5,6 +5,8 @@ import asyncio
 import time
 from pathlib import Path
 
+import pytest
+
 from plexiac.config import Config
 from plexiac.crawler.readers import ReadNow, ReadOpts
 from plexiac.media import admission
@@ -304,3 +306,19 @@ async def test_the_app_gives_the_crawler_the_same_budget_as_the_renders(tmp_path
     app = create_app(cfg)
     async with app.router.lifespan_context(app):
         assert app.state.crawler.room is app.state.media.runner.admission
+
+
+@pytest.mark.parametrize(("width", "height", "measured_mb"), [(1920, 1080, 175), (3840, 2160, 436)])
+async def test_the_picture_reader_holds_what_its_canvas_takes(monkeypatch, width, height, measured_mb):
+    """`measured_mb` is the most a long track of that canvas held (FFmpeg, Tesseract and the app's growth together)."""
+    room = Admission(1100, 2)
+    held = []
+
+    async def render(argv):
+        held.append(room.used_mb)          # what is lent when the picture reaches the reader is the last entry
+        yield ocr.Frame(1_000_000, width, height, bytes([255]) * (width * height))
+    monkeypatch.setattr(ocr, "render_frames", render)
+    monkeypatch.setattr(ocr.shutil, "which", lambda name: name)
+    await ocr.read_pictures(None, Path("/m/a.mkv"), {"index": 2, "language": "eng"}, opts(room))
+    assert held[-1] >= measured_mb and room.used_mb == 0
+    assert height > 1080 or held == [admission.OCR_MB]      # an ordinary track is not read twice, nor lent the large share
