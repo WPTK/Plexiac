@@ -15,6 +15,10 @@ if (new URLSearchParams(location.search).has("deleted")) {
   clean.searchParams.delete("deleted");
   history.replaceState(history.state, "", clean);
 }
+// A page restored from the back-forward cache keeps its elements: the word about a removal is not true twice.
+window.addEventListener("pageshow", (event) => {
+  if (event.persisted) document.querySelector("main > .note")?.remove();
+});
 
 // The arrow on the page of one piece is a link to Saved. When Saved is the entry just behind, going back to it keeps the
 // loads "Show more" added and the place in the list; the link would draw the first load again, from the top. Saved sends a

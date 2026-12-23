@@ -1,5 +1,5 @@
 <section id="sec-readers" aria-labelledby="h-readers"{% if s.saved %} data-announce="{{ s.saved }}"{% endif %}>
-  <h2 id="h-readers">More ways to read</h2>
+  <div class="head"><h2 id="h-readers">More ways to read</h2>{% if s.saved %}<p class="note">{{ s.saved }}</p>{% endif %}</div>
   {% if s.error %}<p class="problem" role="alert">{{ s.error }}</p>{% endif %}
   <form method="post" action="{{ url('/settings/readers') }}" hx-post="{{ url('/settings/readers') }}" hx-trigger="change" hx-target="#sec-readers" hx-swap="outerHTML">
     <ul class="picks sw-list">

@@ -76,7 +76,8 @@ async def saved_page(request: Request, before: Whole | None = None, page: Whole 
     to it draws all N again (a cursor address would draw the last load alone)."""
     loads = 1 if before is not None else min(max(page, 1), MAX_THROUGH_PAGES)
     entries, more = await run_in_threadpool(_saved_page, request, before, loads)
-    return render(request, "saved.html", title="Saved", nav="saved", entries=entries, more=more, loads=loads)
+    return render(request, "saved.html", title="Saved", nav="saved", entries=entries, more=more, loads=loads,
+                  removed="deleted" in request.query_params)
 
 
 def _saved_one(request: Request, saved_id: int) -> dict | None:

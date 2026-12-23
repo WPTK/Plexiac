@@ -14,6 +14,7 @@ from plexiac import demo
 from plexiac.plex import connection
 from plexiac.web.themes import THEMES
 
+from . import reach
 from .conftest import PAGES, PHONE, WIDE, serve
 
 pytestmark = pytest.mark.browser
@@ -105,6 +106,8 @@ def test_a_storage_choice_saves_when_made_and_is_announced(page_phone, scratch_a
         page.locator("#size-10000").click()
     expect(page.locator("#size-10000")).to_have_attribute("aria-pressed", "true")
     expect(page.locator("#live")).to_have_text("Storage saved.")
+    expect(page.locator("#sec-storage .note")).to_have_text("Storage saved.")     # the same words, seen as well as heard
+    assert not reach.seen(page, ["#size-5000", "#size-10000", "#sec-storage .note"]), "every size is still on screen and on top"
     assert page.url.endswith("/settings")                      # swapped in place, no page load
     page.reload()
     expect(page.locator("#size-10000")).to_have_attribute("aria-pressed", "true")
@@ -130,6 +133,50 @@ def test_reading_pace_and_a_library_switch_save_when_made(page_phone, scratch_ap
     expect(page.locator("#pace-normal")).to_have_attribute("aria-pressed", "true")
     page.locator("#sec-libraries input[role=switch]").first.click()
     expect(page.locator("#live")).to_have_text("Libraries saved.")
+
+
+def test_the_reader_switches_show_the_words_they_say(page_phone, scratch_app_url, monkeypatch):
+    from plexiac.crawler import readers
+    monkeypatch.setitem(readers.READERS, "ocr", readers.read_embedded)
+    page = page_phone
+    page.goto(scratch_app_url + "/settings")
+    switch = page.locator("#rd-ocr")
+    switch.click()
+    expect(page.locator("#live")).to_have_text("Choices saved.")
+    expect(page.locator("#sec-readers .note")).to_have_text("Choices saved.")
+    switch.click()                                              # leave the shared server as found
+    expect(switch).not_to_be_checked()
+    expect(page.locator("#sec-readers .note")).to_have_text("Choices saved.")
+
+
+@pytest.mark.parametrize("section, control", [("storage", "#size-5000"), ("reading", "#pace-gentle"),
+                                              ("libraries", "#sec-libraries input[role=switch]"), ("readers", "#rd-ocr"),
+                                              ("languages", "#lang-es")])
+def test_a_save_that_fails_does_not_keep_the_word_from_the_save_before(page_phone, scratch_app_url, monkeypatch, section, control):
+    from plexiac.crawler import readers
+    monkeypatch.setitem(readers.READERS, "ocr", readers.read_embedded)
+    page = page_phone
+    page.goto(scratch_app_url + "/settings")
+    if section == "languages":
+        page.locator("#lang-summary").click()                   # the switches are folded away until asked for
+    pick = page.locator(control).first
+    note = page.locator(f"#sec-{section} .note")
+    with page.expect_response(lambda r: r.url.endswith(f"/settings/{section}")):
+        pick.click()
+    expect(note).to_be_visible()
+    page.route(f"**/settings/{section}", lambda route: route.abort())
+    with page.expect_event("requestfailed"):
+        pick.click()
+    expect(note).to_have_count(0)
+    assert all("htmx:" in p or "ERR_FAILED" in p for p in page.guard.problems), page.guard.problems
+    page.guard.problems.clear()                                   # the refused request is the point of this test
+    page.unroute(f"**/settings/{section}")                        # then leave the shared server as found
+    page.reload()
+    if section == "languages":
+        page.locator("#lang-summary").click()
+    if section != "storage":
+        with page.expect_response(lambda r: r.url.endswith(f"/settings/{section}")):
+            page.locator("#pace-normal" if section == "reading" else control).first.click()
 
 
 def test_a_look_is_worn_at_once_and_kept_for_every_visit(page_wide, scratch_app_url):
@@ -555,6 +602,7 @@ def test_a_language_is_chosen_and_the_list_stays_open(page_phone, scratch_app_ur
     expect(page.locator("#live")).to_have_text("Languages saved.")
     expect(page.locator("#lang-es")).to_be_checked()
     expect(page.locator("#lang-summary")).to_have_text("English, Spanish")
+    expect(page.locator("#sec-languages .note")).to_have_text("Languages saved.")
     page.locator("#lang-es").click()
     expect(page.locator("#lang-summary")).to_have_text("English")
 

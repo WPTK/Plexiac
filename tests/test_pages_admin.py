@@ -736,8 +736,10 @@ async def test_reading_subtitles_is_gentle_normal_or_fast(site):
     assert settings.get(con, "reading_pace") == "fast"
     page = await site.get(r.headers["location"].split("#")[0])
     assert re.search(r'id="pace-fast"[^>]*aria-pressed="true"', page.text) and "Reading pace saved." in page.text
+    assert page.text.count('<p class="note">Reading pace saved.</p>') == 1        # said once, beside the heading it belongs to
     htmx = await site.post("/settings/reading", data={"pace": "gentle"}, headers={"hx-request": "true"})
     assert 'data-announce="Reading pace saved."' in htmx.text and re.search(r'id="pace-gentle"[^>]*aria-pressed="true"', htmx.text)
+    assert '<p class="note">Reading pace saved.</p>' in htmx.text
     assert "<html" not in htmx.text and settings.get(con, "reading_pace") == "gentle"
 
 
@@ -796,6 +798,9 @@ async def test_a_change_made_by_htmx_returns_its_section_and_is_announced(site):
     assert 'data-announce="Storage saved."' in r.text and re.search(r'id="size-5000"[^>]*aria-pressed="true"', r.text)
     r = await site.post("/settings/look", data={"theme": "mint"}, headers={"hx-request": "true"})
     assert 'data-announce="Look saved."' in r.text and "<html" not in r.text
+    assert 'class="note"' not in r.text          # the new look is on screen at once, so it needs no line; it is still spoken
+    page = await site.get((await site.post("/settings/look", data={"theme": "cobalt"})).headers["location"].split("#")[0])
+    assert 'class="note"' not in page.text and 'data-announce="Look saved."' in page.text
 
 
 async def test_libraries_switch_when_changed(site):
@@ -1025,7 +1030,7 @@ async def test_a_reader_this_version_has_can_be_switched_on_and_the_waiting_coun
     assert not re.search(r'id="rd-ocr"[^>]*disabled', section) and re.search(r'id="rd-captions"[^>]*disabled', section)
     assert "3 titles waiting" in section and "1 title waiting" in section
     r = await site.post("/settings/readers", data={"ocr": "1"}, headers={"hx-request": "true"})
-    assert r.status_code == 200 and "Choices saved." in r.text and "problem" not in r.text
+    assert r.status_code == 200 and '<p class="note">Choices saved.</p>' in r.text and "problem" not in r.text
     assert settings.get(con, "read_pictures") is True and settings.get(con, "read_captions") is False
     assert re.search(r'id="rd-ocr"[^>]*checked', _readers_html(r.text))
     status = clean(await site.get("/status"))                 # a finished library is not made to look unfinished
@@ -1043,3 +1048,8 @@ async def test_switching_off_needs_no_reader_and_a_forged_switch_on_is_refused_p
     assert api.status_code == 422 and api.json()["code"] == "invalid_value"
     assert (await site.put("/api/settings", json={"read_captions": False})).status_code == 200
     assert (await site.put("/api/settings", json={"read_captions": "yes"})).status_code in (400, 422)
+
+
+async def test_a_saved_language_choice_says_so_beside_its_heading(site):
+    r = await site.post("/settings/languages", data={"lang_en": "1", "lang_es": "1"}, headers={"hx-request": "true"})
+    assert r.status_code == 200 and '<p class="note">Languages saved.</p>' in r.text
