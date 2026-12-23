@@ -97,7 +97,7 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                         seek = await probe.keyframe_before(ctx.runner, f, t_ms, timeout_s=plan.timeout_s)
 
                     async def decode(hw: str | None, *, mode: str = mode, exact: bool = exact,
-                                     seek: chains.TsSeek | None = seek, timeout: float = timeout,
+                                     seek: chains.TsSeek | None = seek, limit_s: float = timeout,
                                      tails: list[str] = tails) -> None:
                         nonlocal args
                         out.unlink(missing_ok=True)
@@ -108,7 +108,7 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                         weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
                                                        placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"),
                                                        hw=bool(chains.hw_input_args(f, hw)))
-                        await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
+                        await ctx.runner.run(args, weight_mb=weight, timeout_s=limit_s, on_stderr=tails.append)
 
                     try:
                         await ctx.hw.run(f, decode)

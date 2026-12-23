@@ -198,7 +198,7 @@ def still_cmd(f, t_ms, out: str, *, height, crop, accurate=True, tonemap="hable"
   come back to system memory, so the filters do not change. `context.HwDecode.run` repeats a failed attempt without the
   device and switches it off after three failures in a row; FFmpeg itself falls back to software decoding when the chip
   refuses a format, and the command then succeeds. The pictures are the same up to decoder rounding, so the cache key
-  does not say which decoded them. `admission.HW_MB` is the driver's share of the memory estimate.
+  does not say which decoded them. `admission.HW_MB_PER_MPIXEL` is the driver's share of the memory estimate.
 - The functions are pure: same inputs, same argument list. Table-test them.
 
 ## `media/cache.py` : bounded disk cache

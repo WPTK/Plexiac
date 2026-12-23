@@ -140,3 +140,4 @@ def test_the_estimate_counts_the_driver() -> None:
     for kind in ("still", "clip"):
         plain = admission.estimate_mb(f, kind=kind, threads=4)
         assert admission.estimate_mb(f, kind=kind, threads=4, hw=True) > plain
+    assert admission.estimate_mb(f, kind="still", threads=4, hw=True) <= admission.SMALL_JOB_MB   # still a small job

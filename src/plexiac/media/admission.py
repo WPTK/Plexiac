@@ -55,6 +55,10 @@ X264_COVERED_PIXELS = 480 * 270   # covers up to here. Measured, 1080p portrait 
 X264_MAX_THREADS = 4              # the MP4 encoder's own limit, whatever the setting. Uncapped, frame threads at output size
                                   # outran the estimate: 458 MB against 433 at 8 threads, 616 against 502 at 16. Capped:
                                   # 418 and 477 (the decoder and filters still use the set count, which the estimate has)
+HW_MB_PER_MPIXEL = 10             # the VA-API driver and its surfaces, which the container is charged for. Measured on an
+                                  # Intel chip, peak of the whole container against the processor path: +72 to +75 MB at
+                                  # 2160p (8.3 Mpixel), +5 to +14 at 1080p. On top of the processor's figure, which stays,
+                                  # because FFmpeg decodes in software when the chip refuses the format
 DEINTERLACE_FRAMES = 3            # bwdif keeps the previous, current and next frame
 SAFETY = 1.2                      # the model is fitted to measurements; estimates must not fall below them
 BIG_FRAME_PIXELS = 2_500_000      # above this (more than 1440p) decoder threads are capped
@@ -91,7 +95,7 @@ def frame_mb(width: int, height: int, ten_bit: bool) -> float:
 
 
 def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False, layers: int = 0,
-                layer_pixels: int = 0, mp4_pixels: int = 0) -> int:
+                layer_pixels: int = 0, mp4_pixels: int = 0, hw: bool = False) -> int:
     """Peak resident megabytes of one FFmpeg process for `f`, over-estimated on purpose. The one place that knows.
 
     `kind` is "still" (one frame), "crop" (one keyframe) or "clip" (an encode, either GIF pass). Bit depth is not
@@ -103,6 +107,8 @@ def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False
     layers of 720 x 1280 the term is 122 MB before the safety factor.
 
     `mp4_pixels` is the output size of an MP4 (x264) encode, 0 for everything else.
+
+    `hw` is true when the command asks for hardware decoding.
 
     `placebo` is true when the libplacebo filter is in the chain: it replaces the tone-map term. For a 2160p
     10-bit file at 2 threads: (90 + 23.7 * (7.6 + 2.4 * 2) + 510) * 1.2 = 1074; real peak about 600 + 294 decoded.
@@ -120,6 +126,8 @@ def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False
     if kind == "clip":
         total += CLIP_MB + CAPTION_LAYER_MB_PER_MPIXEL * layers * layer_pixels / 1e6
         total += X264_MB_PER_MPIXEL * max(0, mp4_pixels - X264_COVERED_PIXELS) / 1e6
+    if hw:
+        total += HW_MB_PER_MPIXEL * math.prod(frame_size(f)) / 1e6
     got = math.ceil(total * SAFETY)
     if placebo and in_chain and math.prod(frame_size(f)) > BIG_FRAME_PIXELS:
         got = max(got, DEFAULT_BUDGET_MB)
