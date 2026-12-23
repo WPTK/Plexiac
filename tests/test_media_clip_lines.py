@@ -383,32 +383,40 @@ class TestRoute:
         assert "offset_ms" not in json.loads(con.execute("SELECT params FROM saved").fetchone()["params"])
         assert seen[0].start_ms == 500                   # the first cue's time under the recorded offset, 0
 
-    async def test_a_portrait_mp4_is_admitted_for_at_least_what_it_takes(self, env, sources, monkeypatch) -> None:
-        """1080 x 1920 to 720 x 1280: MP4 peaked at 349 MB at 2 threads and 388 at 4 in the shipped image."""
+    @pytest.mark.parametrize(("threads", "measured"), [(4, 388), (8, 418), (16, 477)])
+    async def test_a_portrait_mp4_is_admitted_for_at_least_what_it_takes(self, env, sources, monkeypatch, threads,
+                                                                         measured) -> None:
+        """1080 x 1920 to 720 x 1280 in the shipped image, x264 held at 4 threads whatever the setting (uncapped it
+        took 458 MB at 8 and 616 at 16, more than the estimate)."""
         import json
         import subprocess
 
+        from plexiac import settings
         from plexiac.media.runner import Runner
 
         client, _, con = env
+        settings.set(con, "ffmpeg_threads", threads)
         src = sources["plain"].parent / "portrait.mp4"      # inside the media root
         subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=24:duration=2",
                         "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)], check=True)
         item = con.execute("INSERT INTO item(rating_key, library_id, kind, title, duration_ms, media) VALUES "
                            "('tall', 1, 'movie', 'Tall', 2000, ?)", (json.dumps({"file": str(src)}),)).lastrowid
         weights: list[int] = []
+        encoder: list[int] = []
         real = Runner.run
 
         async def record(self, args, **kwargs):
             if "libx264" in args:
                 weights.append(kwargs["weight_mb"])
+                encoder.append(int(args[len(args) - 1 - args[::-1].index("-threads") + 1]))
             return await real(self, args, **kwargs)
 
         monkeypatch.setattr(Runner, "run", record)
         r = await client.post("/api/clip", json={"item": item, "start": 0, "end": 1000, "format": "mp4",
                                                  "preset": "full"})
         assert r.status_code == 200, r.text
-        assert weights and min(weights) >= 388, weights
+        assert weights and min(weights) >= measured, weights
+        assert max(encoder) <= 4, encoder
 
     @staticmethod
     async def followed_lines(env, monkeypatch, cues, start, end) -> list[tuple[int, int, str]]:

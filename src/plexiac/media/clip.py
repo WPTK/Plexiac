@@ -174,7 +174,8 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
            "-c:v", "libx264", "-preset", "medium", "-crf", "23"]
     if maxrate_kbps:
         cmd += ["-maxrate", f"{maxrate_kbps}k", "-bufsize", f"{2 * maxrate_kbps}k"]
-    return [*cmd, "-pix_fmt", "yuv420p", "-movflags", "+faststart", *chains.output_threads(threads), "-y", out]
+    return [*cmd, "-pix_fmt", "yuv420p", "-movflags", "+faststart",
+            *chains.output_threads(threads, encoder=min(threads, admission.X264_MAX_THREADS)), "-y", out]
 
 
 def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,

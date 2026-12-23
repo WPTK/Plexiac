@@ -88,10 +88,10 @@ def input_threads(n: int) -> list[str]:
     return ["-threads", str(n)]
 
 
-def output_threads(n: int) -> list[str]:
+def output_threads(n: int, *, encoder: int | None = None) -> list[str]:
     """Encoder and filter thread counts of one output, written just before its name: one number per process, so a
-    render uses the same few threads on a small machine and a large one."""
-    return ["-threads", str(n), "-filter_threads", str(n), "-filter_complex_threads", str(n)]
+    render uses the same few threads on a small machine and a large one. `encoder` overrides the encoder's count."""
+    return ["-threads", str(encoder or n), "-filter_threads", str(n), "-filter_complex_threads", str(n)]
 
 
 def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: str | None, accurate: bool = True,

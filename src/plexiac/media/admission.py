@@ -52,6 +52,9 @@ CLIP_MB = 25                      # an encode: encoder lookahead, overlay and fr
 X264_MB_PER_MPIXEL = 210          # MP4 only: x264 holds its lookahead and thread frames at output size, which CLIP_MB
 X264_COVERED_PIXELS = 480 * 270   # covers up to here. Measured, 1080p portrait to 720 x 1280: 349 MB at 2 threads and
                                   # 388 at 4; GIF and WebP of the same clip stay under 170
+X264_MAX_THREADS = 4              # the MP4 encoder's own limit, whatever the setting. Uncapped, frame threads at output size
+                                  # outran the estimate: 458 MB against 433 at 8 threads, 616 against 502 at 16. Capped:
+                                  # 418 and 477 (the decoder and filters still use the set count, which the estimate has)
 DEINTERLACE_FRAMES = 3            # bwdif keeps the previous, current and next frame
 SAFETY = 1.2                      # the model is fitted to measurements; estimates must not fall below them
 BIG_FRAME_PIXELS = 2_500_000      # above this (more than 1440p) decoder threads are capped
