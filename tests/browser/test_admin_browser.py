@@ -475,7 +475,7 @@ def test_a_refused_server_address_puts_focus_on_the_field(page_phone, app_url):
     with page.expect_navigation():
         page.locator("form[action$='/setup/connect/manual'] button[type=submit]").click()
     expect(page.locator("#m-url-err")).to_be_visible()
-    assert page.evaluate("document.activeElement.id") == "m-url"
+    expect(page.locator("#m-url")).to_be_focused()
 
 
 def _focused_field_is_clear_of_the_bar(page, error: str) -> None:
@@ -500,7 +500,7 @@ def test_the_refused_connect_field_with_focus_is_not_under_the_bar(page_phone, a
     with page.expect_navigation():
         page.locator("form[action$='/setup/connect/manual'] button[type=submit]").click()
     expect(page.locator("#m-url-err")).to_be_visible()
-    assert page.evaluate("document.activeElement.id") == "m-url"
+    expect(page.locator("#m-url")).to_be_focused()
     _focused_field_is_clear_of_the_bar(page, "#m-url-err")
 
 
@@ -511,7 +511,7 @@ def test_the_refused_web_address_field_with_focus_is_not_under_the_bar(page_phon
     with page.expect_navigation():
         page.locator("button.btn.main").click()
     expect(page.locator("#l-public_url-err")).to_be_visible()
-    assert page.evaluate("document.activeElement.id") == "l-public_url"
+    expect(page.locator("#l-public_url")).to_be_focused()
     _focused_field_is_clear_of_the_bar(page, "#l-public_url-err")
 
 
