@@ -655,7 +655,7 @@ async def test_the_details_hold_the_cache_the_saved_store_the_workers_and_the_ve
     class Runner:
         def stats(self):
             return {"running": 2, "waiting": 4}
-    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner())
+    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner(), hw=HwDecode())
     add_job_item(site.app.state.con, add_library(site.app.state.con), "Waiting", lane=None, state="pending")
     try:
         details = (await site.get("/status/details")).text
