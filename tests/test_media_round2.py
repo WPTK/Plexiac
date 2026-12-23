@@ -218,6 +218,20 @@ def test_releasing_many_keys_while_another_stays_pinned_starts_no_sweep(tmp_path
     assert cache.stats()["sweeps"] == 1
 
 
+def test_a_sweep_that_fails_is_logged(tmp_path: Path, monkeypatch, caplog) -> None:
+    db.open_database(tmp_path / "plexiac.db").close()
+    cache = DiskCache(lambda: db.connect(tmp_path / "plexiac.db"), tmp_path / "cache", -1)      # always over its cap
+
+    def broken() -> None:
+        raise OSError("disk trouble")
+
+    monkeypatch.setattr(cache, "evict", broken)
+    cache.reserve("k")
+    cache.unpin("k")
+    cache._sweep.join(10)
+    assert "cache sweep failed" in caplog.text and "disk trouble" in caplog.text
+
+
 # --- M2: a hit is a hit only when this request's own touch matched the row --------------------------------------------
 
 class Gated:

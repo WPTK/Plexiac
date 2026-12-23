@@ -236,11 +236,6 @@ async def test_an_installed_library_is_not_read_or_decided_again_on_upgrade(tmp_
 
 # ---- the crawler -------------------------------------------------------------------------------------------------
 
-@pytest.fixture(autouse=True)
-def no_pressure_file(monkeypatch):
-    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: None)
-
-
 class FakeReader:
     """A reader for one lane: records what it was handed and how many ran at once; returns SRT bytes."""
 

@@ -193,7 +193,7 @@ def run(call: Callable[..., tuple[int, dict[str, str], bytes]], read_point: Call
     deadline = time.monotonic() + seconds
 
     def worker(n: int) -> None:
-        rng = random.Random(f"{seed}/{n}")
+        rng = random.Random(f"{seed}/{n}")  # noqa: S311 - seeded for repeatable test input, not for secrets
         while time.monotonic() < deadline:
             method, path, body = plan_step(rng, items)
             t0 = time.monotonic()
@@ -281,7 +281,7 @@ def markdown(report: dict[str, Any]) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("url")
     ap.add_argument("container")
     ap.add_argument("out", type=Path)
@@ -295,8 +295,8 @@ def main(argv: list[str] | None = None) -> int:
         print("soak: the URL must be http://127.0.0.1:PORT of a container on this host", file=sys.stderr)
         return 2
     print(f"soak: seed {seed}, {a.minutes} minutes", flush=True)
-    http = gate.Http(port)
-    items = discover(http, parse_items(a.items))
+    server = gate.Http(port)                # not `http`: the except below needs the module
+    items = discover(server, parse_items(a.items))
     probe = Probe(a.container)
     rows: list[dict[str, Any]]
     try:
@@ -304,11 +304,11 @@ def main(argv: list[str] | None = None) -> int:
             result, rows = Result(), [{"name": "items", "ok": False, "detail": "no item answered"}]
         else:
             def call(method: str, path: str, body: Any) -> tuple[int, dict[str, str], bytes]:
-                st, hd, payload, _ = http.call(method, path, body, timeout=300)
+                st, hd, payload, _ = server.call(method, path, body, timeout=300)
                 return st, hd, payload
             result = run(call, probe, items, seed=seed, seconds=a.minutes * 60)
             try:
-                healthy = http.call("GET", "/healthz", timeout=30)[0] == 200
+                healthy = server.call("GET", "/healthz", timeout=30)[0] == 200
             except (OSError, http.client.HTTPException):
                 healthy = False
             rows = verdict(result.points, result.requests, healthy=healthy)

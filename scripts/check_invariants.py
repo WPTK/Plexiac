@@ -124,7 +124,7 @@ def _file(root: Path, path: str) -> tuple[Path | None, str | None]:
 def check_code(root: Path, pointer: str) -> str | None:
     path, _, symbol = pointer.partition("::")
     target, problem = _file(root, path)
-    if problem:
+    if target is None:
         return problem
     if not symbol:
         return None
@@ -142,7 +142,7 @@ def check_test(root: Path, pointer: str) -> str | None:
     if not sep or not name or not path.startswith("tests/"):
         return f"{pointer} is not of the form tests/file.py::test_name"
     target, problem = _file(root, path)
-    if problem:
+    if target is None:
         return problem
     text = target.read_text(encoding="utf-8", errors="replace")
     if not re.search(rf"^\s*(async\s+)?def {re.escape(name)}\s*\(", text, re.M):

@@ -137,7 +137,7 @@ def visual_runs(line: str, rtl: bool | None = None) -> list[tuple[str, bool]]:
     runs: list[tuple[str, bool]] = []
     for ch, d in zip(line, dirs, strict=True):
         if runs and runs[-1][1] == d:
-            runs[-1] = (runs[-1][0] + ch, d)
+            runs[-1] = (runs[-1][0] + ch, runs[-1][1])
         else:
             runs.append((ch, bool(d)))
     return runs[::-1] if base else runs

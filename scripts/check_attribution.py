@@ -26,7 +26,7 @@ PATTERNS = [
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
 
 
 def findings(label: str, text: str) -> list[str]:
@@ -42,7 +42,7 @@ def main() -> int:
     ap.add_argument("--range", help="commit range to check, for example origin/main..HEAD")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
+        stream.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue] - the standard streams are TextIOWrapper
     bad: list[str] = []
 
     for path in git("ls-files", "-z").split("\0"):

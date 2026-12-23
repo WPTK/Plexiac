@@ -90,6 +90,8 @@ WRITE_ALLOWLIST: dict[tuple[str, str, str, str], str] = {
      "tempfile.mkdtemp(prefix='r-', dir=self.tmp_dir)"): 'one scratch folder per render, inside the scratch folder under the data folder',
     ('media/frames.py', '_produce', '.unlink',
      'out.unlink(missing_ok=True)'): 'removes a scratch output after a failed cut',
+    ('media/frames.py', '_produce.decode', '.unlink',
+     'out.unlink(missing_ok=True)'): 'removes the same scratch output before the processor decodes a cut again',
     ('media/history.py', 'delete', '.unlink',
      '_inside(cfg, rel).unlink(missing_ok=True)'): 'deletes one gallery file, path checked by _inside()',
     ('media/history.py', 'save', '.mkdir',

@@ -74,7 +74,7 @@ def cache_key(script_text: str, ffmpeg_version_line: str, extra: str = "") -> st
 
 
 def ffmpeg_version_line() -> str:
-    out = subprocess.run(["ffmpeg", "-hide_banner", "-version"], capture_output=True, text=True, check=True).stdout
+    out = subprocess.run(["ffmpeg", "-hide_banner", "-version"], capture_output=True, text=True, check=True).stdout  # noqa: S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
     return out.splitlines()[0]
 
 
@@ -211,7 +211,7 @@ def build_pictures(out: Path, ffmpeg: str = "ffmpeg") -> None:
     other = make_sup(out / ".pictures-other.sup", OTHER_TRACK_CUES)
     try:
         make_subtitled(ffmpeg, first, PICTURE_CUES, language="eng", seconds=READER_SECONDS)
-        subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(first), "-i", str(other), "-map", "0", "-map", "1:s",
+        subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(first), "-i", str(other), "-map", "0", "-map", "1:s",  # noqa: S603 - argument list built by our own code, no shell
                         "-c", "copy", "-metadata:s:s:1", "language=jpn", str(out / PICTURES)], check=True)
     finally:
         first.unlink(missing_ok=True)
@@ -228,7 +228,7 @@ def build_captions(out: Path, ffmpeg: str = "ffmpeg") -> None:
 def build_speech(out: Path, sample: Path, ffmpeg: str = "ffmpeg") -> None:
     """The recording as the English audio of a short title (a small generated picture, no subtitle track). The video is
     stream 0 and the audio stream 1."""
-    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(sample), "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10",
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-y", "-i", str(sample), "-f", "lavfi", "-i", "testsrc2=s=160x90:r=10",  # noqa: S603 - argument list built by our own code, no shell
                     "-map", "1:v", "-map", "0:a", "-c:v", "libx264", "-preset", "veryfast", "-crf", "40", "-c:a", "aac",
                     "-b:a", "96k", "-metadata:s:a:0", "language=eng", "-shortest", str(out / SPEECH)], check=True)
 
@@ -257,14 +257,14 @@ def duration_of(path: Path, probe: dict[str, Any], video: dict[str, Any]) -> flo
     for text in ((probe.get("format") or {}).get("duration"), video.get("duration")):
         if text not in (None, "N/A"):
             return float(text)
-    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
+    out = subprocess.run(["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
                           "stream=nb_read_packets,r_frame_rate", "-of", "json", str(path)], capture_output=True, text=True, check=True)
     s = json.loads(out.stdout)["streams"][0]
     return int(s["nb_read_packets"]) / (_rate(s["r_frame_rate"]) or 1.0)
 
 
 def describe(path: Path) -> dict[str, Any]:
-    probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+    probe = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
                                       capture_output=True, text=True, check=True).stdout)
     streams = probe["streams"]
     v = next(s for s in streams if s["codec_type"] == "video")
@@ -339,7 +339,7 @@ def distinct_gaps(stamps: list[float]) -> int:
 
 
 def vfr_distinct_durations(path: Path) -> int:
-    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",
+    out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time", "-of", "csv=p=0",  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
                           str(path)], capture_output=True, text=True, check=True).stdout.split()
     return distinct_gaps([float(x.strip(",")) for x in out if x.strip(",")])
 
@@ -360,7 +360,7 @@ def build(out: Path, speech_sample: Path | None = None) -> dict[str, Any]:
     try:
         for name, cmd in commands(out, srt, ass).items():
             print(f"building {name}", file=sys.stderr, flush=True)
-            r = subprocess.run(cmd, capture_output=True, text=True)
+            r = subprocess.run(cmd, capture_output=True, text=True)  # noqa: S603 - argument list built by our own code, no shell
             if r.returncode != 0:
                 raise SystemExit(f"FFmpeg failed for {name}:\n{r.stderr[-1500:]}")
     finally:

@@ -14,7 +14,7 @@ import sqlite3
 import time
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -65,7 +65,7 @@ HEADER_APPROX = "X-Plexiac-Approximate-Colour"
 HEADER_MISSING = "X-Plexiac-Caption-Missing"   # the characters no font draws, percent-encoded; absent when none
 
 
-def _describe(errors: list[dict]) -> str:
+def _describe(errors: Sequence[Any]) -> str:
     err = errors[0]
     field = ".".join(str(p) for p in err["loc"] if p not in ("body", "query"))
     return f"The value for '{field}' is not valid: {str(err['msg']).rstrip('.')}."
@@ -98,9 +98,9 @@ Colour = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 class BoxIn(BaseModel):
     text: str = Field(max_length=MAX_TEXT)
     position: Literal["top", "bottom", "custom"] = "bottom"
-    x: float = Field(0.5, ge=0, le=1)
-    y: float = Field(0.9, ge=0, le=1)
-    size: float = Field(1.0, ge=0.3, le=3.0)
+    x: float = Field(default=0.5, ge=0, le=1)
+    y: float = Field(default=0.9, ge=0, le=1)
+    size: float = Field(default=1.0, ge=0.3, le=3.0)
     align: Literal["left", "center", "right"] = "center"
 
 
@@ -108,9 +108,9 @@ class StyleIn(BaseModel):
     font: Literal["anton", "noto"] = "anton"
     fill: Colour = "#ffffff"
     stroke: Colour = "#000000"
-    stroke_ratio: float = Field(0.07, ge=0, le=0.2)
+    stroke_ratio: float = Field(default=0.07, ge=0, le=0.2)
     uppercase: bool = True
-    max_width: float = Field(0.92, ge=0.3, le=1.0)
+    max_width: float = Field(default=0.92, ge=0.3, le=1.0)
 
 
 Boxes = Annotated[list[BoxIn], Field(max_length=MAX_BOXES)]
@@ -364,7 +364,9 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
         hold.release()
 
 
-async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins) -> clips.ClipResult:
+async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins,
+                offset_ms: int | None = None) -> clips.ClipResult:
+    """`offset_ms` is the subtitle timing a save has already recorded; None reads the title's own."""
     if body.end <= body.start:
         raise ValueError("The end must come after the start.")
     if body.sound and body.format != "mp4":
@@ -374,7 +376,7 @@ async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pin
         raise ValueError(f"Use {cap} seconds or less.")
     lines: list[TimedCaption] = []
     if body.follow:      # the server reads the lines itself: the offset is applied in one place, and no text comes from the browser
-        cues = await _db(request, lambda con: timing.cues_between(con, body.item, body.start, body.end))
+        cues = await _db(request, lambda con: timing.cues_between(con, body.item, body.start, body.end, offset_ms))
         lines = _timed_lines(cues, body.start, body.end, body.boxes[0] if body.boxes else None)
     return await clips.render_clip(_ctx(request), body.item, body.start, body.end, fmt=body.format,
                                    preset=body.preset, boxes=[] if body.follow else _boxes(body.boxes),
@@ -694,7 +696,7 @@ async def _save_render(request: Request, raw: dict) -> Response:
         else:
             hold = _ctx(request).cache.holder()      # the cached files stay put until they are copied
             try:
-                result = await _clip(request, body, cancel, hold)
+                result = await _clip(request, body, cancel, hold, params.get("offset_ms", 0))
                 data, thumb, mime, item = result.path, result.poster, CLIP_TYPES[body.format], body.item
                 return await store_entry(data, thumb, mime, item)
             finally:
@@ -756,11 +758,16 @@ async def saved_file(request: Request, saved_id: Whole, download: bool = False) 
 @router.get("/api/saved/{saved_id}/thumb")
 async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
+
+    def find(con: sqlite3.Connection) -> Path | None:     # the file is looked for here, off the event loop
+        path = history.thumb(con, cfg, saved_id)
+        return path if path is not None and path.is_file() else None
+
     try:
-        path: Path | None = await _db(request, lambda con: history.thumb(con, cfg, saved_id))
+        path = await _db(request, find)
     except KeyError:
         return _fail(404, "That is no longer in Saved.", code="saved_gone")
-    if path is None or not path.is_file():
+    if path is None:
         return _fail(404, "That Saved entry has no frame.")
     return FileResponse(path, media_type=JPEG, headers={"Cache-Control": "private, max-age=86400"})
 

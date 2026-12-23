@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +81,7 @@ LOOKUP_BATCH = 20               # result items looked up per round; the time lim
 LOOKUP_BUDGET_S = 60.0          # the most time the item lookups of the disabled-library check may take
 
 
-def p95(values: list[float]) -> float:
+def p95(values: Sequence[float]) -> float:
     """Nearest-rank 95th percentile."""
     if not values:
         raise ValueError("p95 of nothing")
@@ -192,7 +192,7 @@ class Client:
             self._sleep(delay)
 
     def _send(self, method: str, url: str, data: bytes | None, headers: dict[str, str]) -> Reply:
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)  # noqa: S310 - the address is the one the operator gave on the command line
         with self._slots:
             t0 = time.perf_counter()
             try:
@@ -328,7 +328,7 @@ def choose_sample(pool: list[dict[str, Any]], n: int, seed: int, dims: tuple[str
     values have been picked the fewest times so far; ties go to the seeded shuffle order, so a seed always gives the
     same sample for the same pool."""
     ordered = sorted(pool, key=lambda r: r["item_id"])
-    random.Random(seed).shuffle(ordered)
+    random.Random(seed).shuffle(ordered)  # noqa: S311 - seeded so a seed gives the same sample, not for secrets
     seen: dict[tuple[str, Any], int] = {}
     left = list(ordered)
     chosen: list[dict[str, Any]] = []
@@ -396,7 +396,7 @@ def docker_allowed(args: list[str], name: str) -> bool:
 
 
 def default_runner(args: list[str]) -> str:
-    r = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+    r = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)  # noqa: S603 - argument list built by our own code, no shell
     if r.returncode != 0:
         raise RuntimeError(f"{args[1]} failed: {r.stderr.strip()[:200]}")
     return r.stdout
@@ -572,6 +572,7 @@ class Gate:
         lo, hi = min(w0, w1), max(w0, w1)
         evidence = [f"waiting jobs: {w0} before, {w1} after the page; crawler {self._state(before) or '?'} then {self._state(after) or '?'}"]
         numbers = NOTICE_NUMBERS.search(text)
+        n = m = 0
         if shown and not numbers:
             return "fail", "the note is there but does not say \"N of M titles\"", evidence
         if shown and numbers:
@@ -794,7 +795,7 @@ class Gate:
             if not isinstance(best, dict) or not isinstance(best.get("start_ms"), int):
                 continue
             end = best.get("end_ms") if isinstance(best.get("end_ms"), int) else best["start_ms"]
-            item = h.get("item") if isinstance(h.get("item"), dict) else {}
+            item = found if isinstance(found := h.get("item"), dict) else {}
             self.remember_titles(item.get("title"), item.get("show_title"))
             moments = [(best["start_ms"] + end) // 2]
             for o in h.get("more") or []:       # the title's other spoken lines, in the order the search gave them

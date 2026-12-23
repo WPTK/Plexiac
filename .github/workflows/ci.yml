@@ -69,6 +69,7 @@ jobs:
       - run: ffmpeg -hide_banner -version | head -n 1
       - run: pip install -e ".[dev]"
       - run: ruff check .
+      - run: pyright
       - name: No known vulnerability in the Python dependencies (accepted ones are dated, see docs/qa/scanners.md)
         run: python scripts/dependency_audit.py --report audit-out/pip-audit.json
       - uses: actions/upload-artifact@v7.0.2

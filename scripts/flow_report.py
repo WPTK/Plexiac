@@ -18,6 +18,7 @@ CATALOG = Path(__file__).resolve().parent.parent / "tests" / "browser" / "flow_c
 
 def load_catalog():
     spec = importlib.util.spec_from_file_location("flow_catalog", CATALOG)
+    assert spec is not None and spec.loader is not None  # noqa: S101 - a file that is in this repository
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -66,7 +67,7 @@ def build(folder: Path) -> tuple[str, bool]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("folder", type=Path)
     ap.add_argument("--out", type=Path, default=None, help="where to write the report (default: report.md in the folder)")
     args = ap.parse_args(argv)

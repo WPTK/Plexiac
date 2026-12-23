@@ -482,7 +482,7 @@ def _random_line(request: Request) -> tuple[int, int] | None:
     sql = ("SELECT i.id, i.n_cues, i.sub_offset_ms FROM item i JOIN library l ON l.id = i.library_id "
            "WHERE i.gone = 0 AND l.enabled = 1 AND i.indexed_at IS NOT NULL AND i.n_cues > 0 AND i.id >= ? "
            "ORDER BY i.id LIMIT 1")
-    row = (con.execute(sql, (random.randint(1, max(top, 1)),)).fetchone() or con.execute(sql, (0,)).fetchone())
+    row = (con.execute(sql, (random.randint(1, max(top, 1)),)).fetchone() or con.execute(sql, (0,)).fetchone())  # noqa: S311 - picks a random scene to show, not for secrets
     if row is None:
         return None
     cue = con.execute("SELECT start_ms, end_ms FROM cue WHERE item_id = ? ORDER BY seq LIMIT 1 OFFSET ABS(RANDOM()) % ?",

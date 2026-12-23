@@ -5,19 +5,12 @@ from __future__ import annotations
 import asyncio
 import contextlib
 
-import pytest
-
 from plexiac import settings
 from plexiac.crawler import readers, worker
 from plexiac.models import READER_LANES
 from test_crawler_support import FakeDeps, add_item, add_library
 from test_crawler_worker import make, running, states, until
 from test_readers_plumbing import reader_item
-
-
-@pytest.fixture(autouse=True)
-def no_pressure_file(monkeypatch):
-    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: None)
 
 
 class Held:

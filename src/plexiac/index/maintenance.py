@@ -139,7 +139,7 @@ def rebuild_index(con: sqlite3.Connection, *, chunk: int = CHUNK, progress: Call
             progress(min(start + chunk, len(ids)), len(ids))
     with transaction(con):
         for table in ("cue", "transcript"):
-            con.execute(f"DELETE FROM {table} WHERE item_id NOT IN (SELECT id FROM item)")
+            con.execute(f"DELETE FROM {table} WHERE item_id NOT IN (SELECT id FROM item)")  # noqa: S608 - only fixed names from this file are built into the text; values are bound
         for (orphan,) in con.execute("SELECT id FROM doc_docsize WHERE id NOT IN (SELECT id FROM item)").fetchall():
             engine.delete(orphan)
         store.refresh_vocab(con, engine)

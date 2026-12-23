@@ -66,13 +66,21 @@ def test_typing_asks_for_no_frame_of_a_list_that_is_replaced(page_wide, app_url)
     page = page_wide
     wire = Wire(page)
     tiny_frames(page)
+    page.clock.install()
     page.goto(app_url + "/search?q=zzqq")
+    # Frames start once the results have been still for 300 ms, and an intermediate list on a slow runner can be: the
+    # page's clock is held, and moved only far enough for each search to be sent (180 ms after the last key). Held before
+    # the box is emptied, or the empty box would be acted on and leave for the start page.
+    page.clock.pause_at(page.evaluate("Date.now()") + 1000)
     page.locator("#q").fill("")
     lists: list[str] = []
     page.on("request", lambda r: lists.append(r.url) if re.search(r"/search\?", r.url) and "prefix=1" in r.url else None)
     for chunk, expected in (("are you k", "are you k"), ("idd", "are you kidd"), ("ing", QUERY)):
         with page.expect_response(lambda r, e=expected: "/search?" in r.url and parse_qs(urlsplit(r.url).query).get("q") == [e]):
             page.keyboard.type(chunk, delay=0)
+            page.clock.run_for(200)
+        page.wait_for_function("(q) => new URL(location.href).searchParams.get('q') === q", arg=expected)
+    page.clock.resume()
     at_query(page, QUERY)                           # the answer is swapped in, not only received
     assert len(lists) >= 2, "the test did not search more than once"
     hrefs = page.locator("#wall .hit a.go").evaluate_all("(a) => a.map((x) => x.getAttribute('href'))")
@@ -310,6 +318,45 @@ def test_back_while_a_search_loads_ends_the_request_and_shows_no_error(page_wide
     at_query(page, "harbor")
     wait_for_items(page, saw)
     assert saw == ["saw sendAbort"], saw
+
+
+# As the page goes, what is on it: the error box, and whether any result is shown. Kept in sessionStorage for the next page
+# to read: what a page says while it is being unloaded does not reach the test from every engine.
+LEFT_WITH = """
+addEventListener('pagehide', () => sessionStorage.setItem('left',
+  'box=' + !!document.querySelector('#results [role=alert]')
+  + ' results=' + ([...document.querySelectorAll('#wall .hit')].some((e) => e.offsetParent) ? 'shown' : 'gone')));
+"""
+
+
+@pytest.mark.parametrize("step", ["back", "forward"])
+def test_back_or_forward_to_another_page_while_a_search_loads_leaves_no_error_box(page_wide, app_url, step):
+    """Back and Forward to another document give the page no moment to end its request first, and WebKit reports the
+    request it then ends itself as a network failure. The page being left must not keep "Could not reach the server"."""
+    page = page_wide
+    tiny_frames(page)
+    page.add_init_script(LEFT_WITH)
+    page.goto(app_url + "/search?q=harbor")
+    wait_wall(page)
+    page.goto(app_url + "/search?q=kidding")
+    wait_wall(page)
+    if step == "forward":
+        page.go_back()
+        at_query(page, "harbor")
+    held: list = []
+    page.route(lambda u: "/search?" in u and "q=glove" in u, held.append)   # never answers
+    page.locator("#q").fill("glove")
+    wait_for_items(page, held)
+    page.evaluate("sessionStorage.removeItem('left')")
+    if step == "back":
+        page.go_back()
+        at_query(page, "harbor")
+    else:
+        page.go_forward()
+        at_query(page, "kidding")
+    assert page.evaluate("sessionStorage.getItem('left')") == "box=false results=shown"
+    # WebKit's htmx logs the request it could not send; that line is the browser ending it, and nothing else is let by.
+    page.guard.problems[:] = [p for p in page.guard.problems if "htmx:sendError" not in p]
 
 
 def test_a_new_search_with_the_same_count_is_still_announced(page_wide, app_url):
@@ -609,3 +656,138 @@ def test_there_are_no_console_errors_on_start_results_and_the_sheet(page_wide, a
     page.get_by_role("link", name="Filter").click()
     expect(page.locator("#filter-sheet")).to_be_visible()
     page.keyboard.press("Escape")
+
+
+# ---- a request that fails on the network ---------------------------------------------------------------------------
+
+UNREACHABLE = "Could not reach the server."
+
+
+def leave_and_restore(page, *events: str) -> None:
+    """The events a browser fires around the back/forward cache, sent by hand: not every engine here keeps the page."""
+    for name in events:
+        page.evaluate("(n) => window.dispatchEvent(new PageTransitionEvent(n, { persisted: true }))", name)
+
+
+def cut(page, text: str) -> str:
+    """Make the search for `text` fail on the network; returns the pattern, to unroute it."""
+    pattern = re.compile(rf"/search\?.*q={text}(&|$)")
+    page.route(pattern, lambda route: route.abort())
+    return pattern
+
+
+def answer(page, text: str, html: str) -> None:
+    """The search for `text` is answered with `html` in place of the results."""
+    page.route(re.compile(rf"/search\?.*q={text}(&|$)"), lambda route: route.fulfill(content_type="text/html", body=html))
+
+
+def only_network_errors(page) -> None:
+    """What the browser and htmx log for a request cut on purpose; anything else still fails the test."""
+    page.guard.problems[:] = [p for p in page.guard.problems
+                              if not any(s in p for s in ("htmx:sendError", "Failed to load resource", "access control checks"))]
+
+
+def search_page(page, app_url: str) -> None:
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=harbor")
+    wait_wall(page)
+
+
+def test_a_network_failure_says_so_and_try_again_works(page_wide, app_url):
+    page = page_wide
+    search_page(page, app_url)
+    pattern = cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    expect(page.locator("#wall")).to_be_hidden()
+    page.unroute(pattern)
+    page.get_by_role("button", name="Try again").click()
+    at_query(page, "glove")
+    expect(page.locator("#results [role=alert]")).to_have_count(0)
+    only_network_errors(page)
+
+
+def test_a_navigation_that_only_starts_leaves_the_error_up(page_wide, app_url):
+    """beforeunload is not leaving: a navigation can be cancelled, or answered with no page."""
+    page = page_wide
+    search_page(page, app_url)
+    cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    page.evaluate("window.dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    only_network_errors(page)
+
+
+def test_a_page_restored_after_a_failed_search_shows_its_own_query_and_asks_for_nothing(page_wide, app_url):
+    """Once the error is taken back the results are the earlier ones, so the box goes back to their query. A new search
+    here would drop the Forward history and replace what "Show more" had added."""
+    page = page_wide
+    search_page(page, app_url)
+    pattern = cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    page.unroute(pattern)
+    searches: list[str] = []
+    page.on("request", lambda r: searches.append(r.url) if "/search?" in r.url else None)
+    leave_and_restore(page, "pagehide", "pageshow")
+    expect(page.locator("#q")).to_have_value("harbor")
+    expect(page.locator("#results [role=alert]")).to_have_count(0)
+    page.wait_for_timeout(600)                       # past the typing delay
+    assert searches == []
+    page.locator("#q").fill("glove")                 # the words that failed, typed again, are a new search
+    at_query(page, "glove")
+    only_network_errors(page)
+
+
+def test_taking_the_error_back_keeps_the_servers_own_error(page_wide, app_url):
+    page = page_wide
+    search_page(page, app_url)
+    answer(page, "kidding", '<div class="empty" role="alert"><p class="none">The server says no</p></div>')
+    page.locator("#q").fill("kidding")
+    expect(page.locator("#results [role=alert]")).to_contain_text("The server says no")
+    cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]:visible")).to_contain_text(UNREACHABLE)
+    leave_and_restore(page, "pagehide")
+    expect(page.locator("#results [role=alert]:visible")).to_contain_text("The server says no")
+    only_network_errors(page)
+
+
+def test_the_warming_poll_does_not_overwrite_the_error_and_resumes_when_it_is_taken_back(page_wide, app_url):
+    page = page_wide
+    search_page(page, app_url)
+    answer(page, "kidding", '<div class="empty" role="status" hx-get="/search?q=the" hx-trigger="load delay:2s" '
+                            'hx-target="#results"><p class="none">Starting the search</p></div>')
+    polls: list[str] = []
+    page.on("request", lambda r: polls.append(r.url) if r.url.endswith("/search?q=the") else None)
+    page.locator("#q").fill("kidding")
+    expect(page.get_by_text("Starting the search")).to_be_visible()
+    cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    page.wait_for_timeout(2500)                      # past the poll's delay
+    assert polls == []
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    leave_and_restore(page, "pagehide")              # taken back, not restored: the poll is all that can run
+    wait_for_items(page, polls)
+    only_network_errors(page)
+
+
+def test_a_warming_poll_already_on_its_way_does_not_overwrite_the_error(page_wide, app_url):
+    page = page_wide
+    search_page(page, app_url)
+    answer(page, "kidding", '<div class="empty" role="status" hx-get="/search?q=the" hx-trigger="load" '
+                            'hx-target="#results"><p class="none">Starting the search</p></div>')
+    held: list = []
+    page.route(lambda u: u.endswith("/search?q=the"), held.append)
+    page.locator("#q").fill("kidding")
+    wait_for_items(page, held)
+    cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    with contextlib.suppress(Exception):             # an ended request may refuse its answer
+        held[0].fulfill(content_type="text/html", body='<p class="none">Late answer</p>')
+    page.wait_for_timeout(500)
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    only_network_errors(page)

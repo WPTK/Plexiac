@@ -171,7 +171,7 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
             # the new file already replaced the old one, so it must not be unlinked.
             if rel and _inside(cfg, rel) not in final:
                 _inside(cfg, rel).unlink(missing_ok=True)
-    return saved_id
+    return saved_id  # pyright: ignore[reportReturnType] - set by the INSERT
 
 
 def listing(con: sqlite3.Connection, *, limit: int = 60, before_id: int | None = None) -> list[dict]:

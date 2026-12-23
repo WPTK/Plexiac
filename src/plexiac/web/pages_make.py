@@ -182,13 +182,13 @@ def _edit_load(request: Request, item_id: int, t: int | None, saved_id: int | No
             entry, _ = history.get(own, request.app.state.media.cfg, saved_id)
             if entry.get("item_id") == item_id:
                 restored = restore_from_params(entry["params"])
-                restored["mode"] = KIND_MODE.get(entry.get("kind"), "meme")
+                restored["mode"] = KIND_MODE.get(entry.get("kind"), "meme")  # pyright: ignore[reportCallIssue, reportArgumentType] - an unknown kind takes the default
         except KeyError:
             pass
         finally:
             own.close()
     if t is None:
-        t = restored.get("t", 0)
+        t = int(restored.get("t") or 0)
     t = _clamp(t, info["duration_ms"] or 0)
     around = _lines(con, item_id, offset, around_t=t)
     caption = restored.get("caption")
@@ -233,7 +233,7 @@ async def editor_page(request: Request, item: Whole, t: Whole | None = None, mod
             return error_page(request, 404, NOT_FOUND)
         raise
     if mode not in BUILT_MODES:                      # no word, or one we do not know: a saved piece's own mode, else Meme
-        mode = loaded["restored"].get("mode", BUILT_MODES[0])
+        mode = str(loaded["restored"].get("mode") or BUILT_MODES[0])
     data = _edit_data(request, loaded, mode, end)
     # The app sends Referrer-Policy: no-referrer, so the page before is not readable here. The browser still says,
     # in Sec-Fetch-Site, whether this navigation came from a page of this site; the back arrow uses that.

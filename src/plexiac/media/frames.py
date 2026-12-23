@@ -86,26 +86,41 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
         # only when that gave no picture.
         passes = [False, True] if chains.indexless(f) and not accurate else [accurate]
         seek: chains.TsSeek | None = None
+        args: list[str] = []
         for i, mode in enumerate(modes):
             out.unlink(missing_ok=True)
             timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
             try:
-                weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
-                                           placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
                 tails: list[str] = []
                 for exact in passes:
                     if exact and chains.indexless(f) and seek is None:
                         seek = await probe.keyframe_before(ctx.runner, f, t_ms, timeout_s=plan.timeout_s)
-                    args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=exact,
-                                            tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
-                                            no_tonemap=mode == "none", seek=seek)
+
+                    async def decode(hw: str | None, *, mode: str = mode, exact: bool = exact,
+                                     seek: chains.TsSeek | None = seek, limit_s: float = timeout,
+                                     tails: list[str] = tails) -> None:
+                        nonlocal args
+                        out.unlink(missing_ok=True)
+                        args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=exact,
+                                                tonemap=plan.tonemap, threads=plan.threads,
+                                                dv5_placebo=mode == "placebo", no_tonemap=mode == "none", seek=seek,
+                                                hw=hw)
+                        weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
+                                                       placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"),
+                                                       hw=bool(chains.hw_input_args(f, hw)))
+                        await ctx.runner.run(args, weight_mb=weight, timeout_s=limit_s, on_stderr=tails.append)
+                        if not out.is_file():       # exit 0 and no picture is a failed decode too: `HwDecode` retries it
+                            raise FFmpegError(0, "FFmpeg wrote no picture", _redact(args))
+
                     try:
-                        await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
+                        await ctx.hw.run(f, decode)
                     except FFmpegError as e:
-                        # A seek that decodes nothing: newer FFmpeg fails here, older exits 0 with no file.
-                        if not (chains.indexless(f) and NO_FRAME in e.stderr_tail):
+                        # A seek that decodes nothing: newer FFmpeg fails here, older exits 0 with no file (code 0,
+                        # raised above; the next pass or the check below handles it).
+                        if e.returncode and not (chains.indexless(f) and NO_FRAME in e.stderr_tail):
                             raise
-                        tails.append(e.stderr_tail)
+                        if e.returncode:
+                            tails.append(e.stderr_tail)
                     if out.is_file():
                         break
                 if not out.is_file():

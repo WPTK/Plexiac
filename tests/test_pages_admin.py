@@ -13,6 +13,7 @@ import pytest
 
 from plexiac import settings
 from plexiac.db import transaction
+from plexiac.media.context import HwDecode
 from test_crawler_support import add_item as add_job_item
 from test_web_server import ACCOUNT, SECRETS, SERVER, TYPED, FakePlexServer, FakePlexTv, build, cfg, unreachable  # noqa: F401
 
@@ -655,7 +656,7 @@ async def test_the_details_hold_the_cache_the_saved_store_the_workers_and_the_ve
     class Runner:
         def stats(self):
             return {"running": 2, "waiting": 4}
-    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner())
+    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner(), hw=HwDecode())
     add_job_item(site.app.state.con, add_library(site.app.state.con), "Waiting", lane=None, state="pending")
     try:
         details = (await site.get("/status/details")).text
@@ -683,12 +684,35 @@ async def test_the_details_say_which_path_dolby_vision_5_takes(site, usable, wor
     class Runner:
         def stats(self):
             return {}
-    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner(), dv5_placebo=usable)
+    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner(), dv5_placebo=usable, hw=HwDecode())
     try:
         details = (await site.get("/status/details")).text
     finally:
         site.app.state.media = None
     assert f"<dt>Dolby colour</dt><dd>{words}</dd>" in details
+
+
+@pytest.mark.parametrize(("hw", "words"), [
+    (HwDecode(), "Processor"),
+    (HwDecode("/dev/dri/renderD128", present=True), "Graphics card, with the processor for files it cannot read"),
+    (HwDecode(present=True), "Processor, because the graphics card did not work"),
+    (HwDecode(present=True, failed=True), "Processor, because the graphics card failed and was switched off")])
+async def test_the_details_say_what_decodes_video(site, hw, words):
+    from types import SimpleNamespace
+
+    class Cache:
+        def usage(self):
+            return {"bytes": 0, "cap": 1, "entries": 0}
+
+    class Runner:
+        def stats(self):
+            return {}
+    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner(), dv5_placebo=False, hw=hw)
+    try:
+        details = (await site.get("/status/details")).text
+    finally:
+        site.app.state.media = None
+    assert f"<dt>Decoding</dt><dd>{words}</dd>" in details
 
 
 async def test_settings_count_links_to_status(site):
