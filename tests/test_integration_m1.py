@@ -107,7 +107,9 @@ async def test_sync_crawl_search(cfg):
     # no track to read: decided by the sync alone, no job
     states = {r["title"]: r["sub_state"] for r in con.execute("SELECT title, sub_state FROM item")}
     assert states["Image Only"] == "bitmap" and states["Silent Reel"] == "none"
-    assert con.execute("SELECT COUNT(*) FROM job").fetchone()[0] == 4
+    # the title with no subtitle track at all waits for the speech reader, which is off: one more job, never claimed
+    assert con.execute("SELECT COUNT(*) FROM job WHERE lane IN ('api', 'embedded')").fetchone()[0] == 4
+    assert [r[0] for r in con.execute("SELECT lane FROM job WHERE lane NOT IN ('api', 'embedded')")] == ["speech"]
 
     crawler = Crawler(cfg, lambda: open_connection(cfg), make_client, deps=Deps.default(), tick_s=0.02)
     app = create_app(cfg, crawler=crawler, client_factory=make_client)
@@ -191,7 +193,7 @@ async def test_status_goes_idle_when_a_gone_item_still_had_a_job(cfg):
     server.remove(101)
     server.remove(102)
     await sync_libraries(con, make_client(), sync_library)
-    assert con.execute("SELECT COUNT(*) FROM job").fetchone()[0] == 2   # one episode and one film remain
+    assert con.execute("SELECT COUNT(*) FROM job WHERE lane IN ('api', 'embedded')").fetchone()[0] == 2   # one episode and one film remain
     crawler = Crawler(cfg, lambda: open_connection(cfg), make_client, deps=Deps.default(), tick_s=0.02)
     task = asyncio.create_task(crawler.run())
     try:

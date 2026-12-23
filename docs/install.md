@@ -293,8 +293,38 @@ Control it under **Settings, Reading subtitles**:
 
 On the **Status** page, **Pause** stops reading until you press **Resume**, whatever the settings say.
 
-Subtitles that are *pictures* (the kind DVDs and Blu-rays use) cannot be searched. They are counted and listed on the
-Status page and are never read. See troubleshooting problem 4.
+Subtitles that are *pictures* (the kind DVDs and Blu-rays use) are not text, so they cannot be searched until they are
+read. They are counted and listed on the Status page, and they are read only if you switch on *Picture subtitles* below.
+See troubleshooting problem 4.
+
+**Settings, More ways to read** has three switches for titles that have no usable subtitle track: *Picture subtitles*,
+*Closed captions* and *Speech*. All three are off, and each says in one sentence what it costs: it is slow, it uses the
+processor of this machine, and the text it makes can contain mistakes (speech is approximate). Nothing leaves the machine
+and nothing is downloaded while Plexiac runs. When a switch is on, its titles are read one at a time and only after the
+plain subtitles above are done. A title takes minutes to hours to read, and one title is read at a time: the plain
+subtitles of titles added in the meantime are still read beside it. The number of titles waiting for each way is shown
+next to its switch, and nowhere else: Status keeps counting a title in its own state until text exists. A switch is greyed
+out, with the words "Not in this version yet.", for a way this version of Plexiac does not have.
+
+**Picture subtitles** reads a DVD or Blu-ray subtitle track by drawing each subtitle picture and recognising its letters
+with Tesseract, a program inside the image. It reads only a track that is tagged English, because only English is
+installed; a title whose picture subtitles are in another language, or are not tagged, is left alone. It reads the whole
+video file once to find the pictures, which on a network share is a full read of the file, and then spends a minute or
+two of processor time on a film. Expect a few wrong letters, most often a capital I read as another mark, and more on
+small or italic text. Titles in which it finds no text stay listed as *Picture subtitles only*.
+
+**Closed captions** are read with the FFmpeg that is already in the image, by decoding the whole video, so a two-hour 1080p
+recording takes roughly ten minutes. Pictures taller than 1080 lines are skipped with a reason. Only the first caption
+service (CC1) is read: captions lag the speech by a second or more, are often in upper case, and if a file carries two
+caption channels their words are mixed. The reader opens the file for reading only, through a link in a private
+temporary folder that is removed when it ends.
+
+**Speech** listens to the audio of titles that have no subtitle track at all, and only when that audio is English (a
+title with another language, or with no audio, is left alone). It uses a small speech-to-text program and model that are
+part of the image, runs on this machine, and sends nothing anywhere. It is slow: about 15 minutes of work for each hour
+of speech on 2 processors, one title at a time, and it slows to one processor while someone is watching. It loses speech
+that sits under loud music, and some words will be wrong, names most of all. Text it makes is marked as made from the
+speech in the title's source and in the coverage list.
 
 ## 8. The Status page
 
@@ -310,7 +340,7 @@ Open **Status** from the menu. What you see:
   - **Waiting to be read**: in the queue; the crawl has not reached them yet.
   - **No subtitles**: no subtitle track found. Add subtitles in Plex.
   - **Picture subtitles only**: the subtitles are images; they cannot be searched.
-  - **Closed captions only**: only captions hidden in the video's picture data were found.
+  - **Closed captions only**: only captions hidden in the video's picture data were found. With *Closed captions* on in Settings they are read and the title becomes searchable.
   - **Other language only**: only subtitles in a language other than the one you want.
   - **Could not be read**: something went wrong with these files; the list of problems below says what.
   The **Share** column is each state's part of the library.
@@ -380,11 +410,13 @@ now**. Also check that the library has its switch turned on under Settings, Libr
 
 ### 4. No results because the subtitles are images
 
-**Cause.** DVD and Blu-ray subtitles are stored as pictures, not text. Pictures cannot be searched without text
-recognition, which Plexiac does not do.
+**Cause.** DVD and Blu-ray subtitles are stored as pictures, not text. Pictures cannot be searched until their letters
+are recognised, which Plexiac does only for English tracks and only when you switch on *Picture subtitles* under
+Settings, More ways to read.
 
-**Fix.** On **Status**, the state *Picture subtitles only* counts them. Add text subtitles for those titles (an `.srt`
-file next to the video, or one downloaded through Plex), then **Sync now**.
+**Fix.** On **Status**, the state *Picture subtitles only* counts them. Either switch on *Picture subtitles* (slow, and
+a few words will be wrong), or add text subtitles for those titles (an `.srt` file next to the video, or one downloaded
+through Plex), then **Sync now**.
 
 ### 5. The container is unhealthy, restarting, or will not start
 

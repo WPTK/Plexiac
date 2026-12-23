@@ -19,7 +19,10 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response, Streamin
 
 from plexiac import settings
 from plexiac.crawler.coverage import EXPORT_HEADER, EXPORT_STATES, bucket_items, export_chunk
+from plexiac.crawler.readers import readers_available
 from plexiac.crawler.sync_all import sync_libraries
+from plexiac.crawler.worker import WAITING
+from plexiac.models import READER_SETTING
 from plexiac.plex import connection
 from plexiac.web import api, api_plex
 from plexiac.web.api import ApiError
@@ -582,7 +585,14 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
             "cache": cache, "saved": saved, "encoder": encoder, "dv5": dv5,
             "failed": [{**f, **_title_line(f)} for f in failed],
             "error_count": int(crawler.get("errors") or 0),
-            "rate": crawler.get("items_per_minute"), "current": (crawler.get("current") or {}).get("title")}
+            "rate": crawler.get("items_per_minute"), "current": _current_line(crawler)}
+
+
+def _current_line(crawler: dict) -> str | None:
+    """What is being read now. A plain job and a slow reader job can run together: both are named, so the line is true."""
+    title = (crawler.get("current") or {}).get("title")
+    also = crawler.get("also_reading")
+    return f"{title} and {also}" if title and also else title
 
 
 @router.get("/status", response_class=HTMLResponse)
@@ -765,9 +775,16 @@ async def coverage_csv(request: Request, state: str, library: Whole | None = Non
 
 PACES = (("gentle", "Gentle"), ("normal", "Normal"), ("fast", "Fast"))   # the numbers are in crawler/throttle.py
 STORAGE_MB = (5000, 10000, 20000)      # 5, 10 and 20 GB for the saved store
-SECTIONS = ("plex", "libraries", "reading", "storage", "look")
-SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading pace saved.", "storage": "Storage saved.",
-              "look": "Look saved."}
+SECTIONS = ("plex", "libraries", "reading", "readers", "storage", "look")
+SAVED_TEXT = {"libraries": "Libraries saved.", "reading": "Reading pace saved.", "readers": "Choices saved.",
+              "storage": "Storage saved.", "look": "Look saved."}
+# The optional readers, in the order the page lists them: label, and one sentence that names the cost and the mistakes.
+READERS_TEXT = {
+    "ocr": ("Picture subtitles", "Reads subtitles that are drawn, not typed. Slow, uses the processor, and some words will be wrong."),
+    "captions": ("Closed captions", "Reads recorded captions. Slow, and uses the processor. Words lag speech, are often upper case, and caption channels get mixed."),
+    "speech": ("Speech", "For titles with no subtitles. Slow, and uses the processor. Music hides speech; some words are wrong."),
+}
+READER_UNAVAILABLE = "Not in this version yet."
 BAD_CHOICE = "Choose one of the buttons."
 
 
@@ -794,6 +811,16 @@ async def _section_ctx(request: Request, sid: str, *, saved: str | None = None, 
         ctx["pace"] = stored["reading_pace"]
         ctx["paces"] = [{"id": i, "label": label} for i, label in PACES]
         ctx["count"] = f"{_number(counts.get('indexed', 0))} of {_number(sum(counts.values()))} titles searchable"
+    elif sid == "readers":
+        waiting = await run_in_threadpool(lambda: dict(api._read(request).execute(
+            "SELECT j.lane, COUNT(*) " + WAITING + "GROUP BY j.lane").fetchall()))
+        have = readers_available()
+        ctx["readers"] = [{"id": lane, "label": label, "text": text, "on": bool(stored[READER_SETTING[lane]]),
+                           "available": lane in have,
+                           "waiting": (f"{_number(waiting[lane])} title waiting" if waiting[lane] == 1
+                                       else f"{_number(waiting[lane])} titles waiting") if waiting.get(lane) else ""}
+                          for lane, (label, text) in READERS_TEXT.items()]
+        ctx["unavailable"] = READER_UNAVAILABLE
     elif sid == "storage":
         cap = stored["saved_cap_mb"]
         ctx["sizes"] = [{"mb": mb, "label": _gb(mb)} for mb in STORAGE_MB]
@@ -866,6 +893,8 @@ async def settings_save(request: Request, section: str) -> Response:
         if pace not in {i for i, _ in PACES}:
             return await _done(request, section, BAD_CHOICE)
         return await _done(request, section, await _put(request, {"reading_pace": pace}))
+    if section == "readers":      # an unchecked or disabled switch is absent from the form, and means off
+        return await _done(request, section, await _put(request, {key: lane in form for lane, key in READER_SETTING.items()}))
     if section == "storage":
         raw = form.get("size", "")
         if raw == "other":

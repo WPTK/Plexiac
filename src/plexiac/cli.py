@@ -41,13 +41,15 @@ def _sync(cfg: config.Config) -> int:
 
 
 def _index_status(cfg: config.Config) -> int:
+    from plexiac import settings
     from plexiac.crawler.coverage import coverage
-    from plexiac.crawler.worker import WORKABLE
+    from plexiac.crawler.worker import WORKABLE, switched_off_readers
 
     con = db.open_database(cfg.db_path)
     try:
         libraries = coverage(con)
         jobs = con.execute("SELECT j.lane, j.state, COUNT(*) " + WORKABLE + "GROUP BY j.lane, j.state ORDER BY j.lane, j.state").fetchall()
+        off = switched_off_readers(settings.all(con))
     finally:
         con.close()
     if not libraries:
@@ -57,8 +59,13 @@ def _index_status(cfg: config.Config) -> int:
         for state, bucket in sorted(lib["states"].items()):
             sources = ", ".join(f"{k} {v}" for k, v in sorted(bucket["sources"].items()))
             print(f"  {state:<9}{bucket['total']:>7}  ({sources})")
-    if jobs:
-        print("Jobs: " + ", ".join(f"{lane} {state} {n}" for lane, state, n in jobs))
+    # A reader that is switched off (or that this version lacks) never runs: its titles are not work waiting.
+    waiting = [(lane, state, n) for lane, state, n in jobs if lane not in off]
+    if waiting:
+        print("Jobs: " + ", ".join(f"{lane} {state} {n}" for lane, state, n in waiting))
+    could = [f"{lane} {n}" for lane, state, n in jobs if lane in off and state == "pending"]
+    if could:
+        print("Switched off, could read: " + ", ".join(could))
     return 0
 
 
