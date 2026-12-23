@@ -288,9 +288,11 @@ def test_a_saved_thumbnail_waits_in_a_tinted_box(page_phone, saved_app_url):
     page.goto(base + "/saved", wait_until="domcontentloaded")
     box = page.locator("#wall .hit .pic").first
     expect(box).to_have_attribute("data-waiting", "")
+    waiting = box.evaluate(BACKGROUND)
     assert box.get_attribute("aria-busy") is None, "a lazy picture that may not have started is never announced as busy"
     hold.release()
     expect(box).not_to_have_attribute("data-waiting", "")
+    assert waiting != box.evaluate(BACKGROUND) == "rgb(0, 0, 0)", "the tile was tinted while it waited, plain once loaded"
     assert base_of(page) == base
 
 

@@ -34,7 +34,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
-- The database moves to version 4 on first start. Going back to an older version afterwards means restoring the
+- The database moves to version 5 on first start. Going back to an older version afterwards means restoring the
   backup taken before the update.
 - The image is about 150 MB larger: it now carries Tesseract with English data (picture subtitles) and the speech
   program with its model. Both are built in or installed when the image is made; nothing is downloaded when
