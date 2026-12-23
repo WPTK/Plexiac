@@ -8,6 +8,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- On a tall enough phone held upright, the picture, the caption box and the buttons stay above the keyboard while you type a
+  caption. The frame strip is hidden until you leave the box, so fewer lines of the script show.
 - Subtitles in other languages can be searched: choose them under Settings, Languages, which shows how many titles each
   has. English alone stays the default.
   Titles already read are brought up to date by themselves at the first start.
