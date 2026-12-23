@@ -7,6 +7,7 @@ import pytest
 
 from plex_fixtures import CLIENT_ID, TOKEN, FakePlex, episode, media, movie, paged, show, sub
 from plexiac import settings
+from plexiac.crawler.sync_all import sync_libraries
 from plexiac.models import TrackChoice
 from plexiac.plex.client import PlexClient
 from plexiac.plex.sync import check_paths, map_path, sync_library
@@ -198,3 +199,23 @@ def test_check_paths_relative_mapping_lives_under_the_media_root(con, tmp_path):
     con.execute("INSERT INTO item(rating_key, library_id, kind, title, media) VALUES ('1', 1, 'movie', 'A Film', ?)",
                 (json.dumps({"file": "/data/Films/1.mkv"}),))
     assert check_paths(con, SimpleNamespace(media_root=tmp_path)) == {1: True}
+
+
+async def test_a_renamed_library_bumps_the_item_generation(con):
+    class Client:
+        title = "Films"
+
+        async def libraries(self):
+            return [{"key": "1", "title": self.title, "kind": "movie"}]
+
+    async def no_items(con, client, library_id):
+        return None
+
+    client = Client()
+    await sync_libraries(con, client, no_items)
+    before = settings.generation(con)
+    await sync_libraries(con, client, no_items)
+    assert settings.generation(con) == before
+    client.title = "Cinema"
+    await sync_libraries(con, client, no_items)
+    assert settings.generation(con) == before + 1

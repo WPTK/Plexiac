@@ -56,7 +56,7 @@ BUDGETS: list[dict[str, Any]] = [
 # ---- the only requests this script may send ------------------------------------------------------------------------
 ALLOWED_GET = [re.compile(p) for p in (
     r"/healthz", r"/api/version", r"/api/status", r"/api/setup", r"/api/libraries", r"/api/coverage", r"/api/search",
-    r"/api/items/[0-9]{1,12}", r"/api/items/[0-9]{1,12}/cues", r"/api/frame", r"/api/cache", r"/api/media/limits",
+    r"/api/items/[0-9]{1,12}", r"/api/items/[0-9]{1,12}/cues", r"/api/items/[0-9]{1,12}/crop", r"/api/frame", r"/api/cache", r"/api/media/limits",
     r"/", r"/search", r"/status")]
 ALLOWED_POST = [re.compile(p) for p in (r"/api/meme", r"/api/strip", r"/api/clip")]
 
@@ -444,6 +444,7 @@ class Gate:
         self.meas: dict[str, float | None] = {}
         self.docker: dict[str, Any] = {}
         self.version: dict[str, Any] = {}
+        self.crawler: dict[str, dict[str, Any]] = {}       # state and rate at the start and the end of the run
 
     # -- plumbing ----------------------------------------------------------------------------------------------------
 
@@ -487,12 +488,14 @@ class Gate:
         if not self.stage_up():
             return self.scorecard(started, reachable=False)
         self.docker_before()
+        self._record_crawler("start")
         self.stage_consistency()
         self.stage_search()
         self.stage_sample()
         self.stage_index_state()
         self.stage_frames()
         self.stage_renders()
+        self._record_crawler("end")
         self.docker_after()
         self.stage_verdicts()
         return self.scorecard(started, reachable=True)
@@ -530,6 +533,11 @@ class Gate:
     def stage_index_state(self) -> None:
         self.run_check("indexing_notice_matches_status", self._notice)
         self.run_check("disabled_libraries_stay_out", self._disabled)
+
+    def _record_crawler(self, when: str) -> None:
+        """What the crawler was doing, because it decides what the timings of this run mean."""
+        crawler = self._status().get("crawler") or {}
+        self.crawler[when] = {"state": crawler.get("state"), "items_per_minute": crawler.get("items_per_minute")}
 
     def _status(self) -> dict[str, Any]:
         s = self.call("status", "GET", "/api/status").json()
@@ -844,9 +852,14 @@ class Gate:
             query["accurate"] = "false"
         else:
             query["accurate"] = "true"
+        # A quick picture does not wait for black-bar detection (an accurate still does), so what was known about the
+        # crop before the request decides what its repeat may answer. Reading it opens the file: see first_picture_s.
+        crop = self._crop(item["item_id"]) if kind != "still" else None
         r1 = self.call(f"frame {kind}", "GET", "/api/frame", query=query)
         rec: dict[str, Any] = {"item_id": item["item_id"], "kind": kind, "resolution": item.get("resolution"),
                                "status": r1.status, "wall_s": round(r1.wall_s, 3), "waits": r1.waits, "problems": []}
+        if crop is not None:
+            rec["crop_before"], rec["crop_read_s"] = crop
         if r1.status != 200:
             rec["problems"].append(f"status {r1.status}")
             rec["legit_4xx"] = r1.legit if 400 <= r1.status < 500 else False
@@ -869,13 +882,26 @@ class Gate:
                 rec["problems"].append(f"blank or undecodable picture ({note})")
         return rec, r1, query
 
+    def _crop(self, item_id: int) -> tuple[str, float]:
+        """(what /api/items/{id}/crop says is known, how long it took); "" when it did not say."""
+        r = self.call("crop", "GET", f"/api/items/{item_id}/crop")
+        data = r.json() if r.status == 200 else None
+        return str((data or {}).get("state") or ""), round(r.wall_s, 3)
+
     def _frame_repeat(self, rec: dict[str, Any], r1: Reply, query: dict[str, Any]) -> dict[str, Any]:
         kind = rec["kind"]
         r2 = self.call(f"frame {kind} repeat", "GET", "/api/frame", query=query)
         hit = (r2.headers.get("x-plexiac-cache") or r2.headers.get("x-cache") or "").lower()
         rec["repeat"] = {"status": r2.status, "wall_s": round(r2.wall_s, 3), "same_bytes": r2.body == r1.body,
                          "etag_same": r1.headers.get("etag") == r2.headers.get("etag"), "cache_header": hit or None}
-        rec["problems"] += repeat_problems(r1, r2)
+        differs = r2.status == 200 and (r2.body != r1.body or r1.headers.get("etag") != r2.headers.get("etag"))
+        if differs and rec.get("crop_before") == "unknown" and self._crop(rec["item_id"])[0] == "cropped":
+            # Black bars were found meanwhile, so the repeat is a new, cropped picture. That one must now repeat.
+            r3 = self.call(f"frame {kind} repeat", "GET", "/api/frame", query=query)
+            rec["repeat"]["cropped_meanwhile"] = True
+            rec["problems"] += repeat_problems(r2, r3)
+        else:
+            rec["problems"] += repeat_problems(r1, r2)
         return rec
 
     def _warm_thumb(self, item: dict[str, Any], tried: list[int]) -> Reply | None:
@@ -927,7 +953,8 @@ class Gate:
             tried.append(t)
             if first_s is None:
                 if r1.status == 200:
-                    first_s = rec["wall_s"]
+                    # reading the crop opened the file before the picture did: both are the first look
+                    first_s = round(rec["wall_s"] + rec.get("crop_read_s", 0.0), 3)
             elif r1.status == 200:
                 warm_s.append(rec["wall_s"])
             if rec.get("state") != "black":
@@ -1189,6 +1216,7 @@ class Gate:
             "schema": SCHEMA_VERSION, "started_utc": started.isoformat(timespec="seconds"),
             "finished_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
             "reachable": reachable, "verdict": "pass" if reachable and not failed else "fail", "check_counts": counts,
+            "crawler": self.crawler,
             "warned": [c["name"] for c in self.checks if c["status"] == "warn"],
             "failed": [f["name"] for f in failed], "instance": self.version,
             "options": {k: v for k, v in dataclasses.asdict(self.o).items() if k not in ("base", "container")},
@@ -1257,6 +1285,9 @@ def markdown(card: dict[str, Any]) -> str:
              f"Requests {card['requests']['sent']}, 429 waits {card['requests']['waits_429']}.", ""]
     if not card["reachable"]:
         lines += ["The instance did not answer.", ""]
+    if card.get("crawler"):
+        lines += ["Crawler: " + "; ".join(f"{when} {c['state']}, {c['items_per_minute']} items per minute"
+                                          for when, c in card["crawler"].items()) + ".", ""]
     bad = [c for c in card["checks"] if c["status"] in ("fail", "warn")]
     lines.append("## Failed and warned checks" if bad else "## Failed and warned checks: none")
     for c in bad:

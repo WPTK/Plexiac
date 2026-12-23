@@ -71,7 +71,7 @@ class Searcher:
         self._lock = threading.RLock()
         self._clock = clock
         self._checked_at = float("-inf")
-        self._generation = -1
+        self._generation = (-1, -1)          # (item, index) generations the facet table was built for
         self._facets: ItemFacets | None = None
         self._cache: OrderedDict[tuple, _Match] = OrderedDict()
         self._epoch = 0                         # counts the times the cache was dropped (under _lock)
@@ -120,10 +120,11 @@ class Searcher:
         self.engine.match_phrase(["a"], False)
 
     def _refresh(self) -> ItemFacets:
-        """Drop cached matches and reload facets when sync or indexing changed anything. The generation is read at
-        most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search.
+        """Drop cached matches and bring the facets up to date when sync or indexing changed anything. The generations
+        are read at most every `index_refresh_s` seconds. A title indexed or removed from the index only patches the
+        columns that changed; everything is loaded again when item metadata or the library selection changed.
 
-        The first load is synchronous. After that a change starts one background reload and the search is answered
+        The first load is synchronous. After that a change starts one background reload or patch and the search is answered
         from the table already loaded (an item the old table does not know is dropped from the match). Two cases
         still load on the spot: no connection factory, and an empty table, because answering from it would say
         "nothing found" for the first search after the first sync."""
@@ -133,10 +134,10 @@ class Searcher:
             if self._facets is not None and now - self._checked_at < settings.get(self.con, "index_refresh_s"):
                 return self._facets
             self._checked_at = now
-            generation = settings.generation(self.con)
+            generation = settings.generations(self.con)
             changed = generation != self._generation
             if self._facets is None or (changed and (self._connections is None or len(self._facets) == 0)):
-                self._facets = ItemFacets.load(self.con)
+                self._facets = self._current_facets(self.con, generation)
                 self._drop_matches()
                 self._generation = generation
                 self._request_warm()
@@ -154,6 +155,16 @@ class Searcher:
                     self._reload_wake.set()
             return self._facets
 
+    def _current_facets(self, con: sqlite3.Connection, generation: tuple[int, int]) -> ItemFacets:
+        """The facet table for `generation`, built from the one in use when only the index moved. Never changes the
+        one in use. Only one caller builds at a time (the reload thread, or `_refresh` under the lock)."""
+        old = self._facets
+        if old is not None and generation[0] == self._generation[0]:
+            patched = old.patched(con)
+            if patched is not None:
+                return patched
+        return ItemFacets.load(con)
+
     def _reload_loop(self) -> None:
         """One long-lived thread, so its read connection (from `connections`, closed with the others at shutdown)
         is made once. The generation is read before the load, on the same connection: a change during the load
@@ -163,8 +174,8 @@ class Searcher:
             self._reload_wake.clear()
             try:
                 con = self._connections()  # pyright: ignore[reportOptionalCall] - only run when connections and factory are set
-                generation = settings.generation(con)
-                facets = ItemFacets.load(con)
+                generation = settings.generations(con)
+                facets = self._current_facets(con, generation)
             except Exception:
                 log.exception("Reloading the search facets failed; the old table stays in use")
             else:
@@ -278,10 +289,10 @@ class Searcher:
         con = self._connections()  # pyright: ignore[reportOptionalCall] - only run when connections and factory are set
         engine = self._engine_factory(con)  # pyright: ignore[reportOptionalCall] - only run when connections and factory are set
         while True:
-            generation = settings.generation(con)
+            generation = settings.generations(con)
             if self._closing.wait(self._warm_quiet_s):
                 return
-            if settings.generation(con) == generation:
+            if settings.generations(con) == generation:
                 break
         with self._lock:
             if generation != self._generation:

@@ -7,6 +7,7 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from plexiac import settings
 from plexiac.db import transaction
 
 SyncLibrary = Callable[[sqlite3.Connection, Any, int], Awaitable[Any]]
@@ -20,6 +21,9 @@ async def sync_libraries(con: sqlite3.Connection, client: Any, sync_library: Syn
     """Returns the sync statistics per library title. New libraries are enabled; existing choices are kept."""
     libraries = await client.libraries()
     with transaction(con):
+        titles = dict(con.execute("SELECT plex_key, title FROM library").fetchall())
+        if any(titles.get(lib["key"], lib["title"]) != lib["title"] for lib in libraries):
+            settings.bump_generation(con)     # the library facet shows the title
         for lib in libraries:
             con.execute(
                 "INSERT INTO library(plex_key, title, kind, locations) VALUES (?, ?, ?, ?) "

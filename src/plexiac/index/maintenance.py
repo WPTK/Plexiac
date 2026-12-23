@@ -157,5 +157,5 @@ def rebuild_index(con: sqlite3.Connection, *, chunk: int = CHUNK, progress: Call
         for (orphan,) in con.execute("SELECT id FROM doc_docsize WHERE id NOT IN (SELECT id FROM item)").fetchall():
             engine.delete(orphan)
         store.refresh_vocab(con, engine)
-        settings.bump_generation(con)
+        settings.bump_index_generation(con)
     return {"items": len(ids), "queued": queued}

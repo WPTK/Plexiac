@@ -28,7 +28,7 @@ renders do real work.
 Every request goes through one function, `Client.request`, which refuses anything else (a test proves it).
 
 - GET: `/healthz`, `/api/version`, `/api/status`, `/api/setup`, `/api/libraries`, `/api/coverage`, `/api/search`,
-  `/api/items/{id}`, `/api/items/{id}/cues`, `/api/frame`, `/api/cache`, `/api/media/limits`, and the pages `/search`
+  `/api/items/{id}`, `/api/items/{id}/cues`, `/api/items/{id}/crop`, `/api/frame`, `/api/cache`, `/api/media/limits`, and the pages `/search`
   and `/status`.
 - POST: `/api/meme`, `/api/strip`, `/api/clip`.
 
@@ -95,7 +95,7 @@ with the reason). Only `fail` fails the gate. A budget with nothing to measure i
    (up to four lines in all, each one counted against the frame cap) and uses the first that is not black for the other pictures. A picture that
    cannot be decoded, or is one flat colour that is not black, is never retried. Lines that fall on the same moment once cut to the file's length are tried once. A title whose every tried line is black still fails, and the
    record says how many were tried; when the frame cap stopped the retries, the title is reported as `not retried: frame cap` and does not fail. `blank_picture_check` then reads `warn` and says how many first pictures were left unchecked: it never says "none is blank" for pictures it did not look at. A second identical request must not be slower than the larger of twice the first and one second (a busy instance
-   may slow a cached answer a little; a repeat that renders again is far slower), return the same bytes and ETag, and say so if the response carries a cache header. The app sends no cache-hit header on the frame route (only `ETag` and `Cache-Control`), so the gate cannot read a hit directly: with the one second floor, a fast first answer can no longer show a re-render by time alone, and the same bytes and ETag are the evidence that remains. A `x-plexiac-cache` or `x-cache` header, if one ever appears, is read and a miss fails.
+   may slow a cached answer a little; a repeat that renders again is far slower), return the same bytes and ETag, and say so if the response carries a cache header. The app sends no cache-hit header on the frame route (only `ETag` and `Cache-Control`), so the gate cannot read a hit directly: with the one second floor, a fast first answer can no longer show a re-render by time alone, and the same bytes and ETag are the evidence that remains. A `x-plexiac-cache` or `x-cache` header, if one ever appears, is read and a miss fails. A thumbnail or preview does not wait for black-bar detection, so before each one the gate reads `/api/items/{id}/crop`. Only when the crop was not known yet and is `cropped` by the time of the repeat may the repeat differ; a third request must then repeat the second under the same rules. Reading the crop opens the file, so its time is part of the first picture's time. The scorecard also records the crawler's state and items per minute (`/api/status`) at the start and the end of the run.
 6. **Renders.** A meme, a 2-panel strip, and a 2-second clip in GIF, WebP and MP4 for a lower-resolution item and, if
    the sample has one, a 2160p item. The container's magic bytes must match the format, the file must be complete and
    its size plausible (1 KB to 64 MB).

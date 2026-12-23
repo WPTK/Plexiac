@@ -83,12 +83,13 @@ def test_item_with_no_searchable_text_has_no_document(con, engine, item):
     assert transcript(con, item)[1:] == ([], [])
 
 
-def test_index_and_remove_bump_the_generation(con, engine, item):
-    before = settings.generation(con)
+def test_index_and_remove_bump_the_index_generation_only(con, engine, item):
+    items, before = settings.generations(con)
     index(con, engine, item, say("x y"))
-    mid = settings.generation(con)
+    mid = settings.generations(con)[1]
     store.remove_item(con, engine, item)
-    assert before < mid < settings.generation(con)
+    assert before < mid < settings.generations(con)[1]
+    assert settings.generations(con)[0] == items
 
 
 def test_refresh_vocab_rebuilds_the_table(con, engine):
