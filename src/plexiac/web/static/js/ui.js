@@ -5,7 +5,7 @@
 //   markup:  <button data-open-dialog="#id">   <button data-close-dialog>          a modal <dialog>
 //            <button data-open-sheet="id">     <button data-close-sheet>           a <dialog class="sheet">
 //   Both pairs are delegated, so swapped-in markup works. A sheet closes on its close button, on Escape and on a tap
-//   on the backdrop; focus goes back to the button that opened it.
+//   on the backdrop; focus goes back to the button that opened it, unless it has already been moved somewhere else.
 
 let announceTimer = 0;
 
@@ -31,13 +31,13 @@ export function modalOpen() {
   return document.querySelector("dialog[open]") !== null;
 }
 
-const openers = new WeakMap();                 // sheet -> the element that opened it
+const openers = new WeakMap();                 // sheet -> { opener, before: what had focus when it opened }
 
 /** Open a <dialog class="sheet"> by id and remember the opener. Escape and the backdrop close it natively or below. */
 export function openSheet(id, opener = null) {
   const sheet = document.getElementById(id);
   if (!(sheet instanceof HTMLDialogElement) || sheet.open) return;
-  if (opener) openers.set(sheet, opener);
+  if (opener) openers.set(sheet, { opener, before: document.activeElement });
   sheet.showModal();
 }
 
@@ -46,9 +46,14 @@ export function closeSheet(sheet) {
 }
 
 function returnFocus(sheet) {
-  const opener = openers.get(sheet);
+  const { opener, before } = openers.get(sheet) ?? {};
   openers.delete(sheet);
-  if (opener?.isConnected) opener.focus();
+  if (!opener?.isConnected) return;
+  // The close event comes a frame after the close. The browser has by then put focus back on what had it, or left it
+  // nowhere; if it is on anything else, the person (or a script) has moved on, and it stays there.
+  const now = document.activeElement;
+  if (now && now !== document.body && now !== before && !sheet.contains(now)) return;
+  opener.focus();
 }
 
 // The close event does not bubble; capture it on the document.

@@ -235,7 +235,7 @@ export function fileFormat(file) {
 }
 
 /** The request body of a made GIF (or video with sound): one caption box, as for a meme. */
-export function clipBody(item, start, end, file, size, caption, position) {
+export function clipBody(item, start, end, file, size, caption, position, follow = "one") {
   const text = String(caption ?? "").slice(0, MAX_CAPTION);
   return {
     item,
@@ -243,7 +243,8 @@ export function clipBody(item, start, end, file, size, caption, position) {
     end: Math.max(0, Math.round(end)),
     ...fileFormat(file),
     preset: CLIP_PRESETS[size] ?? CLIP_PRESETS.medium,
-    boxes: text.trim() === "" ? [] : [{ text, position: position === "top" ? "top" : "bottom", size: 1, align: "center" }],
+    boxes: text.trim() === "" && follow !== "each" ? [] : [{ text: follow === "each" ? "" : text, position: position === "top" ? "top" : "bottom", size: 1, align: "center" }],
     style: { font: "noto", uppercase: false },
+    ...(follow === "each" ? { follow: true } : {}),
   };
 }
