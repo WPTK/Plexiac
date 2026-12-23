@@ -372,6 +372,9 @@ def new_tmp_names(before: list[str], after: list[str], prefixes: tuple[str, ...]
     return sorted(n for n in set(after) - set(before) if n.startswith(prefixes))
 
 
+SEARCH_TRIES = 10      # more than twice the 5 s (`index_refresh_s`) the app may go without looking for a change
+
+
 def lane_finished(lanes: dict[str, int]) -> bool:
     """The crawler's job counts for one lane: nothing waits or runs, and at least one job ended."""
     return lanes.get("pending", 0) + lanes.get("running", 0) == 0 and lanes.get("done", 0) + lanes.get("failed", 0) >= 1
@@ -979,6 +982,16 @@ class Gate:
             time.sleep(1)
         return False, lanes
 
+    def search_for(self, word: str, item_id: int) -> list[dict[str, Any]]:
+        """The hits for `word`, asked again each second until this title is among them or `SEARCH_TRIES` is used up. The
+        app answers the first search after an index change from the titles it already had and reloads behind it."""
+        for left in reversed(range(SEARCH_TRIES)):
+            hits = json.loads(self.get(f"/api/search?q={word}")[2]).get("hits", [])
+            if not left or any(h.get("item_id") == item_id for h in hits):
+                break
+            time.sleep(1)
+        return hits
+
     def reader_step(self, lane: str) -> None:
         assert self.sampler
         case = READER_BY_LANE[lane]
@@ -1015,7 +1028,7 @@ class Gate:
                 self.ok(n, False, stuck)
             return
         self.ok(f"reader_{lane}_indexed", *indexed_verdict(lane, item, cues))
-        hits = json.loads(self.get(f"/api/search?q={facts['word']}")[2]).get("hits", [])
+        hits = self.search_for(facts["word"], item_id)
         self.ok(f"reader_{lane}_found", *found_verdict(facts["word"], item_id, hits, cues))
         if lane == "ocr":
             english = next(t["index"] for t in self.files[case.fixture]["subtitles"] if t["language"] == "eng")

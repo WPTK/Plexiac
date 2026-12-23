@@ -81,6 +81,7 @@ def reader_gate(make_gate, gate, monkeypatch):
         g.fake = app or FakeApp(g.reader_ids.get(fixture, 0), lane)
         monkeypatch.setattr(g.http, "call", g.fake)
         monkeypatch.setattr(gate, "docker", FakeDocker({"ls -A /tmp": tmp_listing(*tmp)}))
+        monkeypatch.setattr(gate.time, "sleep", lambda s: None)       # a word that is never found is asked for again
         g.sampler = FakeSampler(samples or [smp(ffn=1), smp(ffn=0)])
         return g
     return build
@@ -239,6 +240,22 @@ def test_a_word_that_is_not_found_fails_and_shows_what_was_read(reader_gate):
     run(g, "ocr")
     assert g.c["reader_ocr_indexed"]["ok"] is True and g.c["reader_ocr_found"]["ok"] is False
     assert "kyes" in g.c["reader_ocr_found"]["detail"]
+
+
+def test_the_first_search_after_new_titles_may_miss_them_so_the_step_asks_again(reader_gate):
+    """The app answers the first search after an index change from the titles it already had, and reloads behind it."""
+    app = FakeApp(10, "ocr")
+    stale = []
+
+    def first_answer_is_stale(method, path, body=None, **kw):
+        if path == f"/api/search?q={WORD}" and not stale:
+            stale.append(path)
+            return 200, {}, b'{"hits": []}', 0.0
+        return app(method, path, body, **kw)
+    g = reader_gate("ocr", app=app)
+    g.http.call = first_answer_is_stale
+    run(g, "ocr")
+    assert stale and g.c["reader_ocr_found"]["ok"] is True, g.c["reader_ocr_found"]["detail"]
 
 
 def test_a_job_on_the_other_language_track_fails_the_picture_reader(reader_gate):

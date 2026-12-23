@@ -23,6 +23,7 @@ from plexiac.crawler.readers import HEAVY, LANE_SETTING, READERS, ReadNow, ReadO
 from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
 from plexiac.models import READER_LANES, READER_STATE
+from plexiac.subtitles.isolated import ReaderFailed
 
 log = logging.getLogger(__name__)
 
@@ -135,8 +136,8 @@ class Deps:
         from plexiac.index.store import index_item, refresh_vocab
         from plexiac.plex.sync import local_path
         from plexiac.subtitles.extract import extract_embedded
-        from plexiac.subtitles.parse import parse
-        return cls(parse, extract_embedded, index_item, refresh_vocab, SqliteTextIndex, local_path)
+        from plexiac.subtitles.isolated import parse_isolated
+        return cls(parse_isolated, extract_embedded, index_item, refresh_vocab, SqliteTextIndex, local_path)
 
 
 def default_client_factory(cfg: Config, con_factory: Callable[[], sqlite3.Connection]) -> Callable[[], Any]:
@@ -630,14 +631,17 @@ class Crawler:
             data = await reader(self._deps, path, {**track, "media": media}, ReadOpts(readrate, limit, threads, self._read_now))
             source = lane
         codec = track.get("codec") if lane == "api" else "srt"        # every other reader hands back SRT
-        return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source
+        # off the loop, and in the reader process: a file that hangs the parser fails this job, not the server
+        cues = await asyncio.to_thread(self._deps.parse, data, codec, strip_sdh=bool(s["strip_sdh"]))
+        return cues, source
 
     @staticmethod
     def _fail(con: sqlite3.Connection, claim: Claim, exc: Exception) -> tuple[bool, int] | None:
         """Count a failed attempt. Returns (failed for good, attempts so far), or None when the job is no longer ours."""
         item_id = claim.item_id
         reason = f"Could not read the subtitles: {exc or type(exc).__name__}"
-        log.warning("item %s: %s", item_id, reason)
+        # the kind of error only: its text can quote a line of the subtitles, and logs get pasted into bug reports
+        log.warning("item %s: %s%s", item_id, reason, f" [{exc.kind}]" if isinstance(exc, ReaderFailed) and exc.kind else "")
         with transaction(con):
             row = con.execute("SELECT attempts FROM job WHERE item_id = ? AND state = 'running' AND updated_at = ?",
                               (item_id, claim.stamp)).fetchone()

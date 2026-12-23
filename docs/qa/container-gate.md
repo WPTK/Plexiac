@@ -39,7 +39,8 @@ shaped like real ones, and measures what happens. A run takes about four minutes
   sync, not the gate, picks the track, the reader and the job), switches the reader on with the call the Settings switches use
   (`PUT /api/settings`), waits until the crawler has finished the lane's job, and switches it off again. Per reader it checks:
   the title ends indexed with the reader's own source and with cues; a search for a word in the fixture finds it (the cues
-  that were read are in the failure message, so a misreading shows); the reader's private temporary folders are gone from
+  that were read are in the failure message, so a misreading shows; the word is asked for again for up to ten seconds, because
+  the first search after an index change can be answered from the titles the app already had); the reader's private temporary folders are gone from
   `/tmp`; and the peak memory of its processes stays under its limit. For picture subtitles it also checks that the track
   tagged in another language got no job: one job in the lane, on the English track, and a word only the other track says is
   not in the index. The stray-writes check and the media hash cover these steps because they run before them.

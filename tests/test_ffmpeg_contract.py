@@ -210,6 +210,7 @@ ALLOWED = {
     "demo.py": "builds public-domain demo media from lavfi test sources: no input file at all",
     "sysinfo.py": "runs `ffmpeg -version`: no input",
     "subtitles/speech.py": "the speech reader: FFmpeg audio pieces through ffmpeg_argv, then the speech program, both started below normal priority",
+    "subtitles/isolated.py": "starts the subtitle reader process: this same Python with fixed arguments, no media file, no FFmpeg",
 }
 
 
@@ -228,6 +229,15 @@ def test_the_two_allowed_ffmpeg_starters_use_the_prefix_function() -> None:
     runner_src = (PACKAGE / "media/runner.py").read_text(encoding="utf-8")
     assert "ffmpeg_argv(self.ffmpeg, args)" in runner_src and "ffprobe_argv(self.ffprobe, probe_args)" in runner_src
     assert len(re.findall(r"create_subprocess_exec", runner_src)) == 1
+
+
+def test_the_subtitle_reader_process_is_this_python_and_nothing_a_file_can_name() -> None:
+    """The one process start outside FFmpeg: its program is the running interpreter and no part of its command line
+    comes from a library file (the subtitle bytes go down a pipe)."""
+    src = (PACKAGE / "subtitles/isolated.py").read_text(encoding="utf-8")
+    starts = re.findall(r"subprocess\.Popen\(\[([^\]]*)\]", src)
+    assert starts == ['sys.executable, "-P", "-B", "-c", _BOOT, paths, self.target'], starts
+    assert "shell=True" not in src and not re.search(r"os\.system\(|os\.popen\(|create_subprocess", src)
 
 
 def test_a_run_without_a_weight_is_a_type_error() -> None:
