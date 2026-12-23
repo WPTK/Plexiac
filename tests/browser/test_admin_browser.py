@@ -150,12 +150,15 @@ def test_the_reader_switches_show_the_words_they_say(page_phone, scratch_app_url
 
 
 @pytest.mark.parametrize("section, control", [("storage", "#size-5000"), ("reading", "#pace-gentle"),
-                                              ("libraries", "#sec-libraries input[role=switch]"), ("readers", "#rd-ocr")])
+                                              ("libraries", "#sec-libraries input[role=switch]"), ("readers", "#rd-ocr"),
+                                              ("languages", "#lang-es")])
 def test_a_save_that_fails_does_not_keep_the_word_from_the_save_before(page_phone, scratch_app_url, monkeypatch, section, control):
     from plexiac.crawler import readers
     monkeypatch.setitem(readers.READERS, "ocr", readers.read_embedded)
     page = page_phone
     page.goto(scratch_app_url + "/settings")
+    if section == "languages":
+        page.locator("#lang-summary").click()                   # the switches are folded away until asked for
     pick = page.locator(control).first
     note = page.locator(f"#sec-{section} .note")
     with page.expect_response(lambda r: r.url.endswith(f"/settings/{section}")):
@@ -169,6 +172,8 @@ def test_a_save_that_fails_does_not_keep_the_word_from_the_save_before(page_phon
     page.guard.problems.clear()                                   # the refused request is the point of this test
     page.unroute(f"**/settings/{section}")                        # then leave the shared server as found
     page.reload()
+    if section == "languages":
+        page.locator("#lang-summary").click()
     if section != "storage":
         with page.expect_response(lambda r: r.url.endswith(f"/settings/{section}")):
             page.locator("#pace-normal" if section == "reading" else control).first.click()
@@ -597,6 +602,7 @@ def test_a_language_is_chosen_and_the_list_stays_open(page_phone, scratch_app_ur
     expect(page.locator("#live")).to_have_text("Languages saved.")
     expect(page.locator("#lang-es")).to_be_checked()
     expect(page.locator("#lang-summary")).to_have_text("English, Spanish")
+    expect(page.locator("#sec-languages .note")).to_have_text("Languages saved.")
     page.locator("#lang-es").click()
     expect(page.locator("#lang-summary")).to_have_text("English")
 

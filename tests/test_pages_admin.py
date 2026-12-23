@@ -1048,3 +1048,8 @@ async def test_switching_off_needs_no_reader_and_a_forged_switch_on_is_refused_p
     assert api.status_code == 422 and api.json()["code"] == "invalid_value"
     assert (await site.put("/api/settings", json={"read_captions": False})).status_code == 200
     assert (await site.put("/api/settings", json={"read_captions": "yes"})).status_code in (400, 422)
+
+
+async def test_a_saved_language_choice_says_so_beside_its_heading(site):
+    r = await site.post("/settings/languages", data={"lang_en": "1", "lang_es": "1"}, headers={"hx-request": "true"})
+    assert r.status_code == 200 and '<p class="note">Languages saved.</p>' in r.text
