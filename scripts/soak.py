@@ -32,12 +32,13 @@ from urllib.parse import quote, urlsplit
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
-import container_gate as gate  # noqa: E402  (the gate owns the memory budget, the HTTP client and the sampler)
+import container_gate as gate  # noqa: E402  (the gate owns the HTTP client and the sampler)
 
 # ---- the limits: the only place a soak limit lives. Tighten after calibration; never loosen without the owner. -----------
 # shortcut: provisional. The slope and the 15% rule are set from reasoning, not yet from three calibration runs on a Docker host
 # (docs/qa/nightly.md). Set the slope to about 2x the largest slope those runs show, then tighten.
-LIMITS = {"warm_up": 0.20, "rss_slope_mib_per_hour": 24.0, "last_quarter_over_second": 1.15, "fd_slack": 5, "min_points": 8}
+LIMITS = {"warm_up": 0.20, "rss_slope_mib_per_hour": 24.0, "last_quarter_over_second": 1.15, "fd_slack": 5, "min_points": 8,
+          "memory_held_gib": 1.2}
 MAX_IN_FLIGHT = 2
 MAX_RETRY_WAIT_S = 10.0
 POINT_EVERY_S = 30.0
@@ -68,11 +69,10 @@ def _mean(values: list[float]) -> float:
 
 
 def verdict(samples: list[dict[str, Any]], requests: list[dict[str, Any]], *, healthy: bool | None,
-            limits: dict[str, float] | None = None, memory_budget_gib: float | None = None) -> list[dict[str, Any]]:
-    """Rows of {name, ok, detail}. `samples` are the 30 s points (ts, app_kb, cur, peak, oom_kill, fds); `requests` are
+            limits: dict[str, float] | None = None) -> list[dict[str, Any]]:
+    """Rows of {name, ok, detail}. `samples` are the 30 s points (ts, app_kb, peak, held_peak, oom_kill, fds); `requests` are
     {path, status, s} with status None for a dropped connection. The first fifth of the run is discarded as warm-up."""
     lim = {**LIMITS, **(limits or {})}
-    budget = memory_budget_gib if memory_budget_gib is not None else next(b["limit"] for b in gate.BUDGETS if b["name"] == "memory_peak")
     rows: list[dict[str, Any]] = []
 
     def row(name: str, ok: bool, detail: str) -> None:
@@ -114,9 +114,15 @@ def verdict(samples: list[dict[str, Any]], requests: list[dict[str, Any]], *, he
 
     ooms = [s["oom_kill"] for s in usable if s.get("oom_kill") is not None]
     row("oom_kill", bool(ooms) and max(ooms) == 0, f"counter {max(ooms)}" if ooms else "no counter read")
-    peaks = [s["peak"] for s in usable if s.get("peak") is not None] or [s["cur"] for s in usable if s.get("cur") is not None]
-    peak = max(peaks) / 2**30 if peaks else None
-    row("memory_peak", peak is not None and peak <= budget, f"{peak:.2f} GiB, budget {budget} GiB" if peak is not None else "no reading")
+    # memory.peak counts the file cache of every render written to the cache folder, which the kernel drops when it needs
+    # the room, so over a long run it says how much was written, not how close the container came to its limit. The check
+    # is on what cannot be dropped; memory.peak is printed beside it.
+    held = [s["held_peak"] for s in usable if s.get("held_peak") is not None]
+    peaks = [s["peak"] for s in usable if s.get("peak") is not None]
+    top = max(held) / 2**30 if held else None
+    total = f"; memory.peak with file cache {max(peaks) / 2**30:.2f} GiB" if peaks else ""
+    row("memory_held", top is not None and top <= lim["memory_held_gib"],
+        f"{top:.2f} GiB, limit {lim['memory_held_gib']}{total}" if top is not None else "no reading")
 
     settled = usable[int(len(usable) * lim["warm_up"]):]
     rss = [(s["ts"], s["app_kb"]) for s in settled if s.get("app_kb")]
@@ -320,7 +326,7 @@ def main(argv: list[str] | None = None) -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     (a.out / "soak.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
     (a.out / "soak.md").write_text(markdown(report), encoding="utf-8")
-    keys = ["ts", "app_kb", "cur", "peak", "oom_kill", "fds", "ffn", "sampler_alive"]
+    keys = ["ts", "app_kb", "cur", "peak", "held", "held_peak", "oom_kill", "fds", "ffn", "sampler_alive"]
     with open(a.out / "samples.csv", "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow(keys)
