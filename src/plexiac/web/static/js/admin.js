@@ -27,6 +27,8 @@ document.body.addEventListener("htmx:beforeRequest", (event) => {
   }
   if (el instanceof HTMLFormElement) {
     actions += 1;
+    // the word beside a heading is about the save before this one: it must not be left there if this one fails
+    el.closest("section")?.querySelector(".head .note")?.remove();
     for (const b of el.querySelectorAll("button[type=submit]")) b.setAttribute("aria-busy", "true");
   }
 });
@@ -94,6 +96,10 @@ document.body.addEventListener("htmx:afterRequest", (event) => {
     history.replaceState(history.state, "", here);
   } catch { /* the address is only a convenience */ }
 });
+
+// A section saved by a plain form post comes back with its note already on the page: say it once, as a swap does.
+const sectionNote = document.querySelector("section[data-announce]");
+if (sectionNote) announce(sectionNote.dataset.announce);
 
 // "Saved." on the Web address page arrives with the page. Script speaks it through the live region instead of the note.
 const savedNote = document.getElementById("web-saved");

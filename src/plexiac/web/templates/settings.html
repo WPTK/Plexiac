@@ -4,7 +4,6 @@
 {% block bar %}{{ page_bar("Settings", url('/')) }}{% endblock %}
 {% block main %}
 <div class="plain">
-  {% if flash %}<p class="note" role="status" data-announce="{{ flash }}">{{ flash }}</p>{% endif %}
   {% for s in sections %}{% include "_settings_one.html" %}{% endfor %}
   <section id="sec-web" aria-labelledby="h-web">
     <h2 id="h-web">Web address</h2>

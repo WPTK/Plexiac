@@ -9,6 +9,7 @@ from playwright.sync_api import expect
 
 from plexiac import demo
 
+from . import reach
 from .conftest import PHONE, WIDE, serve, wait_for_items
 from .pages_saved import base_of, clear, make, seed
 from .test_editor_browser import BANNED, open_editor, wait_for_picture
@@ -289,12 +290,29 @@ def test_removing_goes_back_to_saved_says_removed_and_the_piece_is_gone(page_pho
     page.locator("#remove").get_by_role("button", name="Remove").click()
     page.wait_for_url(re.compile(r"/saved$"))
     expect(page.locator("#live")).to_have_text("Removed")
+    expect(page.locator(".note")).to_have_text("Removed")           # the same word, seen as well as heard
+    assert not reach.seen(page, ["#wall .hit a.go"]), "the first piece is still on screen and on top"
     assert page.url == saved_app_url + "/saved", "?deleted= is gone from the address"
     assert page.locator(".notice:visible, [role=alert]:visible").count() == 0, "no banner"
     assert page.locator(f"a[href$='/saved/{made['picture']}']").count() == 0
     assert page.locator("#wall .hit").count() == 4
     gone = page.request.get(f"{saved_app_url}/saved/{made['picture']}")
     assert gone.status == 404
+
+
+def test_removed_is_not_said_again_when_the_page_comes_back_from_the_cache(page_phone, saved_app_url):
+    page = page_phone
+    made = start(page, saved_app_url)
+    page.goto(f"{saved_app_url}/saved/{made['picture']}")
+    page.locator("a[data-open-sheet=remove]").click()
+    page.locator("#remove").get_by_role("button", name="Remove").click()
+    page.wait_for_url(re.compile(r"/saved$"))
+    expect(page.locator(".note")).to_have_text("Removed")
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }))")
+    expect(page.locator(".note")).to_have_text("Removed")
+    # a restored page keeps its old elements; the test browser has no back-forward cache, so the event is sent by hand
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+    expect(page.locator(".note")).to_have_count(0)
 
 
 def test_the_remove_page_works_without_script(browser, saved_app_url):

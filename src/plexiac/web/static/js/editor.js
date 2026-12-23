@@ -33,37 +33,60 @@ const SCRIPT_ROOM = 132;          // three rows of the script
 const MIN_PICTURE = 72;           // shortcut: the picture is never squeezed below this, a window this small has no room for more
 const pin = editor.querySelector(".pin");
 const bar = document.querySelector(".bar");
+const barHeight = () => (bar ? bar.getBoundingClientRect().height : 60);
+const TYPING_LINE = 44;           // one row of the script under the block while typing, when the picture can give it
+
+/** While typing on a phone: the block sits under the bar, or at the top of what shows when the browser has panned down
+ *  past it, and the picture takes what the keyboard leaves. Where even the smallest picture does not fit (or the page is
+ *  zoomed in) data-tight lets the block go. */
+function fitTyping() {
+  const view = window.visualViewport;
+  if (!view || !editor.hasAttribute("data-typing")) { editor.removeAttribute("data-tight"); return; }
+  const top = Math.round(Math.max(barHeight(), view.offsetTop));
+  const room = Math.floor(view.offsetTop + view.height - top - pin.querySelector(".make").getBoundingClientRect().height);
+  editor.toggleAttribute("data-tight", view.scale > 1.01 || room < MIN_PICTURE);
+  pin.style.setProperty("--typing-top", `${top}px`);
+  pin.style.setProperty("--pic-fit", `${Math.max(MIN_PICTURE, room - TYPING_LINE)}px`);
+}
+
 function fit() {
   if (!pin) return;
+  fitTyping();
   const figure = pin.querySelector("figure.pic");
   const pinned = getComputedStyle(pin).position === "sticky";
   const height = pinned ? pin.getBoundingClientRect().height : 0;
-  if (pinned && figure) {
+  if (pinned && figure && !getComputedStyle(editor).getPropertyValue("--typing-view")) {
     const other = height - figure.getBoundingClientRect().height;
-    const room = innerHeight - (bar ? bar.getBoundingClientRect().height : 60) - SCRIPT_ROOM - other;
+    const room = innerHeight - barHeight() - SCRIPT_ROOM - other;
     pin.style.setProperty("--pic-fit", `${Math.max(MIN_PICTURE, Math.floor(room))}px`);
   }
   editor.style.setProperty("--pin", `${Math.round(pin.getBoundingClientRect().height)}px`);
 }
+let queued = 0;
+const later = () => { cancelAnimationFrame(queued); queued = requestAnimationFrame(fit); };   // never resize inside the observer's own turn
 if (pin && "ResizeObserver" in window) {
-  let queued = 0;
-  const later = () => { cancelAnimationFrame(queued); queued = requestAnimationFrame(fit); };   // never resize inside the observer's own turn
   new ResizeObserver(later).observe(pin);
   addEventListener("resize", later);
+  window.visualViewport?.addEventListener("resize", later);   // the keyboard: it changes only this, not the page
+  window.visualViewport?.addEventListener("scroll", later);
 }
 
-// While the caption has focus the layout makes room for the keyboard (editor.css, data-typing). It must not flip back
+// While the caption has focus the layout makes room for the keyboard (editor.css, data-typing, and fitTyping above). It must not flip back
 // before a tap that took the focus away has landed: after a pointer gesture the attribute goes with its click (or, when
 // no click comes, a moment after the pointer is released); when focus leaves by keyboard it goes at once.
 const captionField = document.getElementById("caption");
 let pressed = false, settle = 0;
-const stopTyping = () => editor.removeAttribute("data-typing");
+const stopTyping = () => { editor.removeAttribute("data-typing"); editor.style.minHeight = ""; later(); };
 const done = () => { pressed = false; clearTimeout(settle); if (!captionField.matches(":focus")) stopTyping(); };
 addEventListener("pointerdown", () => { pressed = true; clearTimeout(settle); }, true);
 addEventListener("pointerup", () => { clearTimeout(settle); settle = setTimeout(done, 500); }, true);   // a touch's click comes after its pointerup
 addEventListener("pointercancel", done, true);
 addEventListener("click", done);
-captionField.addEventListener("focus", () => editor.setAttribute("data-typing", ""));
+captionField.addEventListener("focus", () => {
+  editor.style.minHeight = `${editor.offsetHeight}px`;   // the page stays as long, so hiding the frame strip cannot move its scroll
+  editor.setAttribute("data-typing", "");
+  fit();                                                 // at once: the browser is about to look for the field
+});
 captionField.addEventListener("blur", () => { if (!pressed) stopTyping(); });
 
 const memory = remembered();
