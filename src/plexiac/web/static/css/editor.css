@@ -181,6 +181,18 @@
     .editor[data-typing] .pin figure.pic, .editor[data-typing] figure.pic { max-height: 24dvh; }
   }
 
+  /* On an upright phone the picture, the caption and the buttons stay above the keyboard while typing, and the frame
+     strip makes room. The keyboard does not resize the page, so editor.js measures what is left of it: --typing-top and
+     --pic-fit place and size the block, and data-tight (it would not fit) falls back to the rules above. */
+  @media (max-width: 999px) and (min-height: 640px) and (pointer: coarse) {
+    .editor { overflow-anchor: none; }   /* the block changes height while typing: the browser must not scroll to make up for it */
+    .editor[data-typing]:not([data-tight]) { --typing-view: 1; }
+    .editor[data-typing]:not([data-tight]) .pin { position: sticky; top: var(--typing-top, var(--bar, 60px)); }
+    .editor[data-typing]:not([data-tight]) .pin figure.pic { max-height: min(24dvh, var(--pic-fit, 24dvh));
+      max-width: calc(min(24dvh, var(--pic-fit, 24dvh)) * 16 / 9); }
+    .editor[data-typing]:not([data-tight]) :is([data-scrub], [data-scrub-gif], .panels) { display: none; }
+  }
+
   @media (min-width: 1000px) {
     .editor { display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto 1fr; gap: 0 var(--space-6);
       max-width: 1320px; margin: 0 auto; padding: 0 var(--space-5) var(--space-5); align-items: start; }
