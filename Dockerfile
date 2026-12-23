@@ -46,11 +46,12 @@ ENV PLEXIAC_VERSION=${PLEXIAC_VERSION} \
 # driver is kept: the hardware ones are about 70 MB that a container without a graphics card cannot use. LP_NUM_THREADS
 # above holds that driver to two threads; left alone it starts one for every processor the host shows.
 # intel-media-va-driver (Intel) and mesa-va-drivers (AMD) let FFmpeg decode video on a graphics card through VA-API, when
-# compose.yaml passes one in; without one they are never loaded.
+# compose.yaml passes one in; without one they are never loaded. The Intel package exists for x86 only.
 # tesseract-ocr with its English data is the picture-subtitle reader's text recognition; the page-direction data that
 # comes with it is never used and is removed.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg tini mesa-vulkan-drivers intel-media-va-driver mesa-va-drivers tesseract-ocr tesseract-ocr-eng \
+    && apt-get install -y --no-install-recommends ffmpeg tini mesa-vulkan-drivers mesa-va-drivers tesseract-ocr tesseract-ocr-eng \
+       $([ "$(dpkg --print-architecture)" = amd64 ] && echo intel-media-va-driver) \
     && rm -rf /var/lib/apt/lists/* \
     && rm -f /usr/share/tesseract-ocr/*/tessdata/osd.traineddata \
     && (cd /usr/lib/*-linux-gnu && rm -f libvulkan_intel.so libvulkan_intel_hasvk.so libvulkan_radeon.so \

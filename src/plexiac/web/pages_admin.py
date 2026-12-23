@@ -594,7 +594,7 @@ def _decoding_line(hw: Any) -> str:
     if hw.device:
         return "Graphics card, with the processor for files it cannot read"
     if hw.failed:
-        return "Processor, because the graphics card kept failing"
+        return "Processor, because the graphics card failed and was switched off"
     return "Processor, because the graphics card did not work" if hw.present else "Processor"
 
 

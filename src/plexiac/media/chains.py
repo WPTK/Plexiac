@@ -10,7 +10,9 @@ SEEK_LEAD_MS = 1000                      # a transport stream is sought this far
 HYBRID_CODECS = frozenset({"mpeg2video", "vc1"})
 TONEMAPPED = frozenset({"HDR10", "HLG", "DV-HDR10", "DV-HLG"})
 CURVES = frozenset({"hable", "mobius", "reinhard"})
-HW_CODECS = frozenset({"h264", "hevc", "av1", "vp9"})      # decoded on the graphics device when there is one
+# Decoded on the graphics device when there is one. FFmpeg decodes these itself when the chip refuses them; its AV1 VA-API
+# decoder does not and fails instead (seen on a chip without AV1 decoding), so AV1 stays on the processor.
+HW_CODECS = frozenset({"h264", "hevc", "vp9"})
 
 DEINTERLACE = "bwdif=mode=send_frame:parity=auto:deint=interlaced"
 PLACEBO = ("libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:"

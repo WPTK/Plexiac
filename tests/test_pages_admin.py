@@ -695,7 +695,7 @@ async def test_the_details_say_which_path_dolby_vision_5_takes(site, usable, wor
     (HwDecode(), "Processor"),
     (HwDecode("/dev/dri/renderD128", present=True), "Graphics card, with the processor for files it cannot read"),
     (HwDecode(present=True), "Processor, because the graphics card did not work"),
-    (HwDecode(present=True, failed=True), "Processor, because the graphics card kept failing")])
+    (HwDecode(present=True, failed=True), "Processor, because the graphics card failed and was switched off")])
 async def test_the_details_say_what_decodes_video(site, hw, words):
     from types import SimpleNamespace
 

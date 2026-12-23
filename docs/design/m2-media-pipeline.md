@@ -192,13 +192,15 @@ def still_cmd(f, t_ms, out: str, *, height, crop, accurate=True, tonemap="hable"
   that size is raised to the whole budget and runs alone, which keeps it under the container gate's FFmpeg limit.
   `frames.py` and `clip.py` own the retry; a render without the filter is approximate.
 - **Hardware decoding (VA-API).** When a render device is in the container and a one-frame upload to it works at
-  start (`selftest.hwaccel_device`), stills and clips of H.264, HEVC, AV1 and VP9 add `-hwaccel vaapi
+  start (`selftest.hwaccel_device`), stills and clips of H.264, HEVC and VP9 add `-hwaccel vaapi
   -hwaccel_device <node>` to the media input (`chains.hw_input_args`, after `-threads N` and the Vulkan options).
-  Interlaced, MPEG-2, VC-1 and Dolby Vision profile 5 files and the black-bar samples stay on the processor. Frames
-  come back to system memory, so the filters do not change. `context.HwDecode.run` repeats a failed attempt without the
-  device and switches it off after three failures in a row; FFmpeg itself falls back to software decoding when the chip
-  refuses a format, and the command then succeeds. The pictures are the same up to decoder rounding, so the cache key
-  does not say which decoded them. `admission.HW_MB_PER_MPIXEL` is the driver's share of the memory estimate.
+  AV1, interlaced, MPEG-2, VC-1 and Dolby Vision profile 5 files and the black-bar samples stay on the processor.
+  Frames come back to system memory, so the filters do not change. For the three codecs FFmpeg itself falls back to
+  software decoding when the chip refuses a format, and the command then succeeds; its AV1 VA-API decoder has no such
+  fallback, which is why AV1 is left out. `context.HwDecode.run` repeats a failed attempt (a still with no picture
+  included) without the device, and switches the device off after three such failures in a row or one timeout. The
+  pictures are the same up to decoder rounding, so the cache key does not say which decoded them.
+  `admission.HW_MB_PER_MPIXEL` is the driver's share of the memory estimate.
 - The functions are pure: same inputs, same argument list. Table-test them.
 
 ## `media/cache.py` : bounded disk cache

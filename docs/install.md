@@ -130,7 +130,8 @@ Nothing else is needed. If the media or data folder does not exist, Docker creat
 
 On a Linux machine with an Intel or AMD graphics chip, Plexiac can use it to decode video for stills and clips. It
 takes work off the processor; do not expect pictures to appear much sooner. Nothing else changes: the filters and the
-encoding stay on the processor, and a file the chip cannot read is decoded on the processor as before. Docker Desktop
+encoding stay on the processor, and a file the chip cannot read is decoded on the processor as before. AV1
+files are always decoded on the processor. Docker Desktop
 on Windows or macOS cannot pass the chip to the container, so leave this off there.
 
 1. Check that the machine has it: `ls /dev/dri` lists a name such as `renderD128`.
@@ -363,8 +364,8 @@ Open **Status** from the menu. What you see:
   (safe; pictures are cut again when needed).
 - **Decoding**: *Processor* on most machines. *Graphics card* when one was passed to the container
   ([hardware decoding](#hardware-decoding-optional)) and passed a test at start. *Because the graphics card did not
-  work* means one was passed but the test failed, most often the group number; *kept failing* means it failed on three
-  pictures in a row and is left alone until Plexiac restarts.
+  work* means one was passed but the test failed, most often the group number; *failed and was switched off* means it failed on
+  three pictures in a row, or once ran out of time, and is left alone until Plexiac restarts.
 - **Dolby colour**: which path pictures and clips of Dolby Vision profile 5 files take. *Vulkan tone mapping* means
   the image has a software Vulkan device and the filter that handles these files runs. *Basic conversion, colours
   may be off* means it does not, so these pictures are made without tone mapping and are labelled approximate. This

@@ -23,9 +23,11 @@ async def _probe_vulkan(app: Any, runner: Runner) -> None:
 
 async def _probe_hwaccel(app: Any, runner: Runner) -> None:
     """Hardware decoding is decided in the background; until it answers, the processor decodes."""
+    hw = app.state.media.hw                 # shared by every copy of the context; taken before the first wait
     nodes = await asyncio.to_thread(selftest.render_nodes)
-    app.state.media.hw.present = bool(nodes)
-    app.state.media.hw.device = await selftest.hwaccel_device(runner, nodes)
+    device = await selftest.hwaccel_device(runner, nodes)
+    # both at once: until the answer is in, the Status page must not say the device did not work
+    hw.present, hw.device = bool(nodes), device
 
 
 async def _self_tests(app: Any, runner: Runner) -> None:

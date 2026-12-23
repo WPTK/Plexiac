@@ -29,7 +29,7 @@ class HwDecode:
     device: str | None = None
     present: bool = False         # a render device is in the container, whether or not it works
     failures: int = 0
-    failed: bool = False          # switched off after `HW_FAILURES`
+    failed: bool = False          # switched off after `HW_FAILURES`, or one timeout
 
     async def run(self, f: MediaFacts, attempt: Callable[[str | None], Awaitable[T]]) -> T:
         """`attempt(device)` when the device may decode `f`, and `attempt(None)`, the processor, when it may not or the
@@ -40,10 +40,11 @@ class HwDecode:
             return await attempt(None)
         try:
             done = await attempt(device)
-        except FFmpegError:
+        except FFmpegError as e:
             done = await attempt(None)
             self.failures += 1
-            if self.failures >= HW_FAILURES:
+            # a timeout costs the whole time limit before the processor even starts: once is enough
+            if self.failures >= HW_FAILURES or e.returncode == -1:
                 self.device, self.failed = None, True
             return done
         self.failures = 0

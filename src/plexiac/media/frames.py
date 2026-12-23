@@ -109,14 +109,18 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                                                        placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"),
                                                        hw=bool(chains.hw_input_args(f, hw)))
                         await ctx.runner.run(args, weight_mb=weight, timeout_s=limit_s, on_stderr=tails.append)
+                        if not out.is_file():       # exit 0 and no picture is a failed decode too: `HwDecode` retries it
+                            raise FFmpegError(0, "FFmpeg wrote no picture", _redact(args))
 
                     try:
                         await ctx.hw.run(f, decode)
                     except FFmpegError as e:
-                        # A seek that decodes nothing: newer FFmpeg fails here, older exits 0 with no file.
-                        if not (chains.indexless(f) and NO_FRAME in e.stderr_tail):
+                        # A seek that decodes nothing: newer FFmpeg fails here, older exits 0 with no file (code 0,
+                        # raised above; the next pass or the check below handles it).
+                        if e.returncode and not (chains.indexless(f) and NO_FRAME in e.stderr_tail):
                             raise
-                        tails.append(e.stderr_tail)
+                        if e.returncode:
+                            tails.append(e.stderr_tail)
                     if out.is_file():
                         break
                 if not out.is_file():
