@@ -126,6 +126,13 @@ def regression_inputs() -> Iterator[tuple[bytes, str | None]]:
         yield rng.randbytes(rng.randrange(1, 200)), "ttml"
 
 
+def failure_text(e: SubtitleReadError) -> str:
+    """What the reader said, with the kind of error and its text when there is one. The app shows a person the
+    sentence only; a fuzz report needs the kind, and its inputs are generated, never a library's."""
+    kind, detail = getattr(e, "kind", ""), getattr(e, "detail", "")
+    return f"{e} [{kind}: {detail}]" if kind else str(e)
+
+
 def check_one(worker: ParseWorker, data: bytes, hint: str | None, strip_sdh: bool, timeout: float, memory_mib: float = 200.0) -> str | None:
     """None when the input is handled as documented; otherwise one sentence saying how it was not.
 
@@ -142,7 +149,7 @@ def check_one(worker: ParseWorker, data: bytes, hint: str | None, strip_sdh: boo
     except ReaderStopped:
         return f"took longer than {timeout:g} s and the reader process was stopped"
     except SubtitleReadError as e:
-        return f"{e} {getattr(e, 'detail', '')}".strip()
+        return failure_text(e)
     elapsed = time.monotonic() - t0
     if elapsed > timeout:
         return f"took {elapsed:.1f} s, over the limit of {timeout:g} s"
@@ -155,7 +162,7 @@ def check_one(worker: ParseWorker, data: bytes, hint: str | None, strip_sdh: boo
     except ReaderStopped:
         return f"took longer than {timeout * TRACED_SLOWDOWN:g} s traced and the reader process was stopped"
     except SubtitleReadError as e:
-        return f"{e} {getattr(e, 'detail', '')}".strip()
+        return failure_text(e)
     if peak is not None and peak > memory_mib * 2**20:
         return f"allocated {peak / 2**20:.0f} MiB at its peak, over {memory_mib:g} MiB"
     return None
