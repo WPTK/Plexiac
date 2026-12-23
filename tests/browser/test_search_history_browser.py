@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import threading
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -41,6 +42,35 @@ def at_query(page, text: str | None) -> None:
                                      && (document.querySelector('#q').value.trim() || null) === t""", arg=text)
     if text:
         wait_wall(page)
+
+
+def retype(page, text: str, delay: int = 0) -> None:
+    """Type `text` over what the box holds. The box is never empty on the way: emptied first, a pause before the first key
+    longer than the typing delay sends the page to the start page, and the words go with it."""
+    page.locator("#q").select_text()
+    page.keyboard.type(text, delay=delay)
+
+
+@pytest.fixture
+def hold_search(monkeypatch):
+    """`hold_search(text)`: from then on the server answers no search for `text` until the test is over; returns the list
+    the held queries are added to. Held by the server and not by page.route: under load Chromium now and then sends an
+    XHR past request interception, so the route never sees it and the answer arrives."""
+    release = threading.Event()
+    real = pages_search._view
+    held: list[str] = []
+
+    def hold(text: str) -> list[str]:
+        def view(request, q, *args, **kwargs):
+            if q == text:
+                held.append(q)
+                release.wait(30)
+            return real(request, q, *args, **kwargs)
+        monkeypatch.setattr(pages_search, "_view", view)
+        return held
+
+    yield hold
+    release.set()
 
 
 def press_enter(page) -> None:
@@ -96,8 +126,7 @@ def test_twelve_keys_with_no_delay_start_no_frame_before_the_list_settles(page_w
     wire = Wire(page)
     tiny_frames(page)
     page.goto(app_url + "/search?q=zzqq")
-    page.locator("#q").fill("")
-    page.keyboard.type("are you kidd", delay=0)
+    retype(page, "are you kidd", delay=0)
     page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'are you kidd'")
     wait_wall(page)
     blobs_shown(page)
@@ -179,8 +208,7 @@ def test_a_settled_search_is_one_entry_and_back_steps_over_searches(page_wide, a
     page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
     wait_wall(page)
     assert hist(page) == start + 1, "the Enter on the start page is one new entry"
-    page.locator("#q").fill("")
-    page.keyboard.type("glove", delay=20)
+    retype(page, "glove", delay=20)
     at_query(page, "glove")
     assert hist(page) == start + 2, "the first typed change after a load is one new entry"
     press_enter(page)
@@ -228,8 +256,7 @@ def test_after_a_reload_of_a_later_search_emptying_the_box_lands_on_start(page_w
     search. The referrer is pinned here so every engine proves that case."""
     page = page_wide
     search_from_start(page, app_url)
-    page.locator("#q").fill("")
-    page.keyboard.type("glove", delay=20)
+    retype(page, "glove", delay=20)
     at_query(page, "glove")
     page.add_init_script("Object.defineProperty(Document.prototype, 'referrer', { get: () => location.origin + '/' });")
     page.reload()
@@ -246,8 +273,7 @@ def test_the_first_search_still_knows_the_start_page_is_below_it(page_wide, app_
     if how == "reload":
         page.reload()
     else:
-        page.locator("#q").fill("")
-        page.keyboard.type("glove", delay=20)
+        retype(page, "glove", delay=20)
         at_query(page, "glove")
         page.go_back()
     at_query(page, "harbor")
@@ -261,8 +287,7 @@ def test_emptying_the_box_after_typing_more_replaces_the_entry_as_before(page_wi
     not the start page, so it must not be walked back to."""
     page = page_wide
     start = search_from_start(page, app_url)
-    page.locator("#q").fill("")
-    page.keyboard.type("glove", delay=20)
+    retype(page, "glove", delay=20)
     at_query(page, "glove")
     assert hist(page) == start + 2
     empty_the_box(page)
@@ -293,7 +318,7 @@ addEventListener('DOMContentLoaded', () => {
 """
 
 
-def test_back_while_a_search_loads_ends_the_request_and_shows_no_error(page_wide, app_url):
+def test_back_while_a_search_loads_ends_the_request_and_shows_no_error(page_wide, app_url, hold_search):
     """Each search is a history entry in one document and Back loads the page again. The request still in flight must be
     ended by the page (an abort): left to the browser, WebKit reports it as a failure and the page being left shows
     "Could not reach the server"."""
@@ -306,11 +331,9 @@ def test_back_while_a_search_loads_ends_the_request_and_shows_no_error(page_wide
     page.keyboard.type("harbor", delay=20)
     page.keyboard.press("Enter")
     at_query(page, "harbor")
-    page.locator("#q").fill("")
-    page.keyboard.type("glove", delay=20)
+    retype(page, "glove", delay=20)
     at_query(page, "glove")
-    held: list = []
-    page.route(lambda u: "/search?" in u and "q=glove" in u and "prefix=1" not in u, held.append)   # never answers
+    held = hold_search("glove")
     page.keyboard.press("Enter")
     wait_for_items(page, held)
     saw.clear()                                  # typing replaces its own requests; only what Back does counts
@@ -330,7 +353,7 @@ addEventListener('pagehide', () => sessionStorage.setItem('left',
 
 
 @pytest.mark.parametrize("step", ["back", "forward"])
-def test_back_or_forward_to_another_page_while_a_search_loads_leaves_no_error_box(page_wide, app_url, step):
+def test_back_or_forward_to_another_page_while_a_search_loads_leaves_no_error_box(page_wide, app_url, step, hold_search):
     """Back and Forward to another document give the page no moment to end its request first, and WebKit reports the
     request it then ends itself as a network failure. The page being left must not keep "Could not reach the server"."""
     page = page_wide
@@ -343,8 +366,7 @@ def test_back_or_forward_to_another_page_while_a_search_loads_leaves_no_error_bo
     if step == "forward":
         page.go_back()
         at_query(page, "harbor")
-    held: list = []
-    page.route(lambda u: "/search?" in u and "q=glove" in u, held.append)   # never answers
+    held = hold_search("glove")
     page.locator("#q").fill("glove")
     wait_for_items(page, held)
     page.evaluate("sessionStorage.removeItem('left')")
@@ -386,8 +408,7 @@ def test_enter_before_the_results_arrive_is_one_entry_and_back_shows_the_page_be
     page.goto(app_url + "/search?q=kidding")
     wait_wall(page)
     start = hist(page)
-    page.locator("#q").fill("")
-    page.keyboard.type("harbor", delay=0)
+    retype(page, "harbor", delay=0)
     press_enter(page)
     assert hist(page) == start + 1 and query(page) == "harbor"
     page.go_back()
@@ -410,8 +431,7 @@ def test_typing_adds_one_entry_not_one_per_letter(page_wide, app_url):
     page.goto(app_url + "/search?q=harbor")
     wait_wall(page)
     start = hist(page)
-    page.locator("#q").fill("")
-    page.keyboard.type("kidding", delay=15)
+    retype(page, "kidding", delay=15)
     at_query(page, "kidding")
     assert hist(page) == start + 1, "a typed word is one entry, however many letters"
 
@@ -438,7 +458,7 @@ def test_back_after_a_quick_submit_returns_to_the_page_before_it(page_wide, app_
     page.goto(app_url + "/search?q=kidding")
     wait_wall(page)
     start = hist(page)
-    page.locator("#q").fill("")
+    page.locator("#q").select_text()
     page.locator("#q").press_sequentially("harbor", delay=0)
     press_enter(page)                                 # pressed before the live search could rewrite the address
     assert hist(page) == start + 1
@@ -577,8 +597,7 @@ def test_a_newer_search_cancels_the_older_request(page_wide, app_url):
         document.body.addEventListener("htmx:xhr:abort", () => window.__sent.push("abort"));
     }""")
     page.route("**/search?*prefix=1*", lambda route: held.append(route))
-    page.locator("#q").fill("")
-    page.keyboard.type("ki", delay=0)
+    retype(page, "ki", delay=0)
     deadline = 40
     while not held and deadline:
         page.wait_for_timeout(50)
@@ -615,8 +634,7 @@ def test_a_show_more_answer_that_arrives_after_a_newer_search_is_not_drawn(page_
     assert held, "Show more never went out"
     hrefs = lambda: page.eval_on_selector_all("#wall .hit a.go", "(a) => a.map((x) => x.getAttribute('href'))")  # noqa: E731
     older = hrefs()
-    page.locator("#q").fill("")
-    page.keyboard.type("harbor", delay=0)
+    retype(page, "harbor", delay=0)
     page.wait_for_function("() => new URL(location.href).searchParams.get('q') === 'harbor'")
     wait_wall(page)
     harbor = hrefs()
@@ -636,8 +654,7 @@ def test_a_failing_search_request_says_so_and_offers_try_again(page_wide, app_ur
     page.goto(app_url + "/search?q=harbor")
     wait_wall(page)
     page.route("**/search?*prefix=1*", lambda route: route.fulfill(status=500, body="no"))
-    page.locator("#q").fill("")
-    page.keyboard.type("kidding", delay=0)
+    retype(page, "kidding", delay=0)
     expect(page.locator(".empty .none")).to_have_text("The search failed.")
     page.unroute("**/search?*prefix=1*")
     page.get_by_role("button", name="Try again").click()

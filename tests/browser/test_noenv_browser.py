@@ -119,7 +119,7 @@ def test_a_refused_web_address_puts_focus_on_the_field(page_phone, scratch_app_u
     with page.expect_navigation():
         page.locator("button.btn.main").click()
     expect(page.locator("#w-proxies-err")).to_be_visible()
-    assert page.evaluate("document.activeElement.id") == "w-proxies", "the first refused field has focus"
+    expect(page.locator("#w-proxies")).to_be_focused()      # autofocus runs at a render, which may follow the load
     assert page.locator("[autofocus]").count() == 1
     page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
     from .reach import seen
@@ -132,4 +132,4 @@ def test_a_refused_link_field_takes_focus_when_it_is_the_only_one(page_phone, sc
     page.locator("#l-public_url").fill("not an address")
     with page.expect_navigation():
         page.locator("button.btn.main").click()
-    assert page.evaluate("document.activeElement.id") == "l-public_url"
+    expect(page.locator("#l-public_url")).to_be_focused()
