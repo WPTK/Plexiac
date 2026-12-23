@@ -328,3 +328,54 @@ def test_a_long_unbroken_word_wraps_inside_the_script_row(browser, app_url, size
         assert seen["over"] <= 0 and seen["right"] <= seen["edge"], seen
     finally:
         context.close()
+
+
+# --- short windows: the first view holds the controls, and the page does not scroll for a caption ---------------------------
+
+FIRST_VIEW = """() => {
+  const low = (sel) => { const b = document.querySelector(sel).getBoundingClientRect(); return Math.round(b.bottom); };
+  return { step: low('.step'), caption: low('#caption'), send: low('[data-send] [data-act=save]'), picture: Math.round(document.querySelector('figure.pic').getBoundingClientRect().height),
+           window: innerHeight, over: document.documentElement.scrollWidth - document.documentElement.clientWidth };
+}"""
+
+
+def test_in_a_640_by_400_window_the_first_control_and_the_send_row_are_in_the_first_view(browser, app_url):
+    context = browser.new_context(viewport={"width": 640, "height": 400}, device_scale_factor=1)
+    page = context.new_page()
+    page.set_default_timeout(10_000)
+    try:
+        open_editor(page, app_url, t=5000)
+        seen = page.evaluate(FIRST_VIEW)
+        assert seen["over"] <= 0, seen
+        assert max(seen["step"], seen["caption"], seen["send"]) <= seen["window"], f"below the fold: {seen}"
+    finally:
+        context.close()
+
+
+def test_at_320_px_wide_the_editor_does_not_scroll_sideways(browser, app_url):
+    context = browser.new_context(viewport={"width": 320, "height": 640}, has_touch=True, is_mobile=True, device_scale_factor=1)
+    page = context.new_page()
+    page.set_default_timeout(10_000)
+    try:
+        open_editor(page, app_url, t=5000)
+        assert page.evaluate(FIRST_VIEW)["over"] <= 0
+    finally:
+        context.close()
+
+
+@pytest.mark.parametrize("size", [(1280, 800), (1366, 768)], ids=["1280x800", "1366x768"])
+def test_in_two_columns_a_three_line_caption_and_the_hold_line_do_not_make_the_page_scroll(browser, app_url, size):
+    """The picture gives way to what grows under it: the three-line caption and, on a plain address, the hold line."""
+    context = browser.new_context(viewport={"width": size[0], "height": size[1]}, device_scale_factor=1)
+    context.add_init_script("Object.defineProperty(window, 'isSecureContext', { value: false });")
+    page = context.new_page()
+    page.set_default_timeout(10_000)
+    try:
+        open_editor(page, app_url, t=5000)
+        words = " ".join(["word"] * 45)
+        page.locator("#caption").fill(words)
+        settle(page)
+        seen = page.evaluate("() => ({ scroll: document.documentElement.scrollHeight, window: innerHeight, caption: Math.round(document.getElementById('caption').getBoundingClientRect().height) })")
+        assert seen["scroll"] <= seen["window"], f"the page scrolls: {seen}"
+    finally:
+        context.close()

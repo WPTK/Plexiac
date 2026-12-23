@@ -348,3 +348,24 @@ def test_with_a_keyboard_up_a_refused_values_sentence_is_seen_next_to_its_field(
         assert not problems, "the refusal is not on the screen beside its field: " + "; ".join(problems)
     finally:
         context.close()
+
+
+# --- a fast double tap on an arrow or a button does not zoom the page ---------------------------------------------------
+
+TOUCH = """(selectors) => selectors.map((sel) => [sel, [...document.querySelectorAll(sel)].map((el) => getComputedStyle(el).touchAction)])"""
+
+
+def test_buttons_and_arrows_do_not_zoom_on_a_double_tap(browser, app_url):
+    """`manipulation` keeps pan and pinch and drops the double-tap zoom. The scrubber is left alone: it takes its own drag."""
+    context = browser.new_context(viewport={"width": 390, "height": 664}, has_touch=True, is_mobile=True, device_scale_factor=1)
+    page = context.new_page()
+    try:
+        page.goto(f"{app_url}/edit/{ITEM}?t=5000", wait_until="domcontentloaded")
+        page.locator(".step").first.wait_for()
+        seen = dict(page.evaluate(TOUCH, [".step", ".btn", ".tabs button", ".seg button", ".chip", ".icon"]))
+        for sel, values in seen.items():
+            assert all(v == "manipulation" for v in values), (sel, values)
+        assert seen[".step"] and seen[".btn"] and seen[".tabs button"]
+        assert page.evaluate("getComputedStyle(document.getElementById('scrubber')).touchAction") != "manipulation"
+    finally:
+        context.close()

@@ -196,6 +196,93 @@ def test_a_settled_search_is_one_entry_and_back_steps_over_searches(page_wide, a
     assert hist(page) == start + 2
 
 
+def search_from_start(page, app_url: str, text: str = "harbor") -> int:
+    """A page before the start page, the start page, then a search by Enter. Returns the history length on the start page."""
+    page.goto(app_url + "/search?q=kidding")
+    page.goto(app_url + "/")
+    start = hist(page)
+    page.locator("#q").click()
+    page.keyboard.type(text, delay=0)
+    page.keyboard.press("Enter")
+    at_query(page, text)                              # the results page is loaded and drawn, not only addressed
+    return start
+
+
+def empty_the_box(page) -> None:
+    page.locator("#q").fill("")
+    page.wait_for_function("() => location.pathname === '/' && document.querySelector('#q').value === ''")
+    page.locator(".start h1").wait_for(state="visible")
+
+
+def test_emptying_the_box_after_a_search_from_start_needs_one_back(page_wide, app_url):
+    page = page_wide
+    start = search_from_start(page, app_url)
+    empty_the_box(page)
+    assert hist(page) == start + 1, "the start page is the entry below; going back to it is not a new entry"
+    page.go_back()
+    at_query(page, "kidding")                            # one press of Back leaves the start page for the page before it
+
+
+def test_after_a_reload_of_a_later_search_emptying_the_box_lands_on_start(page_wide, app_url):
+    """Some browsers keep the start page as the referrer across a reload, but the entry below a later search is an older
+    search. The referrer is pinned here so every engine proves that case."""
+    page = page_wide
+    search_from_start(page, app_url)
+    page.locator("#q").fill("")
+    page.keyboard.type("glove", delay=20)
+    at_query(page, "glove")
+    page.add_init_script("Object.defineProperty(Document.prototype, 'referrer', { get: () => location.origin + '/' });")
+    page.reload()
+    at_query(page, "glove")
+    empty_the_box(page)                                  # waits for the start page, not for "harbor"
+    page.go_back()
+    at_query(page, "harbor")
+
+
+@pytest.mark.parametrize("how", ["reload", "typed-then-back"])
+def test_the_first_search_still_knows_the_start_page_is_below_it(page_wide, app_url, how):
+    page = page_wide
+    search_from_start(page, app_url)
+    if how == "reload":
+        page.reload()
+    else:
+        page.locator("#q").fill("")
+        page.keyboard.type("glove", delay=20)
+        at_query(page, "glove")
+        page.go_back()
+    at_query(page, "harbor")
+    empty_the_box(page)
+    page.go_back()
+    at_query(page, "kidding")                            # not a second copy of the start page
+
+
+def test_emptying_the_box_after_typing_more_replaces_the_entry_as_before(page_wide, app_url):
+    """Once the person has typed on the results page a new entry sits above the first one: the page below is a search,
+    not the start page, so it must not be walked back to."""
+    page = page_wide
+    start = search_from_start(page, app_url)
+    page.locator("#q").fill("")
+    page.keyboard.type("glove", delay=20)
+    at_query(page, "glove")
+    assert hist(page) == start + 2
+    empty_the_box(page)
+    assert hist(page) == start + 2, "the typed entry was replaced by the start page"
+    page.go_back()
+    at_query(page, "harbor")
+
+
+def test_emptying_the_box_on_a_results_page_with_no_start_below_lands_on_start(page_wide, app_url):
+    page = page_wide
+    page.goto(app_url + "/search?q=kidding")
+    page.goto(app_url + "/search?q=harbor")           # a bookmarked or shared results page: what is below is another search
+    at_query(page, "harbor")
+    start = hist(page)
+    empty_the_box(page)
+    assert hist(page) == start, "the entry was replaced, none added"
+    page.go_back()
+    at_query(page, "kidding")
+
+
 # What htmx says about its requests, and any error box, told to the console so it is heard from a page that is being left.
 REPORTS = """
 addEventListener('DOMContentLoaded', () => {

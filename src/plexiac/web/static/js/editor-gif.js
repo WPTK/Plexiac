@@ -15,7 +15,7 @@
 //                sentence and Try again. Any change drops the made file and returns to "Make GIF".
 
 import { cancel, fetchBlob, fetchJSON } from "./net.js";
-import { announce } from "./ui.js";
+import { announce, busy as setBusy, showFrames } from "./ui.js";
 import { bindStep } from "./editor-scrubber.js";
 import {
   DEFAULT_FRAME_MS, GIF_WINDOW_MS, adjustSpan, capSpan, captionFromLines, clamp, clipBody, fileFormat, fileStem,
@@ -104,6 +104,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
   async function loadThumbs() {
     const mine = win;
     const center = Math.round((win.start + win.end) / 2);
+    setBusy(thumbsEl, true);
     try {
       const list = await fetchJSON(`${href("/api/strip")}?item=${data.item.id}&t=${center}&span=${win.end - win.start}&count=${THUMB_COUNT}&h=${THUMB_HEIGHT}`,
         { key: "gif-strip" });
@@ -114,18 +115,9 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
       const settled = win;
       await afterFirstPicture;                 // the big picture is asked for first; the small frames wait their turn
       if (settled !== win) return;
-      thumbsEl.replaceChildren(...urls.map((src) => {
-        const image = new Image();
-        image.alt = "";
-        image.draggable = false;            // a press and a move on it must not start the browser's own picture drag
-        image.width = 213;
-        image.height = 120;
-        image.decoding = "async";
-        image.src = src;
-        return image;
-      }));
+      showFrames(thumbsEl, urls, { width: 213, height: 120 });
     } catch (error) {
-      if (!error.aborted) { times = []; urls = []; thumbsEl.replaceChildren(); }   // the ends still work without pictures
+      if (!error.aborted) { times = []; urls = []; thumbsEl.replaceChildren(); setBusy(thumbsEl, false); }   // the ends still work without pictures
     }
   }
 
@@ -293,6 +285,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
       if (video) { madeVideo.src = url; madeVideo.setAttribute("aria-label", alt); madeVideo.hidden = false; }
       else { madeImage.src = url; madeImage.alt = alt; madeImage.hidden = false; }
       mark.hidden = false;
+      setBusy(pic.closest("figure"), false);             // the made piece covers the picture: nothing under it is still waited for
       pic.setAttribute("aria-hidden", "true");           // the made piece is the figure now; do not read it twice
       show("made");
       showPicture();

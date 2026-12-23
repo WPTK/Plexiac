@@ -44,7 +44,9 @@
 
   /* ---- additions the markup needs: the page shell around the mock-up's rules ---- */
   .p-start main { flex: 1; display: flex; flex-direction: column; }
-  .p-results .results-region[aria-busy="true"] { opacity: .6; transition: opacity .12s; }
+  /* A slow answer is on its way: the old results are dimmed and cannot be tapped (a tap would leave for a page the new answer
+     is about to replace). Not inert: a keyboard still reaches the links and Show more. */
+  .p-results .results-region[aria-busy="true"] { opacity: .6; pointer-events: none; transition: opacity .12s; }
   a.lk { display: inline-flex; align-items: center; }
   .hit .go:focus-visible { outline-offset: 4px; }
   .hit mark { background: none; color: inherit; font-weight: var(--fw-2); }

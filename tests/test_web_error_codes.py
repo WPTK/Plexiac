@@ -72,6 +72,7 @@ async def test_a_refusal_keeps_the_sentence_it_always_had(env):
     (Busy(), 429, "busy"),
     (FFmpegError(-1, "", []), 504, "render_timeout"),
     (FFmpegError(1, "", []), 502, "source_unreadable"),
+    (FFmpegError(0, "", []), 502, "no_picture"),
     (KeyError(5), 404, "title_gone"),
     (MediaMissing("x"), 404, "file_missing"),
     (MediaOutsideRoots("x"), 409, "file_outside_roots"),
