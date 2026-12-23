@@ -35,9 +35,11 @@ PARSE_LIMIT_S = 15.0
 START_LIMIT_S = 30.0          # a cold start imports the readers; it is allowed longer than one file
 WATCHDOG_SLACK_S = 5.0        # the process ends itself this long after a request's limit, if the server is gone
 
-# One subtitle file. A long film's text subtitles are well under 1 MB; a typeset ASS file for a whole season can reach a
-# few MB. 4 MiB is four times the long end of ordinary files; bigger is refused with a plain reason, not read.
-MAX_INPUT_BYTES = 4 * 2**20
+# One subtitle file. A long film's text subtitles are well under 1 MB; a heavily typeset ASS file runs to several MB, much
+# of it drawing commands. Bigger is refused with a plain reason, not read. Measured at 16 MiB of ASS on four 2020s desktop
+# processor cores: short lines 6.4 s and 225 MiB resident (the worst case), typeset 3.4 s and 176 MiB, drawings 0.5 s; at
+# 24 MiB of short lines the cues no longer fit MAX_REPLY_BYTES.
+MAX_INPUT_BYTES = 16 * 2**20
 MAX_REPLY_BYTES = 16 * 2**20  # cues as JSON; the text of a file cannot grow much when cleaned
 
 

@@ -300,3 +300,38 @@ def test_a_title_the_reader_found_nothing_in_is_not_read_again(con):
     con.execute("INSERT INTO job(item_id, lane, state, updated_at) VALUES (?, 'ocr', 'done', 1)", (item,))
     assert maintenance.rebuild_index(con)["queued"] == 0
     assert con.execute("SELECT state FROM job WHERE item_id = ?", (item,)).fetchone()[0] == "done"
+
+
+def test_a_stop_interrupts_the_scan_for_lines_to_update(con):
+    """The scan reads every stored line; a stop must not have to wait for it, and leaves the pass to the next start."""
+    _, ids = _library_of_three(con, 1)
+    con.execute("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 20000) "
+                "INSERT INTO cue(item_id, seq, start_ms, end_ms, text) SELECT ?, i + 100, i, i, 'plain line' FROM n", (ids[0],))
+    con.execute("DELETE FROM meta WHERE key = ?", (maintenance.NORM_KEY,))
+    assert maintenance.renormalise(con, stop=lambda: True) == 0
+    assert con.execute("SELECT 1 FROM meta WHERE key = ?", (maintenance.NORM_KEY,)).fetchone() is None
+    assert not con.in_transaction
+    assert maintenance.renormalise(con) == 0         # the connection still works and the next start finishes it
+    assert con.execute("SELECT value FROM meta WHERE key = ?", (maintenance.NORM_KEY,)).fetchone()[0] == maintenance.NORM_VERSION
+
+
+def test_a_stop_interrupts_the_word_list_rebuild(con):
+    lib = add_library(con)
+    item = add_item(con, lib, "Film", sub_state="indexed", sub_source="plex")
+    real = SqliteTextIndex(con)
+    with db.transaction(con):
+        index(con, real, item, say("caf\u00e9 " + " ".join(f"w{i:05d}" for i in range(20000))))
+    store.refresh_vocab(con, real)
+    before = con.execute("SELECT count(*) FROM vocab").fetchone()[0]
+    con.execute("DELETE FROM meta WHERE key = ?", (maintenance.NORM_KEY,))
+    stopping = []
+
+    class StopsDuringTheWordList(SqliteTextIndex):
+        def terms(self, min_docs: int = 1):
+            stopping.append(True)
+            yield from super().terms(min_docs)
+
+    assert maintenance.renormalise(con, engine=StopsDuringTheWordList(con), stop=lambda: bool(stopping)) == 0
+    assert con.execute("SELECT count(*) FROM vocab").fetchone()[0] == before
+    assert con.execute("SELECT 1 FROM meta WHERE key = ?", (maintenance.NORM_KEY,)).fetchone() is None
+    assert not con.in_transaction

@@ -42,6 +42,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
+- A GIF or video made before this update is made again the next time it is asked for, with the new caption drawing.
 - The database moves to version 5 on first start. Going back to an older version afterwards means restoring the
   backup taken before the update.
 - The image is about 150 MB larger: it now carries Tesseract with English data (picture subtitles) and the speech
@@ -86,7 +87,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 - The server no longer keeps a database connection open for every worker thread it has retired. On a server left
   running, the count of open files and the memory in use grew with every burst of searches.
 - One damaged subtitle file can no longer freeze the whole server. Subtitle files are now read in a separate process
-  with a 15 second limit and a 4 MiB limit; a file over either fails its own job with a plain reason.
+  with a 15 second limit and a 16 MiB limit; a file over either fails its own job with a plain reason.
 - A very long subtitle line that opens a bracket and never closes it is read in time that grows with its length, not
   with the square of it.
 - Long Chinese, Japanese and Korean captions wrap between characters instead of shrinking to the smallest size.

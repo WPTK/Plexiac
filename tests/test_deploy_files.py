@@ -181,3 +181,9 @@ def test_the_intel_driver_is_installed_only_where_the_package_exists() -> None:
     text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert text.count("echo intel-media-va-driver") == 1 and '"$(dpkg --print-architecture)" = amd64' in text
     assert not re.search(r"apt-get install[^\n]*(?<!echo )intel-media-va-driver", text)
+
+
+def test_the_software_vulkan_driver_writes_its_shader_cache_outside_the_data_folder() -> None:
+    """Left alone it writes under HOME, which is /data: files the cache limit never counts."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert re.search(r"^\s+MESA_SHADER_CACHE_DIR=/tmp/\S+", text, flags=re.M)

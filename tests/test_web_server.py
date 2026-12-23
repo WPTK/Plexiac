@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+import time
 
 import httpx
 import pytest
@@ -571,3 +572,41 @@ async def test_an_install_that_has_already_read_is_not_held(cfg):
     con = db.connect(cfg.db_path)
     assert con.execute("SELECT 1 FROM meta WHERE key = ?", (settings.READING_STARTED_KEY,)).fetchone()
     con.close()
+
+
+async def test_shutdown_stops_the_crawler_before_waiting_for_the_word_update(cfg, monkeypatch):
+    """The update of stored words can be long; the crawler, syncs and renders must not wait for it to end."""
+    from plexiac.index import maintenance
+    cancelled = threading.Event()
+    seen: list[bool] = []
+
+    def slow_update(con, *, stop):
+        while not stop():
+            time.sleep(0.01)
+        seen.append(cancelled.wait(timeout=3))
+
+    class Reads:
+        def pause(self, reason=None):
+            pass
+
+        async def run(self):
+            try:
+                await asyncio.sleep(60)
+            finally:
+                cancelled.set()
+
+    monkeypatch.setattr(maintenance, "renormalise", slow_update)
+    app = create_app(cfg, crawler=Reads())
+    async with app.router.lifespan_context(app):
+        await asyncio.sleep(0.05)
+    assert seen == [True]
+
+
+async def test_a_finished_install_with_no_job_rows_is_not_held(cfg):
+    """Titles were synced and read and no job is left: upgrading must not ask for Start reading."""
+    def seed(con):
+        add_item(con, add_library(con), "Read", sub_state="indexed", indexed_at=1)
+    app, _ = hold_site(cfg, seed)
+    async with (app.router.lifespan_context(app),
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client):
+        assert (await client.get("/api/status")).json()["crawler"]["state"] != "paused"

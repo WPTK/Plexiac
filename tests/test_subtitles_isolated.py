@@ -141,3 +141,14 @@ def test_the_process_is_not_given_the_open_handles_of_the_server(make, tmp_path)
 
 
 from pathlib import Path  # noqa: E402
+
+
+def test_a_large_typeset_subtitle_file_is_still_read(make):
+    """A typeset ASS sidecar of several MB is a real file that earlier versions indexed; reading it again must work."""
+    head = ("[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    line = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\pos(640,360)\\blur0.6\\bord2\\c&H1A2B3C&}Sign\n"
+    data = (head + line * (5 * 2**20 // len(line) + 1)).encode()
+    assert len(data) > 5 * 2**20
+    cues = make("plexiac.subtitles.parse:parse").parse(data, "ass")
+    assert [c.text for c in cues] == ["Sign"]

@@ -65,11 +65,15 @@ READING_STARTED_KEY = "reading_started"   # a meta row, not a setting: set once 
 
 
 def reading_started(con: sqlite3.Connection) -> bool:
-    """Has reading been started? An install with a job the crawler has already worked on (any state but pending) was
-    reading before this flag existed, so it counts as started and the flag is written for it (no migration, so a rollback to the previous image stays possible)."""
+    """Has reading been started? An install that was reading before this flag existed counts as started: it has a job the
+    crawler has already worked on (any state but pending), or a title it has indexed (a finished install may have no job
+    row left to show it). Synced titles alone are not enough: a fresh install has those before Start reading. The flag
+    is then written (no migration, so a rollback to the previous image stays possible)."""
     if con.execute("SELECT 1 FROM meta WHERE key = ?", (READING_STARTED_KEY,)).fetchone():
         return True
-    if con.execute("SELECT 1 FROM job WHERE state != 'pending' LIMIT 1").fetchone() is None:
+    worked_on = con.execute("SELECT EXISTS(SELECT 1 FROM job WHERE state != 'pending') "
+                            "OR EXISTS(SELECT 1 FROM item WHERE indexed_at IS NOT NULL)").fetchone()[0]
+    if not worked_on:
         return False
     mark_reading_started(con)
     return True

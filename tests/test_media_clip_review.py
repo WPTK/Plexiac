@@ -99,3 +99,13 @@ async def test_pinned_clip_and_poster_survive_eviction(tmp_path, plain) -> None:
     hold.release()
     await clip.render_clip(ctx, item, 6000, 8000, fmt="webp", preset="small")
     assert not result.path.is_file()
+
+
+async def test_clips_cached_before_the_caption_change_are_not_reused(tmp_path, plain, monkeypatch) -> None:
+    """Captions draw with new fallback faces and right-to-left order, so clips cached by the first key are stale."""
+    ctx, item = make_ctx(tmp_path, plain)
+    made: list[tuple] = []
+    real = ctx.cache.key
+    monkeypatch.setattr(ctx.cache, "key", lambda *parts: (made.append(parts), real(*parts))[1])
+    await clip.render_clip(ctx, item, 0, 1000, fmt="gif", preset="small")
+    assert [p[0] for p in made if str(p[0]).startswith("clip-v")] == ["clip-v2"]
