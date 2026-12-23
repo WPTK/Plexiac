@@ -113,7 +113,7 @@ class Searcher:
         self.engine.match_phrase(["a"], False)
 
     def _refresh(self) -> ItemFacets:
-        """Reload facets and drop cached matches when sync or indexing changed anything. The generation is read at
+        """Drop cached matches and reload facets when sync or indexing changed anything. The generation is read at
         most every `index_refresh_s` seconds, so a running crawl does not reload everything on every search.
 
         The first load is synchronous. After that a change starts one background reload and the search is answered
@@ -133,13 +133,18 @@ class Searcher:
                 self._drop_matches()
                 self._generation = generation
                 self._request_warm()
-            elif changed and not self._reloading:
-                self._reloading = True
-                self._reload_idle.clear()
-                if self._reload_thread is None or not self._reload_thread.is_alive():
-                    self._reload_thread = threading.Thread(target=self._reload_loop, name="facet-reload", daemon=True)
-                    self._reload_thread.start()
-                self._reload_wake.set()
+            elif changed:
+                # A match belongs to the index it was read from, not to the facet table: drop it now, not at the swap,
+                # or a removed item is still counted. Also while a reload runs, since the index may have moved again.
+                self._drop_matches()
+                if not self._reloading:
+                    self._reloading = True
+                    self._reload_idle.clear()
+                    if self._reload_thread is None or not self._reload_thread.is_alive():
+                        self._reload_thread = threading.Thread(target=self._reload_loop, name="facet-reload",
+                                                               daemon=True)
+                        self._reload_thread.start()
+                    self._reload_wake.set()
             return self._facets
 
     def _reload_loop(self) -> None:
