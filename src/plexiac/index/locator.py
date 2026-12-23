@@ -86,7 +86,40 @@ def _near_windows(norm: str, words: list[str], distance: int) -> Iterator[tuple[
     """The (first character, last character) of each near window in a normalised transcript, in order. A wanted word
     may be a phrase of several. Only the wanted ones and GAP tokens are visited (one regex scan), and windows are
     produced as they are found, so a caller that needs just one stops reading there."""
-    wanted = sorted(set(words), key=len, reverse=True)  # a repeated one is needed only once, as in the engine's query
+    wanted = set(words)       # a repeated one is needed only once, as in the engine's NEAR query
+    if any(" " in w for w in wanted):
+        yield from _phrase_windows(norm, wanted, distance)
+        return
+    pattern = re.compile(" (" + "|".join(map(re.escape, sorted(wanted))) + "|" + re.escape(textnorm.GAP) + ")(?= )")
+    max_tokens = distance + 2               # the near rule, FTS5's NEAR: first to last word at most distance + 2 tokens
+    hits: list[tuple[int, str, int]] = []   # in the current scene: (token index, word, first character) of each hit
+    have: dict[str, int] = {}
+    left = 0
+    token, counted = -1, 0                  # index of the token at `counted`, kept by counting the spaces before it
+    for m in pattern.finditer(norm):
+        token += norm.count(" ", counted, m.start() + 1)
+        counted = m.start() + 1
+        word = m.group(1)
+        if word == textnorm.GAP:
+            hits, have, left = [], {}, 0     # a window never spans a scene gap
+            continue
+        hits.append((token, word, counted))
+        have[word] = have.get(word, 0) + 1
+        while len(have) == len(wanted):
+            while have[hits[left][1]] > 1:       # drop a repeat at the left edge so the window is the tightest
+                have[hits[left][1]] -= 1
+                left += 1
+            if token - hits[left][0] + 1 <= max_tokens:
+                yield hits[left][2], counted + len(word) - 1
+                have, left = {}, len(hits)       # the next window starts after this one
+                break
+            del have[hits[left][1]]
+            left += 1
+
+
+def _phrase_windows(norm: str, words: set[str], distance: int) -> Iterator[tuple[int, int]]:
+    """`_near_windows` when a wanted one is a phrase: the same windows, with more work at every hit."""
+    wanted = sorted(words, key=len, reverse=True)
     length = {w: w.count(" ") + 1 for w in wanted}
     # the longest that starts at a place is found; the shorter ones starting there are its beginnings
     also = {w: [v for v in wanted if (w + " ").startswith(v + " ")] for w in wanted}

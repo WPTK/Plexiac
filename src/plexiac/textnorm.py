@@ -137,11 +137,13 @@ def word_spans(text: str) -> list[tuple[str, int, int]]:
 def phrases(text: str, limit: int) -> list[str]:
     """The first `limit` words of a query, with the characters of one Chinese or Japanese run (nothing between them)
     kept together as one phrase. Every other word is a phrase of its own."""
+    if text.isascii():        # no run to keep together
+        return words(text)[:limit]
     text = text.translate(_QUOTES)
     out: list[str] = []
     end = 0
     for word, a, b in word_spans(text)[:limit]:
-        if out and unspaced(word) and unspaced(out[-1][-1]) and all(unicodedata.category(c) == "Cf" for c in text[end:a]):
+        if out and unspaced(word) and unspaced(out[-1].rsplit(" ", 1)[-1]) and all(unicodedata.category(c) == "Cf" for c in text[end:a]):
             out[-1] += " " + word
         else:
             out.append(word)

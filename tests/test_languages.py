@@ -372,3 +372,9 @@ def _brute(con, item_id, words, distance):
             if all(last - (s + n) <= distance for s, n in chosen):
                 return True
     return False
+
+
+def test_a_variation_selector_does_not_split_a_run(con):
+    engine = SqliteTextIndex(con)
+    index(con, engine, add_item(con, add_library(con), "Film"), say("葛\U000e0100の城とバス"))
+    assert Searcher(con, engine).search("葛\U000e0100城 バス", {}).mode == "none"
