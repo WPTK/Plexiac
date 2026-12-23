@@ -11,7 +11,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from plexiac.media import admission, caption, chains, frames, knobs, probe
 from plexiac.media.cache import Pins
@@ -118,7 +118,7 @@ def _graph(f: MediaFacts, shape: Shape, *, crop: str | None, tonemap: str, dv5_p
     for i, layer in enumerate(layers):
         src = "v" if i == 0 else f"v{i}"
         out = "o" if i == last else f"v{i + 1}"
-        enable = "" if layer.start_s is None else f":enable='gte(t,{layer.start_s + run_in:.3f})*lt(t,{layer.end_s + run_in:.3f})'"
+        enable = "" if layer.start_s is None else f":enable='gte(t,{layer.start_s + run_in:.3f})*lt(t,{layer.end_s + run_in:.3f})'"  # pyright: ignore[reportOptionalOperand] - a timed layer has both bounds
         graph += ("" if i else f"[{src}]") + f";[{src}][{first_input + i}:v]overlay=format=auto{enable}[{out}]"
     return graph
 
@@ -146,6 +146,11 @@ def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list
         run_in_ms = int(float(after[1]) * 1000) if after else 0
     return [*before, "-t", _secs(run_in_ms + dur_ms + INPUT_MARGIN_MS), *chains.input_threads(threads), *(device or []),
             "-i", f.path, *extra], after
+
+
+def _device_args(f: MediaFacts, dv5_placebo: bool, no_tonemap: bool, hw: str | None) -> list[str]:
+    """The device options of the media input: the Vulkan device of the filter, then hardware decoding."""
+    return [*chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), *chains.hw_input_args(f, hw)]
 
 
 def _caption_inputs(layers: Sequence[Layer]) -> list[str]:
@@ -181,10 +186,10 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
             tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False, caption_png: str | None = None,
             maxrate_kbps: int | None = None, no_tonemap: bool = False, sound: bool = False,
             audio_kbps: int = AUDIO_KBPS, captions: Sequence[Layer] = (),
-            seek: chains.TsSeek | None = None) -> list[str]:
+            seek: chains.TsSeek | None = None, hw: str | None = None) -> list[str]:
     layers = _layers(caption_png, captions)
     head, after = _inputs(f, start_ms, dur_ms, threads, _caption_inputs(layers),
-                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), seek=seek)
+                         device=_device_args(f, dv5_placebo, no_tonemap, hw), seek=seek)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo, first_input=1, layers=layers,
                    run_in=_run_in(after), no_tonemap=no_tonemap,
                    start_at=chains.picture_time(f, start_ms, seek))
@@ -201,10 +206,10 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
 def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,
              tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
              caption_png: str | None = None, no_tonemap: bool = False, captions: Sequence[Layer] = (),
-             seek: chains.TsSeek | None = None) -> list[str]:
+             seek: chains.TsSeek | None = None, hw: str | None = None) -> list[str]:
     layers = _layers(caption_png, captions)
     head, after = _inputs(f, start_ms, dur_ms, threads, _caption_inputs(layers),
-                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), seek=seek)
+                         device=_device_args(f, dv5_placebo, no_tonemap, hw), seek=seek)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo, first_input=1, layers=layers,
                    run_in=_run_in(after), no_tonemap=no_tonemap,
                    start_at=chains.picture_time(f, start_ms, seek))
@@ -216,7 +221,8 @@ def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shap
 def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, shape: Shape, crop: str | None,
                     tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
                     caption_png: str | None = None, no_tonemap: bool = False,
-                    captions: Sequence[Layer] = (), seek: chains.TsSeek | None = None) -> list[str]:
+                    captions: Sequence[Layer] = (), seek: chains.TsSeek | None = None,
+                    hw: str | None = None) -> list[str]:
     """Pass 1: one palette image, written to disk.
 
     Plain input seek, never the hybrid run-in: palettegen emits its single frame at the end of the stream with an
@@ -226,7 +232,7 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
     """
     layers = _layers(caption_png, captions)
     head, _ = _inputs(f, start_ms, dur_ms, threads, _caption_inputs(layers), hybrid=False,
-                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), seek=seek)
+                         device=_device_args(f, dv5_placebo, no_tonemap, hw), seek=seek)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo, first_input=1, layers=layers,
                    no_tonemap=no_tonemap,
                    start_at=chains.picture_time(f, start_ms, seek))
@@ -238,11 +244,11 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
 def gif_render_cmd(f: MediaFacts, start_ms: int, dur_ms: int, palette: str, out: str, *, shape: Shape,
                    crop: str | None, tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
                    caption_png: str | None = None, no_tonemap: bool = False, captions: Sequence[Layer] = (),
-                   seek: chains.TsSeek | None = None) -> list[str]:
+                   seek: chains.TsSeek | None = None, hw: str | None = None) -> list[str]:
     """Pass 2: the media and the palette file as two inputs (the captions follow). Never a `split` graph."""
     layers = _layers(caption_png, captions)
     head, after = _inputs(f, start_ms, dur_ms, threads, [*chains.input_threads(1), "-i", palette, *_caption_inputs(layers)],
-                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), seek=seek)
+                         device=_device_args(f, dv5_placebo, no_tonemap, hw), seek=seek)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo, first_input=2, layers=layers,
                    run_in=_run_in(after), no_tonemap=no_tonemap,
                    start_at=chains.picture_time(f, start_ms, seek))
@@ -364,17 +370,25 @@ async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms
                   layers: list[Layer], mode: str, preset: Preset, sound: bool = False,
                   seek: chains.TsSeek | None = None) -> Path:
     """One encode of `fmt` at `shape`; returns the file inside `work`."""
+    return await ctx.hw.run(plan.facts, lambda hw: _encode_on(ctx, plan, fmt, work, start_ms, dur_ms, shape, layers,
+                                                              mode, preset, sound, seek, hw))
+
+
+async def _encode_on(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms: int, dur_ms: int, shape: Shape,
+                     layers: list[Layer], mode: str, preset: Preset, sound: bool, seek: chains.TsSeek | None,
+                     hw: str | None) -> Path:
     f = plan.facts
-    common = dict(shape=shape, crop=plan.crop, tonemap=plan.tonemap, threads=plan.threads,
+    common: dict[str, Any] = dict(shape=shape, crop=plan.crop, tonemap=plan.tonemap, threads=plan.threads,
                   dv5_placebo=mode == "placebo", no_tonemap=mode == "none",
-                  captions=layers, seek=seek)
+                  captions=layers, seek=seek, hw=hw)
     timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
     out = work / f"clip-{shape.width}x{shape.height}-{shape.fps}-{shape.colors}.{fmt}"
     weight = admission.estimate_mb(f, kind="clip", threads=plan.threads,
                                   placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"),
                                   layers=sum(layer.start_s is not None for layer in layers),
                                   layer_pixels=shape.width * shape.height,
-                                  mp4_pixels=shape.width * shape.height if fmt == "mp4" else 0)
+                                  mp4_pixels=shape.width * shape.height if fmt == "mp4" else 0,
+                                  hw=bool(chains.hw_input_args(f, hw)))
     if fmt == "gif":
         palette = work / f"palette-{shape.width}x{shape.height}-{shape.fps}-{shape.colors}.png"
         await ctx.runner.run(gif_palette_cmd(f, start_ms, dur_ms, str(palette), **common),
@@ -523,7 +537,7 @@ async def _render(ctx: MediaContext, plan: _Plan, key: str, fmt: str, preset: Pr
             size = out.stat().st_size
             over = preset.budget_bytes is not None and size > preset.budget_bytes
             if over and attempt < MAX_ATTEMPTS:
-                nxt = next_shape(f, plan.crop, preset, shape, attempt + 1, size, preset.budget_bytes)
+                nxt = next_shape(f, plan.crop, preset, shape, attempt + 1, size, preset.budget_bytes)  # pyright: ignore[reportArgumentType] - `over` means there is a budget
                 if nxt != shape:
                     shape = nxt
                     out.unlink(missing_ok=True)

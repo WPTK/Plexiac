@@ -253,7 +253,7 @@ class _Template(HTMLParser):
         if self._skipping() and tag not in SKIP_TAGS:
             return
         d = {k: v for k, v in attrs if v is not None}
-        names = list(TEXT_ATTRS)
+        names: list[str] = list(TEXT_ATTRS)
         if tag == "button" or (tag == "input" and d.get("type") in ("submit", "button", "reset")):
             names.append("value")
         kind = "action" if tag in ACTION_TAGS else "label"
@@ -581,7 +581,7 @@ def extract_python(src: str, file: str) -> list[Entry]:
         if isinstance(node, ast.Constant) and isinstance(node.value, str):
             text = node.value
         elif isinstance(node, ast.JoinedStr):
-            text = "".join(v.value if isinstance(v, ast.Constant) else PLACE for v in node.values)
+            text = "".join(str(v.value) if isinstance(v, ast.Constant) else PLACE for v in node.values)
         else:
             continue
         text = clean(re.sub(r"\{[^{}]*\}", PLACE, text))
@@ -768,7 +768,7 @@ def extract_entries(paths: list[Path], root: Path = ROOT) -> list[Entry]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n\n")[0])
     ap.add_argument("paths", nargs="*", type=Path, help="files or folders; default: the interface folders")
     args = ap.parse_args(argv)
     paths = args.paths or [ROOT / p for p in DEFAULT_PATHS]

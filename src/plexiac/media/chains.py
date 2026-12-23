@@ -10,6 +10,9 @@ SEEK_LEAD_MS = 1000                      # a transport stream is sought this far
 HYBRID_CODECS = frozenset({"mpeg2video", "vc1"})
 TONEMAPPED = frozenset({"HDR10", "HLG", "DV-HDR10", "DV-HLG"})
 CURVES = frozenset({"hable", "mobius", "reinhard"})
+# Decoded on the graphics device when there is one. FFmpeg decodes these itself when the chip refuses them; its AV1 VA-API
+# decoder does not and fails instead (seen on a chip without AV1 decoding), so AV1 stays on the processor.
+HW_CODECS = frozenset({"h264", "hevc", "vp9"})
 
 DEINTERLACE = "bwdif=mode=send_frame:parity=auto:deint=interlaced"
 PLACEBO = ("libplacebo=tonemapping=bt.2390:colorspace=bt709:color_primaries=bt709:color_trc=bt709:"
@@ -27,6 +30,20 @@ def uses_placebo(f: MediaFacts, *, dv5_placebo: bool, no_tonemap: bool = False) 
 def device_args(f: MediaFacts, *, dv5_placebo: bool, no_tonemap: bool = False) -> list[str]:
     """The Vulkan device options when the chain needs them, else nothing (the command is then unchanged)."""
     return list(VULKAN_DEVICE) if uses_placebo(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap) else []
+
+
+def hw_applies(f: MediaFacts) -> bool:
+    """True when the graphics device may decode `f`. MPEG-2 and VC-1 are quick on the processor, interlaced pictures
+    keep the deinterlacer's usual input, and Dolby Vision profile 5 needs the decoder's extra colour data."""
+    return f.codec in HW_CODECS and not f.interlaced and f.hdr != "DV5"
+
+
+def hw_input_args(f: MediaFacts, device: str | None) -> list[str]:
+    """VA-API decoding options of the media input, else nothing. Frames come back to system memory, so the filters are
+    the same with and without it."""
+    if not device or not hw_applies(f):
+        return []
+    return ["-hwaccel", "vaapi", "-hwaccel_device", device]
 
 
 def _seconds(ms: int) -> str:
@@ -151,8 +168,8 @@ def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonema
 
 def input_threads(n: int) -> list[str]:
     """The decoder thread count of the next `-i`. Order of one input's options, for every builder:
-    [seek options] -threads N [Vulkan device options when the libplacebo filter is used: `device_args`, then any future
-    hardware-decoding options] [the guard's whitelist pair] -i file."""
+    [seek options] -threads N [Vulkan device options when the libplacebo filter is used: `device_args`]
+    [hardware-decoding options: `hw_input_args`] [the guard's whitelist pair] -i file."""
     return ["-threads", str(n)]
 
 
@@ -164,13 +181,13 @@ def output_threads(n: int, *, encoder: int | None = None) -> list[str]:
 
 def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: str | None, accurate: bool = True,
               tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
-              no_tonemap: bool = False, seek: TsSeek | None = None) -> list[str]:
+              no_tonemap: bool = False, seek: TsSeek | None = None, hw: str | None = None) -> list[str]:
     """Arguments for one JPEG frame. The media path appears only after `-i`."""
     before, after = seek_args(f, t_ms, accurate=accurate, seek=seek)
     vf = video_filters(f, height=height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                        no_tonemap=no_tonemap, start_at=picture_time(f, t_ms, seek) if accurate else None)
     return [*before, *input_threads(threads), *device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap),
-            "-i", f.path, *after,
+            *hw_input_args(f, hw), "-i", f.path, *after,
             "-map", "0:v:0", "-an", "-sn", "-dn",
             "-vf", vf + ",scale=out_range=pc",      # JPEG is full range; newer encoders refuse limited range
             "-fps_mode", "passthrough",             # else a keyframe seek makes FFmpeg pad the timeline with copies

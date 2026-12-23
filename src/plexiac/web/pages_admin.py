@@ -450,7 +450,7 @@ DONE_TEXT = {"started": "Reading started.", "paused": "Paused.", "resumed": "Rea
 FIND_LIMIT = 8
 
 
-def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
+def describe_indexer(crawler: dict[str, Any]) -> dict[str, Any]:
     """Plain words for what the indexer is doing: a short title, and the reason when there is one."""
     state, reason = crawler.get("state", "unknown"), crawler.get("reason") or ""
     low = reason.lower()
@@ -565,8 +565,9 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
     ctx = await _status_counts_ctx(request, flash, flash_tone)
     app, crawler = request.app, ctx["crawler"]
     media = getattr(app.state, "media", None)
-    cache = encoder = dv5 = None
+    cache = encoder = dv5 = decoding = None
     if media is not None:
+        decoding = _decoding_line(media.hw)
         dv5 = "Vulkan tone mapping" if getattr(media, "dv5_placebo", False) else "Basic conversion, colours may be off"
         usage = await run_in_threadpool(media.cache.usage)
         cache = {"used": _size(usage["bytes"]), "cap": _size(usage["cap"]), "entries": _number(usage["entries"])}
@@ -582,10 +583,19 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
     return {**ctx, "sync": sync, "rebuild": dict(app.state.rebuild), "synced_libraries": len(sync.get("stats") or {}),
             "search_ready": app.state.search_ready.is_set(),
             "media_ready": bool(getattr(app.state, "media_ready", False)),
-            "cache": cache, "saved": saved, "encoder": encoder, "dv5": dv5,
+            "cache": cache, "saved": saved, "encoder": encoder, "dv5": dv5, "decoding": decoding,
             "failed": [{**f, **_title_line(f)} for f in failed],
             "error_count": int(crawler.get("errors") or 0),
             "rate": crawler.get("items_per_minute"), "current": _current_line(crawler)}
+
+
+def _decoding_line(hw: Any) -> str:
+    """Which part of the machine decodes video, and why not the graphics card when one is there."""
+    if hw.device:
+        return "Graphics card, with the processor for files it cannot read"
+    if hw.failed:
+        return "Processor, because the graphics card failed and was switched off"
+    return "Processor, because the graphics card did not work" if hw.present else "Processor"
 
 
 def _current_line(crawler: dict) -> str | None:

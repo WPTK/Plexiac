@@ -88,7 +88,7 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
 
     async def pump() -> None:
         try:
-            async for raw in proc.stderr:
+            async for raw in proc.stderr:  # pyright: ignore[reportOptionalIterable] - asserted above; not carried into the closure
                 line = raw.decode(errors="replace")
                 if "Parsed_showinfo" not in line:
                     tail.append(line.strip())

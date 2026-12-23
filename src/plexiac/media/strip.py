@@ -1,6 +1,7 @@
 """Multi-panel strips: two to four frames stacked at one width, each with its own captions."""
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 from PIL import Image
@@ -9,7 +10,7 @@ from plexiac.media.caption import composite, encode, open_image
 from plexiac.models import CaptionBox, CaptionStyle
 
 
-def compose_strip(panels: list[tuple[bytes | Path, list[CaptionBox]]], style: CaptionStyle, *, width: int = 720,
+def compose_strip(panels: Sequence[tuple[bytes | Path, list[CaptionBox]]], style: CaptionStyle, *, width: int = 720,
                   gap: int = 6, background: str = "#000000", fmt: str = "jpeg") -> bytes:
     """Stack the panels top to bottom. Each is scaled to `width` keeping its own aspect ratio, then captioned."""
     if not 2 <= len(panels) <= 4:

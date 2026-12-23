@@ -15,6 +15,7 @@ import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
 from pathlib import Path
+from typing import cast
 
 from plexiac import settings
 from plexiac.db import transaction
@@ -103,7 +104,7 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
             if row is None:
                 cur = con.execute("INSERT INTO item(rating_key, " + ", ".join(_META) + ") VALUES (?" + ", ?" * len(_META) + ")",  # noqa: S608 - only fixed names from this file are built into the text; values are bound
                                   (item.rating_key, *values))
-                item_id = cur.lastrowid
+                item_id = cast(int, cur.lastrowid)  # set by the INSERT above
                 stats.added += 1
             else:
                 item_id = row["id"]
@@ -125,7 +126,7 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
         with transaction(con):
             con.execute("UPDATE item SET gone = 1 WHERE id = ?", (row["id"],))
             con.execute("DELETE FROM job WHERE item_id = ?", (row["id"],))
-            remove(con, engine, row["id"])
+            remove(con, engine, row["id"])  # pyright: ignore[reportArgumentType] - the engine was made above when there are rows
             settings.bump_generation(con)
         stats.gone += 1
     if stats.added or stats.changed or stats.gone:

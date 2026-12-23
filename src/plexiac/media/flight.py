@@ -7,16 +7,16 @@ last one leaves, the work is cancelled and this returns only once it has stopped
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Coroutine, Iterable
 from dataclasses import dataclass, field
-from typing import TypeVar
+from typing import Any, TypeVar
 
 from plexiac.media.runner import Cancelled
 
 T = TypeVar("T")
 
 
-async def together[R](jobs: Iterable[Awaitable[R]]) -> list[R]:
+async def together[R](jobs: Iterable[Coroutine[Any, Any, R]]) -> list[R]:
     """Run the jobs at the same time and return their results in order. One failure or cancellation stops the rest
     and is raised as itself (the first one), never as an exception group: callers and the API's error mapping see
     the same `Busy`, `Cancelled`, `KeyError` or `FFmpegError` a single job would raise."""

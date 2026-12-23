@@ -95,7 +95,7 @@ async def _feed(source: _Source, stdin: asyncio.StreamWriter) -> None:
 
 async def _collect(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
     """Output and errors until the process ends. Not `communicate()`: that closes standard input at once."""
-    out, err, _ = await asyncio.gather(proc.stdout.read(), proc.stderr.read(), proc.wait())
+    out, err, _ = await asyncio.gather(proc.stdout.read(), proc.stderr.read(), proc.wait())  # pyright: ignore[reportOptionalMemberAccess] - spawned with pipes
     return out, err
 
 
@@ -104,7 +104,7 @@ async def _run(cmd: list[str], source: _Source | None, timeout_s: float) -> byte
     proc = await asyncio.create_subprocess_exec(
         *cmd, stdin=asyncio.subprocess.PIPE if source else asyncio.subprocess.DEVNULL,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-    feeder = asyncio.create_task(_feed(source, proc.stdin)) if source else None
+    feeder = asyncio.create_task(_feed(source, proc.stdin)) if source else None  # pyright: ignore[reportArgumentType] - stdin is a pipe whenever there is a source
     try:
         try:
             out, err = await asyncio.wait_for(_collect(proc), timeout_s)

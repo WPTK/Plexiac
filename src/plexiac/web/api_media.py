@@ -14,7 +14,7 @@ import sqlite3
 import time
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -65,7 +65,7 @@ HEADER_APPROX = "X-Plexiac-Approximate-Colour"
 HEADER_MISSING = "X-Plexiac-Caption-Missing"   # the characters no font draws, percent-encoded; absent when none
 
 
-def _describe(errors: list[dict]) -> str:
+def _describe(errors: Sequence[Any]) -> str:
     err = errors[0]
     field = ".".join(str(p) for p in err["loc"] if p not in ("body", "query"))
     return f"The value for '{field}' is not valid: {str(err['msg']).rstrip('.')}."
@@ -98,9 +98,9 @@ Colour = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 class BoxIn(BaseModel):
     text: str = Field(max_length=MAX_TEXT)
     position: Literal["top", "bottom", "custom"] = "bottom"
-    x: float = Field(0.5, ge=0, le=1)
-    y: float = Field(0.9, ge=0, le=1)
-    size: float = Field(1.0, ge=0.3, le=3.0)
+    x: float = Field(default=0.5, ge=0, le=1)
+    y: float = Field(default=0.9, ge=0, le=1)
+    size: float = Field(default=1.0, ge=0.3, le=3.0)
     align: Literal["left", "center", "right"] = "center"
 
 
@@ -108,9 +108,9 @@ class StyleIn(BaseModel):
     font: Literal["anton", "noto"] = "anton"
     fill: Colour = "#ffffff"
     stroke: Colour = "#000000"
-    stroke_ratio: float = Field(0.07, ge=0, le=0.2)
+    stroke_ratio: float = Field(default=0.07, ge=0, le=0.2)
     uppercase: bool = True
-    max_width: float = Field(0.92, ge=0.3, le=1.0)
+    max_width: float = Field(default=0.92, ge=0.3, le=1.0)
 
 
 Boxes = Annotated[list[BoxIn], Field(max_length=MAX_BOXES)]

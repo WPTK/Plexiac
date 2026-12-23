@@ -127,7 +127,7 @@ def shrink(path: Path) -> int:
         return path.stat().st_size
     image = Image.open(path).convert("RGB")
     for scale in (1.0, 0.9, 0.8, 0.7, 0.6):
-        out = image if scale == 1.0 else image.resize((round(image.width * scale), round(image.height * scale)), Image.LANCZOS)
+        out = image if scale == 1.0 else image.resize((round(image.width * scale), round(image.height * scale)), Image.Resampling.LANCZOS)
         out.quantize(256, method=Image.Quantize.MEDIANCUT, dither=Image.Dither.NONE).save(path, optimize=True)
         if path.stat().st_size <= MAX_BYTES:
             break
@@ -174,7 +174,7 @@ def public_set(browser, base: str, out: Path) -> int:
     w, h = round(images[0].width * scale), round(images[0].height * scale)
     sheet = Image.new("RGB", (w * len(images), h), (255, 255, 255))
     for i, image in enumerate(images):
-        sheet.paste(image.resize((w, h), Image.LANCZOS), (i * w, 0))
+        sheet.paste(image.resize((w, h), Image.Resampling.LANCZOS), (i * w, 0))
     sheet.save(out / "themes.png", optimize=True)
     written.append(out / "themes.png")
     for t in tiles:
@@ -199,7 +199,7 @@ def main() -> int:
     only = {p for p in args.pages.split(",") if p}
     args.out.mkdir(parents=True, exist_ok=True)
 
-    from playwright.sync_api import sync_playwright
+    from playwright.sync_api import sync_playwright  # pyright: ignore[reportMissingImports] - the browser extra is not installed where types are checked
     os.environ["PLEXIAC_DEV"] = "1"
     server, thread, base = serve(args.data_dir, args.port)
     count = 0

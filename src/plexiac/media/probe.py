@@ -46,7 +46,7 @@ def classify_hdr(transfer: str | None, dv: dict | None) -> str:
             return "DV-HDR10"
         if transfer == "arib-std-b67":
             return "DV-HLG"
-        return DV_BY_COMPATIBILITY.get(dv.get("dv_bl_signal_compatibility_id"), "DV-SDR")
+        return DV_BY_COMPATIBILITY.get(dv.get("dv_bl_signal_compatibility_id"), "DV-SDR")  # pyright: ignore[reportCallIssue, reportArgumentType] - a missing id takes the default
     if transfer == "smpte2084":
         return "HDR10"
     if transfer == "arib-std-b67":
@@ -85,7 +85,7 @@ def facts_from_ffprobe(data: dict, *, path: str, fingerprint: str, fallback_dura
         codec=video.get("codec_name", ""),
         interlaced=video.get("field_order") in INTERLACED_ORDERS,
         sar=_ratio(video.get("sample_aspect_ratio"), 1.0),
-        hdr=classify_hdr(video.get("color_transfer"), dv),
+        hdr=classify_hdr(video.get("color_transfer"), dv),  # pyright: ignore[reportArgumentType] - classify_hdr returns only these words
         fingerprint=fingerprint,
         container=data.get("format", {}).get("format_name", ""),
         origin_s=_seconds(data.get("format", {}).get("start_time")) or 0.0,
@@ -160,8 +160,8 @@ def _walk(packets: list[dict], at: float, video_start: float | None, from_start:
             break
     if latest is None:
         return keys, "jumps"
-    if not from_start and first > at:
-        return keys, "before" if video_start is not None and first <= video_start + 0.5 else "jumps"
+    if not from_start and first > at:  # pyright: ignore[reportOptionalOperand] - set together with `latest`
+        return keys, "before" if video_start is not None and first <= video_start + 0.5 else "jumps"  # pyright: ignore[reportOptionalOperand] - set together with `latest`
     return keys, "short" if latest < at - 1 else "clear"
 
 

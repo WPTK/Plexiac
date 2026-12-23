@@ -152,10 +152,10 @@ async def communicate_tail(proc: asyncio.subprocess.Process, data: bytes | None 
         proc.stdin.close()      # as communicate() does, with or without data
 
     async def drain() -> None:
-        while chunk := await proc.stderr.read(65536):
+        while chunk := await proc.stderr.read(65536):  # pyright: ignore[reportOptionalMemberAccess] - spawned with a pipe
             tail.extend(chunk[-STDERR_KEEP:])
 
-    _, out, _ = await asyncio.gather(feed(), proc.stdout.read(), drain())
+    _, out, _ = await asyncio.gather(feed(), proc.stdout.read(), drain())  # pyright: ignore[reportOptionalMemberAccess] - spawned with a pipe
     await proc.wait()
     return out, bytes(tail)
 
@@ -245,6 +245,7 @@ class Runner:
 
     async def _wait(self, flight: _Flight, cancel: asyncio.Event | None) -> bytes:
         """Wait for the run or for this caller's cancel event. The last caller to leave stops the process."""
+        assert flight.task is not None  # noqa: S101 - set by _submit before anyone waits
         flight.waiters += 1
         watcher = asyncio.ensure_future(cancel.wait()) if cancel else None
         try:
@@ -321,7 +322,7 @@ class Runner:
                     proc.kill()
         if proc.returncode != 0:
             tail = _scrub(err.decode("utf-8", "replace"), args)[-TAIL_BYTES:]
-            raise FFmpegError(proc.returncode, tail, _redact(cmd))
+            raise FFmpegError(proc.returncode, tail, _redact(cmd))  # pyright: ignore[reportArgumentType] - the process has ended
         if on_stderr is not None and err.strip():
             on_stderr(_scrub(err.decode("utf-8", "replace"), args)[-TAIL_BYTES:])
         return out or b""

@@ -169,7 +169,7 @@ def candidates(words: list[str], engine: TextIndex, speller: Speller, cap: int =
     if not any_unknown:
         return  # nothing to correct
     # Best-first over choices: a state is the rank picked for each word; cost is the sum of ranks.
-    start = (0,) * len(options)
+    start = tuple([0] * len(options))
     heap = [(0, start)]
     seen = {start}
     emitted = 0
