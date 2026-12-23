@@ -312,7 +312,6 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
   cancelButton.addEventListener("click", () => {
     run++;
     cancel("clip");
-    clearTimeout(lengthTimer);
     show("idle");
     makeButton.focus({ preventScroll: true });
     announce("Cancelled");
