@@ -8,6 +8,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- On a phone held upright, the picture, the caption box and the buttons stay above the keyboard while you type a
+  caption. The frame strip is hidden until you leave the box, so fewer lines of the script show.
 - A GIF or video can show each subtitle line while it is spoken (Options, Captions). One caption stays the default.
 - A title's black bars can be detected again, or never cropped, from Options in the editor.
 - Settings has a new section, More ways to read, with three switches. All are off until you turn them on, and each

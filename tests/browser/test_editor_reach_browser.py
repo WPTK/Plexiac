@@ -115,9 +115,9 @@ def test_the_typing_layout_comes_back_when_focus_leaves_by_keyboard(page_phone, 
     page = page_phone
     open_editor(page, app_url)
     page.locator("#caption").focus()
-    expect(page.locator(".pin")).to_have_css("position", "static")
+    expect(page.locator("[data-scrub]")).to_be_hidden()
     page.keyboard.press("Shift+Tab")
-    expect(page.locator(".pin")).to_have_css("position", "sticky")
+    expect(page.locator("[data-scrub]")).to_be_visible()
 
 
 # --- E3: where the script is when the editor opens ----------------------------------------------------------------------------
