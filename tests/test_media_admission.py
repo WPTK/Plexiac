@@ -20,6 +20,8 @@ class Fleet:
     def __init__(self) -> None:
         self.live = 0
         self.live_peak = 0
+        self.large_live = 0
+        self.large_peak = 0          # the most the jobs above the small-job size weighed together
         self.count = 0
         self.count_peak = 0
         self.started: list[str] = []
@@ -46,6 +48,8 @@ class _Proc:
         fleet.live += weight
         fleet.count += 1
         fleet.live_peak = max(fleet.live_peak, fleet.live)
+        fleet.large_live = fleet.large_live + (weight if weight > admission.SMALL_JOB_MB else 0)
+        fleet.large_peak = max(fleet.large_peak, fleet.large_live)
         fleet.count_peak = max(fleet.count_peak, fleet.count)
         self._alive = True
 
@@ -53,6 +57,7 @@ class _Proc:
         if self._alive:
             self._alive = False
             self.fleet.live -= self.weight
+            self.fleet.large_live -= self.weight if self.weight > admission.SMALL_JOB_MB else 0
             self.fleet.count -= 1
         if self.returncode is None:
             self.returncode = code
@@ -113,10 +118,11 @@ async def test_budget_is_never_exceeded_under_random_arrivals(fleet: Fleet) -> N
                 free(fleet, *rng.sample(fleet.started, k=min(len(fleet.started), 2)))
         free(fleet, *(f"w{w}-{round_}x{i}" for i, w in enumerate(weights)))
         await asyncio.gather(*tasks)
-        assert fleet.live_peak <= 1000
+        assert fleet.live_peak <= 1000 + admission.SMALL_JOB_MB      # the small-job reserve, only small jobs use it
+        assert fleet.large_peak <= 1000                              # large jobs alone never pass the budget
         assert fleet.count_peak <= 4
         assert runner.admission.used_mb == 0 and runner.admission.running == 0
-        fleet.live_peak = fleet.count_peak = 0
+        fleet.live_peak = fleet.large_peak = fleet.count_peak = 0
         fleet.started.clear()
 
 
@@ -160,10 +166,12 @@ async def test_oversize_job_runs_alone_and_is_not_rejected(fleet: Fleet) -> None
     free(fleet, "w100-s")
     await settle()
     assert fleet.started == ["w100-s", "w5000-big"]
-    late = job(runner, 100, "late")                       # arrives while it runs: waits, never shares the budget
+    late = job(runner, 100, "late")                       # arrives while it runs: even a small job waits
     await settle()
     assert fleet.count == 1 and fleet.live == 5000
-    free(fleet, "w5000-big", "w100-late")
+    free(fleet, "w5000-big")
+    await settle()
+    free(fleet, "w100-late")
     await asyncio.gather(small, big, late)
     assert fleet.live_peak == 5000 and runner.admission.used_mb == 0
 
@@ -348,3 +356,147 @@ def test_three_1080p_jobs_and_two_2160p_jobs_fit_the_default_budget() -> None:
     assert 3 * est(facts_of("1080pHDR"), kind="clip", threads=4) <= admission.DEFAULT_BUDGET_MB
     assert 2 * est(facts_of("2160pHDR"), kind="clip", threads=2) <= admission.DEFAULT_BUDGET_MB
     assert 3 * est(facts_of("2160pHDR"), kind="clip", threads=2) > admission.DEFAULT_BUDGET_MB
+
+
+# --- small jobs (issue 58): a reserve above the budget, never taken from large jobs ---------------------------------------
+
+LARGE = 527      # a 2160p HDR GIF pass at two decoder threads
+SMALL = 170      # a 1080p H.264 still
+
+
+async def test_large_jobs_alone_never_pass_the_budget(fleet: Fleet) -> None:
+    runner = Runner(workers=4, budget_mb=admission.DEFAULT_BUDGET_MB)
+    tasks = [job(runner, w, f"{i}") for i, w in enumerate([527, 527, 527, 400, 300, 527])]
+    await settle()
+    assert fleet.started == ["w527-0", "w527-1"]                  # a third large job waits, as before the reserve
+    for tag in list(fleet.started):
+        free(fleet, tag)
+    for _ in range(8):
+        await settle()
+        free(fleet, *fleet.started)
+    await asyncio.gather(*tasks)
+    assert fleet.large_peak <= admission.DEFAULT_BUDGET_MB
+
+
+async def test_small_jobs_pass_two_large_ones(fleet: Fleet) -> None:
+    """Twelve 1080p thumbnails behind two 2160p HDR GIF renders: they start while both renders still run."""
+    runner = Runner(workers=3, budget_mb=admission.DEFAULT_BUDGET_MB)
+    large = [job(runner, LARGE, f"g{i}") for i in range(2)]
+    await settle()
+    assert fleet.started == [f"w{LARGE}-g0", f"w{LARGE}-g1"]
+    smalls = [job(runner, SMALL, f"t{i}") for i in range(12)]
+    await settle()
+    assert fleet.started[2:] == [f"w{SMALL}-t0"]              # the third slot is free, so one at a time
+    for i in range(12):
+        free(fleet, f"w{SMALL}-t{i}")
+        await settle()
+    assert fleet.started[2:] == [f"w{SMALL}-t{i}" for i in range(12)]       # first come, first served
+    assert fleet.live == 2 * LARGE                                       # both renders ran throughout
+    free(fleet, *(f"w{LARGE}-g{i}" for i in range(2)))
+    await asyncio.gather(*large, *smalls)
+
+
+async def test_a_small_job_never_takes_room_from_a_large_one(fleet: Fleet) -> None:
+    runner = Runner(workers=3, budget_mb=admission.DEFAULT_BUDGET_MB)
+    a, b = job(runner, LARGE, "a"), job(runner, SMALL, "s")
+    await settle()
+    c = job(runner, LARGE, "c")                        # 527 + 170 + 527 > 1100: a large job sees the budget only
+    await settle()
+    assert "w527-c" not in fleet.started
+    free(fleet, "w170-s")
+    await settle()
+    assert "w527-c" in fleet.started                   # 527 + 527 <= 1100
+    free(fleet, "w527-a", "w527-c")
+    await asyncio.gather(a, b, c)
+
+
+def test_small_job_threshold_covers_1080p_h264_and_excludes_2160p() -> None:
+    est = admission.estimate_mb
+    for kind in ("still", "crop", "clip"):
+        assert est(facts_of("480p"), kind=kind, threads=4) <= admission.SMALL_JOB_MB
+        assert est(facts_of("1080pSDR"), kind=kind, threads=4) <= admission.SMALL_JOB_MB
+    assert admission.PROBE_MB <= admission.SMALL_JOB_MB
+    assert est(facts_of("2160pSDR"), kind="still", threads=2) > admission.SMALL_JOB_MB
+    assert est(facts_of("2160pHDR"), kind="crop", threads=2) > admission.SMALL_JOB_MB
+    assert est(facts_of("1080pHDR"), kind="still", threads=4) > admission.SMALL_JOB_MB       # known limit of the reserve
+
+
+def _gate_limit_mib() -> float:
+    """The FFmpeg resident-memory limit the container gate enforces (scripts are not a package: load by path)."""
+    import importlib.util
+    from pathlib import Path
+    path = Path(__file__).resolve().parents[1] / "scripts" / "container_gate.py"
+    spec = importlib.util.spec_from_file_location("container_gate_for_limits", path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return next(b["limit"] for b in mod.BUDGETS if b["name"] == "ffmpeg_rss_sum_max")
+
+
+def test_worst_admitted_combination_stays_under_the_gate_limit() -> None:
+    """Every job class the app can start and every set of at most three the rule admits (in any arrival order): the
+    largest total estimate fits the budget plus the reserve, and the largest total of MEASURED peaks (the table above,
+    at the thread counts the app uses) stays under the limit the container gate enforces."""
+    import itertools
+    kinds = ("still", "crop", "clip")
+    est: dict[tuple[str, str], int] = {}
+    meas: dict[tuple[str, str], int] = {("probe", "probe"): admission.PROBE_MB}
+    est[("probe", "probe")] = admission.PROBE_MB
+    for n in CLASSES:
+        threads = admission.decoder_threads(facts_of(n), 4)
+        for k in kinds:
+            est[(n, k)] = admission.estimate_mb(facts_of(n), kind=k, threads=threads)
+            seen = [m for name, kind, t, m in MEASURED if name == n and (kind == k or (k == "crop" and kind == "still")) and t == threads]
+            assert seen, (n, k)
+            meas[(n, k)] = max(seen)
+    placebo = ("2160pDV5", "still")        # the libplacebo chain on 2160p: measured 892 (598 + 294 decoded frames)
+    est[placebo] = admission.estimate_mb(facts_of("2160pHDR"), kind="still", threads=2, placebo=True)
+    meas[placebo] = 598 + 294
+    budget, small = admission.DEFAULT_BUDGET_MB, admission.SMALL_JOB_MB
+    worst_est = worst_meas = 0
+    for count in (1, 2, 3):
+        for combo in itertools.combinations_with_replacement(list(est), count):
+            for order in set(itertools.permutations(combo)):
+                used, whole = 0, False             # `whole`: a job holds the whole budget, so the reserve is off
+                for key in order:
+                    w = est[key]
+                    if used + w > budget + (small if w <= small and not whole else 0):
+                        break
+                    used += w
+                    whole = whole or w >= budget
+                else:
+                    worst_est = max(worst_est, used)
+                    worst_meas = max(worst_meas, sum(meas[k] for k in order))
+    assert worst_est <= budget + small
+    assert worst_meas <= 0.95 * _gate_limit_mib(), (worst_meas, worst_est)
+
+
+def test_a_placebo_render_is_estimated_from_the_measured_vulkan_peak() -> None:
+    """One 2160p frame through the software Vulkan chain peaked near 600 MB (decode not included, start-up
+    included). Decoder frames come on top: estimate = (BASE 90 + decoded frames of the 2160p 10-bit class at 2
+    threads, 294 + the Vulkan term 510) * SAFETY 1.2 = 1074 MB, which is raised to the whole budget: a 2160p placebo
+    job runs alone, because beside the 200 MB small-job reserve its real peak (892 + one small job of at most 167 =
+    1059 MB) is over the 1024 MiB the container gate allows for all FFmpeg processes together."""
+    f = facts_of("2160pHDR")
+    with_placebo = admission.estimate_mb(f, kind="still", threads=2, placebo=True)
+    without = admission.estimate_mb(f, kind="still", threads=2)
+    assert with_placebo == admission.DEFAULT_BUDGET_MB      # (90 + 294 + 510) * 1.2 = 1074, raised: runs alone
+    assert with_placebo > without
+    measured_peak_mb, decode_mb = 598, 294
+    assert with_placebo >= (measured_peak_mb + decode_mb) * 1.2 * 0.95
+    assert measured_peak_mb + decode_mb <= 0.95 * _gate_limit_mib()      # alone, under the gate's limit
+
+
+def test_a_small_placebo_render_is_estimated_from_its_own_size() -> None:
+    """The Vulkan peak follows the frame size: a 1080p frame measured 196 MB, 2160p 598. A 1080p Dolby Vision job is
+    not held to the 2160p figure, so it can run beside other jobs; it stays above its measurement plus decode."""
+    f = MediaFacts("m.mkv", 60_000, 1920, 1080, 24.0, "hevc", False, 1.0, "DV5", "fp")
+    got = admission.estimate_mb(f, kind="still", threads=4, placebo=True)
+    decode_mb = admission.frame_mb(1920, 1080, True) * (admission.POOL_FRAMES + admission.FRAMES_PER_THREAD * 4)
+    assert got >= (196 + decode_mb) * 1.2
+    assert got < admission.DEFAULT_BUDGET_MB / 2
+
+
+def test_placebo_changes_nothing_for_a_crop_or_for_other_estimates() -> None:
+    f = facts_of("2160pHDR")
+    assert admission.estimate_mb(f, kind="crop", threads=2, placebo=True) == admission.estimate_mb(f, kind="crop", threads=2)

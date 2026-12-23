@@ -21,6 +21,7 @@ from plexiac import settings
 from plexiac.config import Config
 from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
+from plexiac.subtitles.isolated import ReaderFailed
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +29,7 @@ MAX_RETRIES = 2              # a failed job is tried again twice, then marked fa
 VOCAB_EVERY = 200            # refresh the typo vocabulary after this many newly indexed items
 RATE_WINDOW_S = 300
 PAUSED_BY_USER = "Paused from the status page."
+WAITING_FOR_START = "Waiting for you to press Start reading in setup."
 EXTRACT_TIMEOUT_S = 1800.0
 UNKNOWN_LENGTH_S = 4 * 3600.0     # a title of unknown length is given the time a four hour title needs
 SLOWEST_RATE = min(r for p in PACES.values() for r in p.readrate if r is not None)
@@ -85,8 +87,8 @@ class Deps:
         from plexiac.index.store import index_item, refresh_vocab
         from plexiac.plex.sync import local_path
         from plexiac.subtitles.extract import extract_embedded
-        from plexiac.subtitles.parse import parse
-        return cls(parse, extract_embedded, index_item, refresh_vocab, SqliteTextIndex, local_path)
+        from plexiac.subtitles.isolated import parse_isolated
+        return cls(parse_isolated, extract_embedded, index_item, refresh_vocab, SqliteTextIndex, local_path)
 
 
 def default_client_factory(cfg: Config, con_factory: Callable[[], sqlite3.Connection]) -> Callable[[], Any]:
@@ -108,6 +110,7 @@ class Crawler:
         self._con: sqlite3.Connection | None = None
         self._client: Any = None
         self._manual_pause = False
+        self._pause_reason = PAUSED_BY_USER
         self._pause_event = asyncio.Event()      # set by pause(), so a running batch notices at once
         self._sessions: list[dict] = []
         self._load: float | None = None
@@ -129,15 +132,16 @@ class Crawler:
 
     # -- control -------------------------------------------------------------------------------------------------
 
-    def pause(self) -> None:
+    def pause(self, reason: str = PAUSED_BY_USER) -> None:
         self._manual_pause = True
+        self._pause_reason = reason
         self._pause_event.set()
-        self._set("paused", PAUSED_BY_USER)             # status() is read straight after; the next tick would be late
+        self._set("paused", reason)             # status() is read straight after; the next tick would be late
 
     def resume(self) -> None:
         self._manual_pause = False
         self._pause_event.clear()
-        if self._reason == PAUSED_BY_USER:
+        if self._reason == self._pause_reason:
             self._set("starting", "")
 
     def status(self) -> dict[str, Any]:
@@ -195,7 +199,7 @@ class Crawler:
     async def _tick(self, con: sqlite3.Connection) -> None:
         s = settings.all(con)
         if self._manual_pause:
-            self._set("paused", PAUSED_BY_USER)
+            self._set("paused", self._pause_reason)
             return await asyncio.sleep(self._tick_s)
         if not s["crawler_enabled"]:
             self._set("paused", "The crawler is turned off in the settings.")
@@ -357,7 +361,7 @@ class Crawler:
     @staticmethod
     def _requeue_stale(con: sqlite3.Connection, mine: frozenset[int]) -> int:
         now = time.time()
-        cutoff = int(now - STALE_RUNNING_S)
+        cutoff = int(now - (EXTRACT_TIMEOUT_S + 600.0))     # the shortest limit any title has; its own limit decides below
         rows = con.execute("SELECT j.item_id, j.updated_at, i.duration_ms FROM job j JOIN item i ON i.id = j.item_id "
                            "WHERE j.state = 'running' AND j.updated_at < ?", (cutoff,)).fetchall()
         # a long title read at the slowest rate legitimately takes longer than the floor: it gets its own limit
@@ -501,14 +505,17 @@ class Crawler:
                                                      timeout_s=extract_limit_s(readrate, row["duration_ms"] or 0))
             source = "embedded"
         codec = "srt" if lane == "embedded" else track.get("codec")   # extraction always converts to SRT
-        return self._deps.parse(data, codec, strip_sdh=bool(s["strip_sdh"])), source
+        # off the loop, and in the reader process: a file that hangs the parser fails this job, not the server
+        cues = await asyncio.to_thread(self._deps.parse, data, codec, strip_sdh=bool(s["strip_sdh"]))
+        return cues, source
 
     @staticmethod
     def _fail(con: sqlite3.Connection, claim: Claim, exc: Exception) -> tuple[bool, int] | None:
         """Count a failed attempt. Returns (failed for good, attempts so far), or None when the job is no longer ours."""
         item_id = claim.item_id
         reason = f"Could not read the subtitles: {exc or type(exc).__name__}"
-        log.warning("item %s: %s", item_id, reason)
+        # the kind of error only: its text can quote a line of the subtitles, and logs get pasted into bug reports
+        log.warning("item %s: %s%s", item_id, reason, f" [{exc.kind}]" if isinstance(exc, ReaderFailed) and exc.kind else "")
         with transaction(con):
             row = con.execute("SELECT attempts FROM job WHERE item_id = ? AND state = 'running' AND updated_at = ?",
                               (item_id, claim.stamp)).fetchone()

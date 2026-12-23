@@ -67,6 +67,7 @@
   </section>
   <section class="make">
     <label class="field cap"><span class="vh">Caption</span><textarea id="caption" rows="1" maxlength="300" aria-label="Caption" autocomplete="off">{{ caption }}</textarea></label>
+    <p class="err" id="caption-missing" role="status"></p>
     <div class="acts">
       {% with send = {"url": "", "mime": "image/jpeg", "name": "frame.jpg"} %}{% include "_send.html" %}{% endwith %}
       <div class="send" data-make hidden><button class="btn" type="button" id="make-gif">Make GIF</button></div>

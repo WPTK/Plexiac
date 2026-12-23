@@ -5,15 +5,19 @@
   {% if sync.running %}<dt>Sync</dt><dd>Running</dd>
   {% elif sync.error %}<dt>Sync</dt><dd>{{ sync.error }}</dd>
   {% elif synced_libraries %}<dt>Sync</dt><dd>{{ synced_libraries }} {{ "library" if synced_libraries == 1 else "libraries" }} read</dd>{% endif %}
+  {% if rebuild.running %}<dt>Reading again</dt><dd class="num">{{ rebuild.done }} of {{ rebuild.total }}</dd>
+  {% elif rebuild.error %}<dt>Reading again</dt><dd>{{ rebuild.error }}</dd>{% endif %}
   <dt>Search</dt><dd>{% if search_ready %}Searchable{% else %}Starting{% endif %}</dd>
   <dt>Frames</dt><dd>{% if media_ready %}Working{% else %}Starting{% endif %}</dd>
   {% if encoder %}<dt>Making</dt><dd class="num">{{ encoder.running }} running, {{ encoder.waiting }} waiting</dd>{% endif %}
+  {% if dv5 %}<dt>Dolby colour</dt><dd>{{ dv5 }}</dd>{% endif %}
   {% if cache %}<dt>Cache</dt><dd class="num">{{ cache.used }} of {{ cache.cap }}, {{ cache.entries }} {{ "frame" if cache.entries == "1" else "frames" }}</dd>{% endif %}
   {% if saved %}<dt>Saved</dt><dd class="num">{{ saved.used }} of {{ saved.cap }}, {{ saved.entries }} saved</dd>{% endif %}
 </dl>
 <div class="acts">
-  {% if not sync.running %}<form method="post" action="{{ url('/status/sync') }}" hx-post="{{ url('/status/sync') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-sync" type="submit">Sync libraries</button></form>{% endif %}
+  {% if not sync.running and not rebuild.running %}<form method="post" action="{{ url('/status/sync') }}" hx-post="{{ url('/status/sync') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-sync" type="submit">Sync libraries</button></form>{% endif %}
   {% if cache %}<form method="post" action="{{ url('/status/cache/clear') }}" hx-post="{{ url('/status/cache/clear') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-clear" type="submit">Clear cache</button></form>{% endif %}
+  {% if not sync.running and not rebuild.running %}<a class="btn" id="btn-rebuild" href="{{ url('/status/rebuild') }}">Read all again</a>{% endif %}
 </div>
 {% if sync.error or error_count or failed %}
 <h2>Failed</h2>

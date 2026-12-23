@@ -9,6 +9,7 @@ import dataclasses
 import logging
 import random
 import sqlite3
+import threading
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit
 
@@ -18,7 +19,9 @@ from starlette.concurrency import run_in_threadpool
 
 from plexiac.crawler.worker import WAITING
 from plexiac.index import timing
+from plexiac.index.engine import Stop
 from plexiac.web import api
+from plexiac.web.disconnect import run_unless_gone
 from plexiac.web.params import Whole
 from plexiac.web.render import env, render, url
 
@@ -181,11 +184,19 @@ def _filter_url(request: Request, q: str, filters: dict[str, list[str]]) -> str:
     return _link(request, q, filters, path="/search/filter")
 
 
-def _search(request: Request, q: str, prefix: bool, page: int, size: int, exact: bool) -> dict:
+def _stop_for(request: Request, cancel: threading.Event) -> Stop:
+    """The time budget of this request, from how the search was asked: a key typed in the box (`prefix=1`, no
+    `Plexiac-Submit`) is answered in a short time because the next key makes it stale; Enter, a link, a filter and a
+    page load are asked for on purpose and get the long one."""
+    typing = request.query_params.get("prefix") in ("1", "true") and not request.headers.get("plexiac-submit")
+    return Stop.typing(cancel) if typing else Stop.submitted(cancel)
+
+
+def _search(request: Request, q: str, prefix: bool, page: int, size: int, exact: bool, stop: Stop | None = None) -> dict:
     """The search API's answer for `size` results from `page`; unlike the public API it takes more than 100, so a
     numbered address can redraw every page loaded so far."""
     result = request.app.state.searcher.search(q, api.parse_filters(request), prefix=prefix, page=page, page_size=size,
-                                               exact=exact)
+                                               exact=exact, stop=stop)
     payload = dataclasses.asdict(result)
     items = api._item_summaries(api._read(request), [h["item_id"] for h in payload["hits"]])
     for hit in payload["hits"]:
@@ -194,7 +205,7 @@ def _search(request: Request, q: str, prefix: bool, page: int, size: int, exact:
 
 
 def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, exact_param: bool, item_id: int | None,
-          through: bool = False) -> dict:
+          through: bool = False, stop: Stop | None = None) -> dict:
     """Everything the results templates draw. Runs in the threadpool. `through`: a whole page was asked for with
     `?page=N`, so it shows pages 1 to N (N up to MAX_THROUGH_PAGES; above that, page N alone) instead of page N alone."""
     prefix = request.query_params.get("prefix") in ("1", "true")
@@ -221,9 +232,9 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
         view["state"] = "empty"
         return view
     if item_id is not None and q:
-        return _lines_view(request, view, q, item_id, page, size, first, prefix, exact, exact_param)
+        return _lines_view(request, view, q, item_id, page, size, first, prefix, exact, exact_param, stop)
     try:
-        res = _search(request, q, prefix, first, size, exact)
+        res = _search(request, q, prefix, first, size, exact, stop)
     except api.ApiError as e:
         view.update(state="error", message=e.message)
         return view
@@ -232,6 +243,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
         view.update(state="error", message="The search failed.")
         return view
     view["chips"] = _filter_chips(request, q, filters, exact_param)
+    view["incomplete"] = res["incomplete"]
     corrected = res["mode"] == "corrected"
     suggestion = res.get("suggestion")
     if suggestion and not exact:
@@ -243,10 +255,11 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
             if (loose_exact, loose_prefix) == (exact, prefix):
                 continue
             try:
-                loose = _search(request, q, loose_prefix, first, size, loose_exact)
+                loose = _search(request, q, loose_prefix, first, size, loose_exact, stop)
             except Exception:
                 log.exception("looser search failed")
                 break
+            view["incomplete"] = view["incomplete"] or loose["incomplete"]
             if loose["hits"]:
                 res, corrected = loose, loose["mode"] == "corrected"
                 cell_prefix, cell_exact = loose_prefix, False
@@ -268,7 +281,7 @@ def _view(request: Request, q: str, filters: dict[str, list[str]], page: int, ex
 
 
 def _lines_view(request: Request, view: dict, q: str, item_id: int, page: int, size: int, first: int, prefix: bool,
-                exact: bool, exact_param: bool) -> dict:
+                exact: bool, exact_param: bool, stop: Stop | None = None) -> dict:
     """Every matching line of one title, one cell per line."""
     try:
         item = api.item(request, item_id)
@@ -277,7 +290,8 @@ def _lines_view(request: Request, view: dict, q: str, item_id: int, page: int, s
         return view
     start = (first - 1) * PAGE_SIZE
     try:
-        found = request.app.state.searcher.lines(q, item_id, prefix=prefix, exact=exact, limit=start + size)
+        found = request.app.state.searcher.lines(q, item_id, prefix=prefix, exact=exact, limit=start + size,
+                                                     stop=stop)
     except Exception:
         log.exception("listing the lines failed")
         view.update(state="error", message="The search failed.")
@@ -288,6 +302,7 @@ def _lines_view(request: Request, view: dict, q: str, item_id: int, page: int, s
     label = _title_label(item)
     view.update(mode="lines", hits=cells, total=found["total"], shown=start + len(cells), item_label=label,
                 chips=[_chip(label, _link(request, q, view["filters"], exact=1 if exact_param else None))])
+    view["incomplete"] = found["incomplete"]
     view["has_more"] = bool(cells) and start + len(cells) < found["total"]
     view["next_url"] = _link(request, q, {}, page=page + 1, exact=1 if exact_param else None, item=item_id)
     view["count"] = f"{view['shown']:,} of {found['total']:,}"
@@ -381,7 +396,9 @@ async def search_page(request: Request) -> Response:
     # Only the "Show more" link (hx-target="#more") appends a page; every other request, with or without `page`
     # (the warming poll, "Try again", a full load), draws pages 1 to N again.
     more = fragment and request.headers.get("hx-target") == "more"
-    view = await run_in_threadpool(_view, request, q, filters, page, exact, item_id, not more)
+    cancel = threading.Event()
+    view = await run_unless_gone(request, cancel, _view, request, q, filters, page, exact, item_id, not more,
+                                 _stop_for(request, cancel))
     if bad:
         view.update(state="error", message=bad)
     ctx = {"view": view, "step": step, "title": q or "Search"}
@@ -423,7 +440,9 @@ async def filter_page(request: Request) -> Response:
         filters = {}
     prefix = request.query_params.get("prefix") in ("1", "true")
     exact = exact_param or _quoted(q)
-    counts = await run_in_threadpool(_title_counts, request, q, filters, prefix, exact)
+    cancel = threading.Event()
+    counts = await run_unless_gone(request, cancel, _title_counts, request, q, filters, prefix, exact,
+                                   _stop_for(request, cancel))
     kind = (filters.get("kind") or [""])[0]
     chosen = set(filters.get("title", []))
     others = [(f"f.{k}", v) for k, vs in filters.items() if k not in ("kind", "title") for v in vs]
@@ -432,18 +451,20 @@ async def filter_page(request: Request) -> Response:
     ctx = {"q": q, "kind": kind, "chosen": chosen, "others": others, "unit": counts["unit"], "totals": totals,
            "titles": counts["titles"], "shown": shown, "back": _link(request, q, filters),
            "exact": exact_param, "title": "Filter", "failed": counts.get("failed", False),
-           "cut": counts.get("cut", False), "limit": counts.get("limit", 0)}
+           "cut": counts.get("cut", False), "limit": counts.get("limit", 0),
+           "incomplete": counts.get("incomplete", False)}
     fragment = _is_fragment(request) or request.query_params.get("fragment") in ("1", "true")
     if fragment:
         return _vary(render(request, "_filter.html", page=False, **ctx))
     return _vary(render(request, "filter.html", page=True, **ctx))
 
 
-def _title_counts(request: Request, q: str, filters: dict[str, list[str]], prefix: bool, exact: bool) -> dict:
+def _title_counts(request: Request, q: str, filters: dict[str, list[str]], prefix: bool, exact: bool,
+                  stop: Stop | None = None) -> dict:
     try:
         if not request.app.state.search_ready.is_set():
             raise RuntimeError("search is not ready")
-        return request.app.state.searcher.title_counts(q, filters, prefix=prefix, exact=exact)
+        return request.app.state.searcher.title_counts(q, filters, prefix=prefix, exact=exact, stop=stop)
     except Exception:
         log.exception("could not list the titles")
         return {"unit": "lines", "titles": [], "totals": {"all": 0, "movie": 0, "episode": 0}, "failed": True}

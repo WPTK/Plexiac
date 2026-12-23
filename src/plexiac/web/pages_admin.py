@@ -6,16 +6,19 @@ JSON API routes use (`web/api.py`, `web/api_plex.py`); nothing here goes over HT
 """
 from __future__ import annotations
 
+import asyncio
+import csv
+import io
 import json
 import re
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import HTMLResponse, RedirectResponse, Response
+from fastapi.responses import HTMLResponse, RedirectResponse, Response, StreamingResponse
 
 from plexiac import settings
-from plexiac.crawler.coverage import bucket_items
+from plexiac.crawler.coverage import EXPORT_HEADER, EXPORT_STATES, bucket_items, export_chunk
 from plexiac.crawler.sync_all import sync_libraries
 from plexiac.plex import connection
 from plexiac.web import api, api_plex
@@ -409,7 +412,7 @@ async def setup_start(request: Request) -> Response:
 
 @router.post("/setup/start")
 async def setup_start_go(request: Request) -> Response:
-    request.app.state.crawler.resume()
+    await api.crawler_resume(request)
     try:
         await api.start_sync(request)
     except ApiError as e:
@@ -439,7 +442,8 @@ STATE_COUNT = {
     "failed": ("{n} title could not be read", "{n} titles could not be read"),
 }
 DONE_TEXT = {"started": "Reading started.", "paused": "Paused.", "resumed": "Reading again.",
-             "synced": "Syncing with Plex.", "cleared": "Cache cleared.", "busy": "Already syncing."}
+             "synced": "Syncing with Plex.", "cleared": "Cache cleared.", "busy": "Already syncing.",
+             "rebuilding": "Reading all titles again.", "rebuild_busy": "Already busy."}
 FIND_LIMIT = 8
 
 
@@ -558,8 +562,9 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
     ctx = await _status_counts_ctx(request, flash, flash_tone)
     app, crawler = request.app, ctx["crawler"]
     media = getattr(app.state, "media", None)
-    cache = encoder = None
+    cache = encoder = dv5 = None
     if media is not None:
+        dv5 = "Vulkan tone mapping" if getattr(media, "dv5_placebo", False) else "Basic conversion, colours may be off"
         usage = await run_in_threadpool(media.cache.usage)
         cache = {"used": _size(usage["bytes"]), "cap": _size(usage["cap"]), "entries": _number(usage["entries"])}
         st = media.runner.stats()
@@ -571,10 +576,10 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
         saved = {"used": _size(used["bytes"]), "cap": _size(used["cap"]), "entries": _number(used["entries"])}
     sync = dict(app.state.sync)
     failed = ctx.pop("failed_rows")
-    return {**ctx, "sync": sync, "synced_libraries": len(sync.get("stats") or {}),
+    return {**ctx, "sync": sync, "rebuild": dict(app.state.rebuild), "synced_libraries": len(sync.get("stats") or {}),
             "search_ready": app.state.search_ready.is_set(),
             "media_ready": bool(getattr(app.state, "media_ready", False)),
-            "cache": cache, "saved": saved, "encoder": encoder,
+            "cache": cache, "saved": saved, "encoder": encoder, "dv5": dv5,
             "failed": [{**f, **_title_line(f)} for f in failed],
             "error_count": int(crawler.get("errors") or 0),
             "rate": crawler.get("items_per_minute"), "current": (crawler.get("current") or {}).get("title")}
@@ -638,6 +643,45 @@ async def status_sync(request: Request) -> Response:
     return await _status_answer(request, "synced")
 
 
+@router.get("/status/rebuild", response_class=HTMLResponse)
+async def status_rebuild_confirm(request: Request) -> HTMLResponse:
+    """The question before a rebuild: what it does and what stays."""
+    return render(request, "rebuild_confirm.html", title="Read all again", nav="status")
+
+
+def _run_rebuild(app: Any) -> None:
+    """On its own thread and connection. Stops at the next chunk when the app is shutting down."""
+    from plexiac.index.maintenance import rebuild_index
+    state = app.state.rebuild
+
+    def progress(done: int, total: int) -> None:
+        state["done"], state["total"] = done, total
+        if state["stop"]:
+            raise InterruptedError("stopped")
+
+    con = app.state.con_factory()
+    try:
+        rebuild_index(con, progress=progress)
+        state["error"] = None
+    except InterruptedError:
+        state["error"] = None       # the app is stopping; running it again finishes the job
+    except Exception as e:
+        state["error"] = f"Reading again failed: {e}"
+    finally:
+        con.close()
+        state["running"] = False
+
+
+@router.post("/status/rebuild")
+async def status_rebuild(request: Request) -> Response:
+    app = request.app
+    if app.state.rebuild["running"] or app.state.sync["running"]:
+        return await _status_answer(request, "rebuild_busy", "warn")
+    app.state.rebuild.update(running=True, done=0, total=0, error=None, stop=False)
+    app.state.rebuild_task = asyncio.create_task(asyncio.to_thread(_run_rebuild, app))
+    return await _status_answer(request, "rebuilding")
+
+
 @router.post("/status/cache/clear")
 async def status_cache_clear(request: Request) -> Response:
     media = getattr(request.app.state, "media", None)
@@ -678,10 +722,40 @@ async def coverage_page(request: Request, library: Whole | None = None, state: s
     more = len(items) > PAGE_SIZE
     rows = [{**it, **_title_line(it)} for it in items[:PAGE_SIZE]]
     base = f"/status/coverage?{f'library={library}&' if library is not None else ''}state={state}"
+    save_url = url(request, f"/status/coverage.csv?{f'library={library}&' if library is not None else ''}state={state}")         if state in EXPORT_STATES else None
     return render(request, "coverage_list.html", title=STATE_LABELS[state], nav="status",
-                  state_label=STATE_LABELS[state], rows=rows, page=page, first=(page - 1) * PAGE_SIZE + 1,
+                  state_label=STATE_LABELS[state], rows=rows, page=page, save_url=save_url, first=(page - 1) * PAGE_SIZE + 1,
                   prev_url=url(request, f"{base}&page={page - 1}") if page > 1 else None,
                   next_url=url(request, f"{base}&page={page + 1}") if more else None)
+
+
+@router.get("/status/coverage.csv")
+async def coverage_csv(request: Request, state: str, library: Whole | None = None) -> Response:
+    """The titles in one state as a spreadsheet file, for a separate tool that writes subtitle files. It is the owner's
+    own list: it sits on the same host and origin checks as every page and is linked from no page a share link opens."""
+    if state not in EXPORT_STATES:
+        raise HTTPException(404)
+    con = request.app.state.con
+    if library is not None and con.execute("SELECT 1 FROM library WHERE id = ?", (library,)).fetchone() is None:
+        raise HTTPException(404)
+    cfg = request.app.state.cfg
+
+    def chunk(after: int) -> tuple[list[tuple[Any, ...]], int, bool]:
+        return export_chunk(api._read(request), cfg, state, library, after)
+
+    def encode(rows: list[Any]) -> bytes:
+        out = io.StringIO()
+        csv.writer(out, lineterminator="\r\n").writerows(rows)
+        return out.getvalue().encode("utf-8")
+
+    async def body():
+        yield b"\xef\xbb\xbf" + encode([EXPORT_HEADER])      # a byte order mark, so a spreadsheet reads UTF-8
+        after, more = 0, True
+        while more:
+            rows, after, more = await run_in_threadpool(chunk, after)
+            yield encode(rows)
+    return StreamingResponse(body(), media_type="text/csv; charset=utf-8", headers={
+        "Content-Disposition": f'attachment; filename="no-subtitles-{state}.csv"', "Cache-Control": "no-store"})
 
 
 # ==== Settings ========================================================================================================

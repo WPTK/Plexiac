@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "psutil>=6", "pip-audit>=2.7"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "psutil>=6", "pip-audit>=2.7", "hypothesis>=6.100"]
 browser = ["playwright>=1.48", "axe-playwright-python>=0.1.10", "pytest-xdist>=3.6"]   # real-browser tests, see CONTRIBUTING.md
 
 [project.scripts]

@@ -109,8 +109,10 @@ FILMS = [
 ]
 
 # How each generated file differs. The first two stay plain so a two-item demo is simple.
-SOURCES = ["testsrc2=s=640x360:r=15", "gradients=s=640x360:r=15:speed=0.04", "sierpinski=s=640x360:r=15",
-           "cellauto=s=640x360:r=15:rule=110:scroll=1"]
+# Every source names its seed, and the gradient its colours too: left to FFmpeg they are picked at random on each
+# build, and two random colours of one brightness make a flat picture.
+SOURCES = ["testsrc2=s=640x360:r=15", "gradients=s=640x360:r=15:speed=0.04:c0=0x10243f:c1=0xf2c14e:seed=7",
+           "sierpinski=s=640x360:r=15:seed=7", "cellauto=s=640x360:r=15:rule=110:scroll=1:seed=7"]
 VARIANTS = {2: "interlaced", 3: "hdr10", 4: "anamorphic"}
 
 
@@ -431,6 +433,7 @@ def _write(con: sqlite3.Connection, specs: list[Spec], folder: Path) -> None:
             index_item(con, engine, item_id, s.cues, gap_ms=gap)
         con.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     ("setting:path_mappings", json.dumps([[PLEX_PREFIX, str(folder)]])))
+        settings.mark_reading_started(con)         # the demo is a finished read: its server does not wait for Start
         refresh_vocab(con, engine)
 
 

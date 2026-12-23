@@ -111,6 +111,7 @@ class SearchResult:
     truncated: bool = False          # the query was cut to its first words (too long)
     corrected: list[dict[str, str]] = field(default_factory=list)   # [{"from": typed word, "to": word searched}]
     suggestion: dict | None = None       # "did you mean": {"text", "changes": [{"from","to"}], "total_items"}
+    incomplete: bool = False         # the near search ran out of time or was cancelled: some matches may be missing
 
 
 @dataclass(frozen=True)

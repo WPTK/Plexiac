@@ -44,6 +44,7 @@ class FakeCrawlerStatus:
         self.status_value = {"state": "running", "reason": "Reading at full speed.",
                              "current": {"item_id": 1, "title": "Harbor Lights"}, "items_per_minute": 4.5, "errors": 0}
         self.calls = []
+        self.held = None
 
     async def run(self):
         import asyncio
@@ -52,9 +53,13 @@ class FakeCrawlerStatus:
     def status(self):
         return self.status_value
 
-    def pause(self):
-        self.calls.append("pause")
-        self.status_value = {**self.status_value, "state": "paused", "reason": "Paused from the status page."}
+    def pause(self, reason=None):
+        if reason is None:
+            self.calls.append("pause")      # a person's pause; the server's own hold (a reason) is kept apart
+        else:
+            self.held = reason
+        reason = reason or "Paused from the status page."
+        self.status_value = {**self.status_value, "state": "paused", "reason": reason}
 
     def resume(self):
         self.calls.append("resume")
@@ -190,9 +195,11 @@ async def test_whole_wizard_with_posts_only(site):
     html = clean(r)
     page_ok(html)
     assert "Harbor Films" in html and "Start reading" in html and "5 of 5" in html
+    assert c.crawler.held == "Waiting for you to press Start reading in setup." and "resume" not in c.crawler.calls
+    assert not settings.reading_started(c.app.state.con)
     r = await c.post("/setup/start")
     assert r.status_code == 303 and r.headers["location"].startswith("/status")
-    assert "resume" in c.crawler.calls
+    assert "resume" in c.crawler.calls and settings.reading_started(c.app.state.con)
 
 
 async def test_wrong_token_is_explained_beside_the_field_and_never_echoed(site):
@@ -656,6 +663,26 @@ async def test_the_details_hold_the_cache_the_saved_store_the_workers_and_the_ve
         assert banned not in details
 
 
+@pytest.mark.parametrize(("usable", "words"), [(True, "Vulkan tone mapping"),
+                                                (False, "Basic conversion, colours may be off")])
+async def test_the_details_say_which_path_dolby_vision_5_takes(site, usable, words):
+    from types import SimpleNamespace
+
+    class Cache:
+        def usage(self):
+            return {"bytes": 0, "cap": 1, "entries": 0}
+
+    class Runner:
+        def stats(self):
+            return {}
+    site.app.state.media = SimpleNamespace(cache=Cache(), runner=Runner(), dv5_placebo=usable)
+    try:
+        details = (await site.get("/status/details")).text
+    finally:
+        site.app.state.media = None
+    assert f"<dt>Dolby colour</dt><dd>{words}</dd>" in details
+
+
 async def test_settings_count_links_to_status(site):
     con = site.app.state.con
     lib = add_library(con)
@@ -861,3 +888,61 @@ async def test_setup_pages_only_show_what_is_stored(site):
     assert con.execute("SELECT id, path_ok FROM library ORDER BY id").fetchall() == before
     for path in ("/setup/libraries/refresh", "/setup/files/test"):
         assert (await c.get(path)).status_code == 405
+
+
+# ---- read all again (rebuild the index) ---------------------------------------------------------------------------
+
+async def test_status_offers_read_all_again_and_the_question_says_what_stays(site):
+    html = clean(await site.get("/status"))
+    assert 'id="btn-rebuild"' in html and "Read all again" in html
+    asked = clean(await site.get("/status/rebuild"))
+    page_ok(asked)
+    assert "Search finds nothing until reading catches up." in asked and "Everything in Saved, Options and Settings stays." in asked
+    assert 'action="/status/rebuild"' in asked and 'href="/status"' in asked       # Cancel goes back
+
+
+async def test_read_all_again_starts_once_and_hides_the_sync_while_it_runs(site):
+    import asyncio
+    gate = asyncio.Event()
+    from plexiac.web import pages_admin
+
+    def slow(app):
+        app.state.rebuild["done"], app.state.rebuild["total"] = 3, 9
+        pages_admin_wait(app)
+
+    def pages_admin_wait(app):
+        while not app.state.rebuild["stop"] and not gate.is_set():
+            import time
+            time.sleep(0.01)
+        app.state.rebuild["running"] = False
+
+    real = pages_admin._run_rebuild
+    pages_admin._run_rebuild = slow
+    try:
+        r = await site.post("/status/rebuild")
+        assert r.status_code == 303 and r.headers["location"] == "/status?done=rebuilding"
+        assert site.app.state.rebuild["running"]
+        again = await site.post("/status/rebuild")
+        assert again.headers["location"] == "/status?done=rebuild_busy"
+        details = clean(await site.get("/status/details"))
+        assert "3 of 9" in details and 'id="btn-sync"' not in details and 'id="btn-rebuild"' not in details
+        refused = await site.post("/api/sync")
+        assert refused.status_code == 409 and refused.json()["code"] == "conflict"
+    finally:
+        gate.set()
+        await site.app.state.rebuild_task
+        pages_admin._run_rebuild = real
+    assert not site.app.state.rebuild["running"]
+
+
+async def test_read_all_again_resets_the_index_for_real(site):
+    r = await site.post("/status/rebuild")
+    assert r.status_code == 303
+    await site.app.state.rebuild_task
+    assert site.app.state.rebuild["error"] is None and not site.app.state.rebuild["running"]
+    assert "Reading all titles again." in clean(await site.get("/status?done=rebuilding"))
+
+
+async def test_read_all_again_refuses_another_site(site):
+    r = await site.post("/status/rebuild", headers={"origin": "http://evil.example"})
+    assert r.status_code == 403 and not site.app.state.rebuild["running"]

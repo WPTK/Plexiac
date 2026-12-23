@@ -84,6 +84,23 @@ def sample() -> dict:
             "pids_peak": _int(f"{CG}/pids.peak")}
 
 
+def app_fds(proc: str = "/proc") -> int | None:
+    """Open file descriptors of the app process (None when there is none). Asked for by the nightly soak run, not part of the sample lines."""
+    me = str(os.getpid())
+    best: int | None = None
+    for pid in os.listdir(proc):
+        if not pid.isdigit() or pid == me:
+            continue
+        try:
+            with open(f"{proc}/{pid}/cmdline", "rb") as f:
+                cmd = f.read().replace(b"\0", b" ").decode(errors="replace")
+            if "plexiac" in cmd and "serve" in cmd:
+                best = max(best or 0, len(os.listdir(f"{proc}/{pid}/fd")))
+        except OSError:
+            continue
+    return best
+
+
 def main() -> int:
     interval = 0.1
     nxt = time.monotonic()
