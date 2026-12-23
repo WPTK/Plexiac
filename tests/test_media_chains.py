@@ -114,3 +114,30 @@ def test_still_cmd_names_the_media_only_after_dash_i() -> None:
     assert cmd.index("-ss") < cmd.index("-i") < len(cmd) - cmd[::-1].index("-ss") - 1       # hybrid: one before, one after
     assert cmd[-1] == "out.jpg"
     assert cmd[cmd.index("-frames:v") + 1] == "1"
+
+
+# --- the software Vulkan device: the libplacebo filter only finds one the command made itself -------------------
+
+DEVICE = ["-init_hw_device", "vulkan=vk", "-filter_hw_device", "vk"]
+
+
+def _has_device(cmd: list[str]) -> bool:
+    return any(cmd[i:i + 4] == DEVICE for i in range(len(cmd)))
+
+
+def test_a_placebo_still_makes_its_own_vulkan_device_before_the_input() -> None:
+    cmd = chains.still_cmd(facts(hdr="DV5"), 5000, "o.jpg", height=720, crop=None, dv5_placebo=True)
+    at = next(i for i in range(len(cmd)) if cmd[i:i + 4] == DEVICE)
+    assert at < cmd.index("-i")
+    assert cmd[cmd.index("-threads"):cmd.index("-threads") + 2] == ["-threads", "4"]      # input_threads docstring order
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"dv5_placebo": False}, {"dv5_placebo": True, "no_tonemap": True}])
+def test_no_device_unless_the_filter_is_used(kwargs) -> None:
+    assert not _has_device(chains.still_cmd(facts(hdr="DV5"), 5000, "o.jpg", height=720, crop=None, **kwargs))
+
+
+def test_no_device_for_other_kinds_even_when_the_flag_is_set() -> None:
+    assert not _has_device(chains.still_cmd(BASE, 5000, "o.jpg", height=720, crop=None, dv5_placebo=True))
+    assert not _has_device(chains.still_cmd(facts(hdr="HDR10"), 5000, "o.jpg", height=720, crop=None, dv5_placebo=True))

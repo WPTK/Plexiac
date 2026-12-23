@@ -22,6 +22,7 @@ import select
 import shutil
 import signal
 import socket
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,10 @@ SCHEMA_VERSION = 1
 
 # ---- THE budget table: the only place a limit lives. Tighten after calibration; never loosen without the owner. ------
 # name, limit, unit, what it bounds. Every budget is "value must be at most limit".
+SMALL_BEHIND_MEDIAN_S = 5.0     # median limit of the "thumbnails behind two large renders" step (also printed by the step)
+SMALL_BEHIND_THUMBS = 12        # thumbnails requested at once behind the two renders
+SMALL_BEHIND_RENDERS = 2        # 2160p HDR GIF renders started first
+
 # Calibrated 2026-12-20 from four runs (two on a 4-core Linux box, two on the CI runner): each time budget is about
 # twice the slowest value seen, with a floor of 0.5 s (50 ms for the cached figure) where the figure is too small to
 # measure steadily. The three memory budgets had less than 2x slack and are unchanged. Tighten only; see the doc.
@@ -54,6 +59,8 @@ BUDGETS: list[dict[str, Any]] = [
     {"name": "thumb_cold_p95_4k", "limit": 0.75, "unit": "s", "what": "cold preview thumbnail p95, 4K fixture"},
     {"name": "thumb_first_4k", "limit": 1.6, "unit": "s", "what": "very first preview thumbnail of a 4K item (worst of two)"},
     {"name": "thumb_cached_p95", "limit": 50, "unit": "ms", "what": "cached thumbnail p95"},
+    {"name": "thumb_wait_behind_4k_median", "limit": SMALL_BEHIND_MEDIAN_S, "unit": "s",
+     "what": "median of 12 1080p thumbnails requested while two 2160p HDR GIFs render"},
     {"name": "still_cold_long", "limit": 0.5, "unit": "s", "what": "cold accurate still, long fixture"},
     {"name": "still_cold_4k", "limit": 1.5, "unit": "s", "what": "cold accurate still, 4K (worst of two)"},
     {"name": "clip_m20_gif", "limit": 0.8, "unit": "s", "what": "4 s GIF from minute 20 of the long fixture"},
@@ -81,11 +88,12 @@ BUDGETS: list[dict[str, Any]] = [
 CHECKS: list[str] = [
     "seed_subtitle_ingest", "shape_interlaced", "shape_anamorphic", "shape_vfr", "meme_renders", "search_hit_still_matches",
     "gif_palette_from_clip_m20", "gif_palette_from_clip_m1", "still_colour_matches_scene", "limits_endpoint",
-    "all_formats_valid", "pressure_ran", "cancel_had_live_ffmpeg", "sigterm_had_live_ffmpeg", "shutdown_answers", "sampler_healthy",
-    "read_only_root",
+    "all_formats_valid", "pressure_ran", "small_behind_large_ran", "cancel_had_live_ffmpeg", "sigterm_had_live_ffmpeg", "shutdown_answers", "sampler_healthy",
+    "read_only_root", "vulkan_tone_mapping_usable",
 ]
 
 P95 = 0.95
+VULKAN_WAIT_S = 30.0        # how long the start-up self-test of the Vulkan filter may take before the gate calls it failed
 MIN_CONCURRENT_FFMPEG = 2   # memory admission lets two 2160p HDR renders run together and makes a third wait
 MAX_SAMPLE_AGE_S = 3.0      # the newest sampler line may be this much older than the end of the run
 MAX_SAMPLE_GAP_S = 5.0      # and no two neighbouring lines may be further apart than this
@@ -236,6 +244,24 @@ def pressure_verdict(answers: list[Any], samples: list[dict[str, Any]], gifs: in
     if peak < MIN_CONCURRENT_FFMPEG:
         problems.append(f"at most {peak} ffmpeg process(es) at once, need {MIN_CONCURRENT_FFMPEG}, so the memory figures say nothing about load")
     return not problems, "; ".join(problems) or f"peak {peak} ffmpeg at once, statuses {answers}"
+
+
+def small_behind_verdict(statuses: list[Any], running: list[bool], renders: int = SMALL_BEHIND_RENDERS) -> tuple[bool, str]:
+    """The step proves its claim only when the thumbnails answered while the large renders were still running. `statuses` holds
+    one status per thumbnail (or "dropped"); `running` says, per thumbnail, whether every large render was still going when it
+    answered. Every one must have: a thumbnail answered after the renders drained waited behind nothing, so it would pull the
+    median down and prove nothing."""
+    problems = []
+    if len(statuses) != SMALL_BEHIND_THUMBS:
+        problems.append(f"{len(statuses)} thumbnail answers, expected {SMALL_BEHIND_THUMBS}")
+    odd = [st for st in statuses if st != 200]
+    if odd:
+        problems.append(f"thumbnail answers other than 200: {odd}")
+    behind = sum(running)
+    if behind < len(statuses):
+        problems.append(f"only {behind} of {len(statuses)} thumbnails answered while the {renders} renders still ran, so the median "
+                        "says nothing about waiting behind them")
+    return not problems, "; ".join(problems) or f"{behind} of {len(statuses)} thumbnails answered while the {renders} renders still ran"
 
 
 def render_alive(sample: dict[str, Any] | None) -> tuple[bool, str]:
@@ -578,6 +604,15 @@ class Gate:
         j = json.loads(body)
         self.detail["limits"] = j
         self.ok("limits_endpoint", st == 200 and "runner" in j, f"status {st}, runner {j.get('runner')}")
+        # The app tests its Vulkan tone-mapping filter once, in the background, when it starts. The image ships a software
+        # Vulkan device for it, so inside the container (read-only root, no privileges, 2 GB) the answer must be yes.
+        end = time.monotonic() + VULKAN_WAIT_S
+        while j.get("dv5_placebo") is not True and time.monotonic() < end:
+            time.sleep(1)
+            j = json.loads(self.get("/api/media/limits")[2])
+        usable = j.get("dv5_placebo") is True
+        self.ok("vulkan_tone_mapping_usable", usable, "the app's self-test of the Vulkan tone-mapping filter passed" if usable else
+                f"the self-test had not passed after {VULKAN_WAIT_S:g} s: the image has no usable Vulkan device")
 
     def thumbs(self) -> None:
         long_id = self.item("long_letterbox.mkv")
@@ -761,6 +796,41 @@ class Gate:
                                    "peak_concurrent_ffmpeg": max_concurrent_ffmpeg(window)}
         self.ok("pressure_ran", *pressure_verdict(statuses, window, 6))
 
+    def small_behind_large(self) -> None:
+        """Twelve 1080p thumbnails requested once two 2160p HDR GIF renders run: the thumbnails must not wait for the renders."""
+        assert self.sampler
+        hdr, hd = self.item("uhd_hdr10.mkv"), self.item("hd_sdr.mkv")
+        t0 = time.time()
+        with concurrent.futures.ThreadPoolExecutor(SMALL_BEHIND_RENDERS + SMALL_BEHIND_THUMBS) as pool:
+            # these ranges belong to this step alone: a clip another step asks for would come from the cache there, and
+            # the cancel step that follows needs its render to really start
+            renders = [pool.submit(self.post, "/api/clip", {"item": hdr, "start": 30 + i * 40, "end": 2920 + i * 40, "format": "gif",
+                                                           "preset": "full"}, timeout=300) for i in range(SMALL_BEHIND_RENDERS)]
+            if self.sampler.wait_for(lambda s: s.get("ffn", 0) >= SMALL_BEHIND_RENDERS, t0, 30) is None:
+                for f in renders:
+                    f.result()
+                self.ok("small_behind_large_ran", False, f"the {SMALL_BEHIND_RENDERS} renders never ran together, so nothing waited")
+                raise RuntimeError("the large renders never overlapped")
+
+            def thumb(i: int) -> tuple[Any, float, bool]:
+                try:
+                    st, _, _, dt = self.get(f"/api/frame?item={hd}&t={100 + i * 230}&h=180&accurate=false", timeout=300)
+                except (OSError, http.client.HTTPException):
+                    return "dropped", time.time() - t0, False
+                return st, dt, not any(f.done() for f in renders)
+            answers = [pool.submit(thumb, i) for i in range(SMALL_BEHIND_THUMBS)]
+            got = [f.result() for f in answers]
+            for f in renders:
+                f.result()
+        times = [dt for _, dt, _ in got]
+        median = statistics.median(times)
+        self.m["thumb_wait_behind_4k_median"] = median
+        self.detail["small_behind_large"] = {"thumb_seconds": [round(x, 3) for x in times], "statuses": [st for st, _, _ in got],
+                                              "renders": [r.result()[0] for r in renders]}
+        print(f"gate: thumbnails behind {SMALL_BEHIND_RENDERS} 2160p renders: median {median:.2f} s over {len(times)} requests "
+              f"(budget {SMALL_BEHIND_MEDIAN_S:g} s), slowest {max(times):.2f} s", file=sys.stderr, flush=True)
+        self.ok("small_behind_large_ran", *small_behind_verdict([st for st, _, _ in got], [r for _, _, r in got]))
+
     def cancel(self) -> None:
         assert self.sampler
         hdr = self.item("uhd_hdr10.mkv")
@@ -878,7 +948,7 @@ class Gate:
             if self.sampler is not None:
                 for label, fn in (("idle", self.idle), ("limits", self.limits), ("thumbnails", self.thumbs), ("stills", self.stills),
                                   ("clips", self.clips), ("strips", self.strips_and_meme), ("shapes", self.shapes), ("search", self.search),
-                                  ("pressure", self.pressure), ("cancel", self.cancel), ("filesystem", self.filesystem),
+                                  ("pressure", self.pressure), ("small-jobs", self.small_behind_large), ("cancel", self.cancel), ("filesystem", self.filesystem),
                                   ("shutdown", self.shutdown)):
                     self.step(label, fn)
                 self.sampler.stop()

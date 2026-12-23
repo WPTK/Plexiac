@@ -1,0 +1,127 @@
+# Nightly checks that are too slow for every pull request: a soak of the built image under its memory limit, and a
+# fuzz of the subtitle readers. A red night opens or updates one issue. Read docs/qa/nightly.md first.
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 6 * * *"      # 06:17 UTC every day
+  workflow_dispatch:
+    inputs:
+      minutes:
+        description: Soak length in minutes
+        default: "20"
+      fuzz_seconds:
+        description: Fuzz length in seconds
+        default: "300"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+jobs:
+  soak:
+    name: soak (2 GB, memory and open files)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - name: Build the image
+        run: docker build --build-arg PLEXIAC_VERSION="$(sh scripts/hashver.sh)" -t plexiac:soak .
+      - name: Fixture cache key (script text and the image's FFmpeg version)
+        id: key
+        run: |
+          key=$(docker run --rm -v "$PWD/scripts:/s:ro" --entrypoint python plexiac:soak /s/build_ci_fixtures.py --key)
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v6.1.0
+        id: fixtures
+        with:
+          path: ${{ runner.temp }}/fixtures
+          key: gate-fixtures-${{ steps.key.outputs.key }}
+      - name: Build the fixtures with the image's own FFmpeg
+        if: steps.fixtures.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/fixtures"
+          docker run --rm -u 0:0 -v "$PWD/scripts:/s:ro" -v "$RUNNER_TEMP/fixtures:/out" --entrypoint python plexiac:soak /s/build_ci_fixtures.py /out
+          sudo chown -R "$(id -u):$(id -g)" "$RUNNER_TEMP/fixtures"
+      - name: Seed a library and start the image the way the gate does
+        run: |
+          mkdir -p "$RUNNER_TEMP/data" soak-out
+          chmod 777 "$RUNNER_TEMP/data"
+          docker run --rm --read-only --tmpfs /tmp --user 10001:10001 --cap-drop ALL --security-opt no-new-privileges \
+            -v "$PWD/scripts/gate:/tmp/gate:ro" -v "$RUNNER_TEMP/fixtures:/media:ro" -v "$RUNNER_TEMP/data:/data" \
+            --entrypoint python plexiac:soak /tmp/gate/seed_library.py --media /media --data /data
+          docker run -d --name plexiac-soak --memory=2g --memory-swap=2g --read-only --tmpfs /tmp --user 10001:10001 \
+            --cap-drop ALL --security-opt no-new-privileges -v "$RUNNER_TEMP/fixtures:/media:ro" -v "$RUNNER_TEMP/data:/data" \
+            -v "$PWD/scripts/gate:/tmp/gate:ro" -p 127.0.0.1:7590:7539 plexiac:soak
+          for i in $(seq 1 60); do
+            [ "$(docker inspect -f '{{.State.Health.Status}}' plexiac-soak)" = healthy ] && break
+            sleep 2
+          done
+          test "$(docker inspect -f '{{.State.Health.Status}}' plexiac-soak)" = healthy
+      - name: Soak
+        env:
+          SOAK_MINUTES: ${{ inputs.minutes || '20' }}
+        run: |
+          case "$SOAK_MINUTES" in ''|*[!0-9]*) echo "minutes must be a whole number"; exit 2 ;; esac
+          python3 scripts/soak.py http://127.0.0.1:7590 plexiac-soak soak-out --minutes "$SOAK_MINUTES" --seed "$GITHUB_RUN_ID"
+      - name: Stop the container (a non-zero exit fails the run)
+        if: always()
+        run: |
+          docker logs plexiac-soak > soak-out/container.log 2>&1 || true
+          docker stop -t 30 plexiac-soak
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: soak
+          path: soak-out/
+          if-no-files-found: warn
+
+  fuzz:
+    name: fuzz (subtitle readers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: "3.13"
+      - run: pip install -e .
+      - name: Fuzz
+        env:
+          FUZZ_SECONDS: ${{ inputs.fuzz_seconds || '300' }}
+        run: |
+          case "$FUZZ_SECONDS" in ''|*[!0-9]*) echo "fuzz_seconds must be a whole number"; exit 2 ;; esac
+          python scripts/fuzz_parse.py --seconds "$FUZZ_SECONDS" --seed "$GITHUB_RUN_ID" --out fuzz-out
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: fuzz
+          path: fuzz-out/
+          if-no-files-found: ignore
+
+  report:
+    name: report a red night
+    needs: [soak, fuzz]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the nightly issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          gh label create nightly --repo "$GITHUB_REPOSITORY" --color B60205 --description "A nightly soak or fuzz run failed" 2>/dev/null || true
+          n=$(gh issue list --repo "$GITHUB_REPOSITORY" --label nightly --state open --json number --jq '.[0].number // empty')
+          body="The nightly run failed: $RUN_URL"
+          if [ -n "$n" ]; then
+            gh issue comment "$n" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --label nightly --title "Nightly run failed" --body "$body"
+          fi

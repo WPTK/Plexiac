@@ -85,7 +85,8 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                                     no_tonemap=mode == "none")
             timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
             try:
-                weight = admission.estimate_mb(f, kind="still", threads=plan.threads)
+                weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
+                                           placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
                 await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout)
             except FFmpegError:
                 if i < len(modes) - 1:

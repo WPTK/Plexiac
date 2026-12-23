@@ -8,20 +8,53 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- The Status page says which colour path Dolby Vision profile 5 titles use.
+- Captions draw Arabic, Hebrew and monochrome emoji with real glyphs, in the right reading order.
+- Captions can use font files you put in a `fonts` folder inside the data folder, so Chinese, Japanese, Korean and
+  other scripts can be drawn. The editor says which caption characters no font can draw.
+- Reading subtitles waits until you press Start reading in setup, so nothing is fetched while you are still choosing
+  libraries and folders.
+- A new command, `plexiac rebuild-index`, throws away the search index and reads subtitles again without touching
+  Saved, your settings or your Plex sign-in. The Status page has a "Read all again" button for it.
+- Status can save a list of the titles that have no subtitles (or only pictures or captions), with the file name each
+  subtitle should have, for use with the subtitle tool you already run.
 - Error answers from the API now carry a short code next to the sentence, so a tool can tell a missing file from a
   missing title without reading the words.
+- A search for words close together stops when you type the next letter or leave the page. When it runs out of
+  time, the results, the filter sheet and a title's lines say "Some results may be missing", and `/api/search`
+  reports the answer as incomplete.
+- The most common words in the library search faster the first time they are typed.
 
 ### Changed
 
+- Dolby Vision profile 5 pictures and clips go through FFmpeg's Vulkan tone-mapping filter. The image now carries a
+  software Vulkan device for it (about 12 MB). Where no device works, the earlier conversion is used as before.
 - Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
   vocabulary.
 - Filtering a search by show, genre, actor or year no longer slows down the counts beside the results.
+- A search for words close together has a time budget: half a second while you type, two seconds once submitted.
+- Thumbnails of 1080p or smaller video no longer wait behind two large 2160p renders.
+- Reading subtitles from Matroska and transport-stream video files is faster on slow storage: the file is fed to
+  FFmpeg in large pieces instead of FFmpeg's own small reads.
 
 ### Fixed
 
+- The server no longer keeps a database connection open for every worker thread it has retired. On a server left
+  running, the count of open files and the memory in use grew with every burst of searches.
+- One damaged subtitle file can no longer freeze the whole server. Subtitle files are now read in a separate process
+  with a 15 second limit and a 4 MiB limit; a file over either fails its own job with a plain reason.
+- A very long subtitle line that opens a bracket and never closes it is read in time that grows with its length, not
+  with the square of it.
+- Long Chinese, Japanese and Korean captions wrap between characters instead of shrinking to the smallest size.
+- A subtitle read that was left half-recorded is picked up again after minutes, not hours, for an ordinary-length
+  title.
+- A damaged subtitle file in TTML form fails with the usual unrecognised-format message instead of a raw XML error.
 - A full data folder now says "The data folder is full" instead of a confusing error.
 - Two Plexiac processes starting together on an older database no longer fail on the upgrade.
 - A result picture that left the page just as it arrived no longer logs a failed load in Safari.
+- A search that found nothing no longer runs the close-together match up to three times.
+- The demo library's generated videos hold the same pictures on every build. Their colours were picked at random,
+  and one video could come out as a single flat colour.
 - Leaving the results while a search was still loading (Show in the filter, or a tap on a result) no longer runs the
   "Could not reach the server." answer in Safari.
 
@@ -34,6 +67,21 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Maintenance
 
+- The manual browser pass is now eleven browser tests that run at phone and wide size in both engines and write a
+  report with pictures. The review rules are written down in CONTRIBUTING.
+- One script, `scripts/release_gate.py`, collects every release check into one report and refuses to call a release
+  ready while any part is missing or only partly done. CI keeps the files it reads: the dependency audit, the image
+  scan, the container gate's figures and the browser pass.
+- The container gate fails an image whose Vulkan tone-mapping self-test does not pass.
+- Property tests check search, cue lookup, typo correction and subtitle parsing against simple reference answers, and
+  send generated input to every route.
+- The real-library check retries a black first picture at the next spoken line, reports the first picture of each
+  title separately from the speed limits, and never reports a check it could not run as passed.
+- A nightly run soaks the built image under its 2 GB limit, watching memory and open files, and fuzzes the subtitle
+  readers. A red night opens an issue.
+- The fuzz run now runs each input in the reader process: an input that hangs is saved, named and fails the run. It
+  used to wait in silence until the job's time ran out.
+- `bench/rebuild_bench.py` times a rebuild of a generated index and the searches that run meanwhile.
 - Every FFmpeg start now fixes its own thread counts (decode, filter, encode) instead of following the machine's
   processor count, so a render uses the same few threads on a small machine and a large one. The container gate
   records the most processes the container used and has a budget for it.
@@ -44,6 +92,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 - Adding a search to history no longer makes a throwaway copy of the whole page.
 - The browser tests wait for the page to change before they read it, everywhere: 43 places read too early once the
   files ran side by side. A console error now names the request that failed.
+- The container gate times twelve 1080p thumbnails requested while two 2160p GIFs render, with a 5 s median budget,
+  and fails unless every one answered while both renders were still running.
 
 ## 2026.12.21.0135ec44d2ba (2026-12-21)
 

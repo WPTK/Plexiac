@@ -12,6 +12,7 @@
 {% endif %}
 {% if st == "results" or st == "none" %}
 {% if view.corrected %}<p class="note aside" data-announce>Results for &ldquo;{{ view.corrected.used }}&rdquo; <a href="{{ view.corrected.url }}">Search for &ldquo;{{ view.q }}&rdquo;</a></p>{% endif %}
+{% if view.incomplete %}<p class="note aside" data-announce>Some results may be missing</p>{% endif %}
 {% if view.suggestion %}<p class="note aside" id="suggestion" data-announce>Did you mean <a href="{{ view.suggestion.url }}">{{ view.suggestion.text }}</a>?</p>{% endif %}
 {% endif %}
 {% if st == "results" or (st == "none" and view.hits) %}

@@ -88,6 +88,7 @@ def cfg(tmp_path) -> Config:
 
 
 async def until_idle(crawler: Crawler) -> None:
+    crawler.resume()                  # a fresh server waits for Start reading; the person has pressed it
     async with asyncio.timeout(20):
         while crawler.status()["state"] != "idle":
             await asyncio.sleep(0.02)

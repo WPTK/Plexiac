@@ -269,8 +269,8 @@ Check: open the HTTPS address on the phone. The **Settings** and the picture pag
 
 ## 7. What the first crawl does
 
-The *crawl* is Plexiac reading the subtitles of every title in your enabled libraries. It happens in the background,
-in order:
+The *crawl* is Plexiac reading the subtitles of every title in your enabled libraries. It happens in the background, in order. A new install waits until you press **Start reading** in setup (or **Resume**
+on the Status page), so nothing is read while you are still choosing libraries and folders. The order:
 
 1. **Subtitles Plex already holds first.** Plex stores subtitle files that sit next to a video and tracks it has
    downloaded. Plexiac fetches these from Plex's own interface. This is the fast part, and you can search
@@ -279,6 +279,8 @@ in order:
    Plexiac has to read each such file once from start to finish with FFmpeg. That is slow and puts load on your disks
    and processor, so it runs one file or a few at a time and is polite: it slows down when people are watching in
    Plex, while Plex is converting a video for a device (a *transcode*), or when the machine is busy. It never stops.
+   The first read of a file is bounded by how fast your storage can be read from start to finish, so a network share is
+   slower than a local disk. For Matroska and transport-stream files Plexiac reads in large pieces to make the most of it.
 
 How long it takes depends on the number of titles and how fast your disks and network are. As a rough guide, step 1
 is quick and step 2 can take hours or days for a big library. The **Status** page shows a
@@ -315,7 +317,26 @@ Open **Status** from the menu. What you see:
 - **Search** and **Pictures and clips**: *Ready*, or *Warming up* for a short while after start.
 - **Picture cache**: how much of its size limit is used, and how many pictures are kept. **Clear cache** empties it
   (safe; pictures are cut again when needed).
+- **Dolby colour**: which path pictures and clips of Dolby Vision profile 5 files take. *Vulkan tone mapping* means
+  the image has a software Vulkan device and the filter that handles these files runs. *Basic conversion, colours
+  may be off* means it does not, so these pictures are made without tone mapping and are labelled approximate. This
+  is decided once when Plexiac starts. The Vulkan path needs about 1 GB of memory at 2160p, so it runs mostly alone.
 - **Recent problems**: files that could not be read, and errors since start.
+
+### Titles with no subtitles
+
+Plexiac only reads subtitles; it never fetches or writes them, and it calls no outside site. To fill the gaps, save
+the list and give it to a separate tool you run yourself (Bazarr is one well-known open-source example).
+
+1. Open **Status**, then the line for the state you want (*No subtitles*, *Picture subtitles only*, *Closed captions
+   only*, *Other language only* or *Could not be read*). Choose **Save list**. You get a spreadsheet file with one row
+   per title: the video's path below your media folder, the name its subtitle file should have (for example
+   `Films/Some Film (1999).en.srt`), the show, the title, the season and the episode.
+2. Use the list as the scope for that tool. It writes each subtitle file into the same folder as the video, under the
+   name in the *sidecar* column. Plex reads a file named like the video, then `.en`, then `.srt`.
+3. Ask Plex to scan the library, then choose **Sync now** on Status. Plexiac sees the new subtitle track and reads it.
+
+The list is your own data. It is answered only on the addresses Plexiac is set up to answer on, and no share link reaches it. A file name can still name a title, so check a saved list before you pass it on.
 
 ## 9. Troubleshooting
 
@@ -411,6 +432,22 @@ counts your saved gallery.
 **Cause (Copy and Share).** The page is on plain `http://`.
 **Fix.** The buttons turn into **Save** on plain HTTP. For Copy and Share, use an HTTPS front
 ([step 6](#6-reaching-it-from-a-phone)).
+
+### 9. A caption in Chinese, Japanese or Korean shows boxes, or the editor says "No font draws"
+
+**Cause.** Plexiac ships fonts for Latin, Cyrillic, Greek, Arabic, Hebrew and (as plain outlines) emoji. It does not
+ship Chinese, Japanese or Korean fonts, because each one is 10 to 18 MB and the three differ.
+**Fix.** Put a font file in a folder named `fonts` inside the data folder (next to `plexiac.db`). Any free font that
+covers the script works, for example one of the Noto Sans CJK families. Rules:
+
+- Only `.ttf`, `.otf` and `.ttc` files directly in `fonts` are used: no sub-folders, no links, at most 8 files, each
+  at most 64 MB. A file that cannot be loaded is skipped, and the log says which one (`docker compose logs`).
+- Fonts are tried in file-name order, after the built-in ones. The first font that has a character draws it.
+- A font added, removed or renamed is picked up within a moment, with no restart. A font replaced under the same
+  name is picked up after the next add or rename of any file in the folder, or a restart.
+- Lines of Chinese, Japanese and Korean wrap between characters. There are no line-break rules for punctuation, so a
+  closing bracket can start a line. Emoji are drawn as plain outlines in the caption colour, and a flag or family
+  shows as its parts.
 
 ## 10. Share links (optional)
 

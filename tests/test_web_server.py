@@ -15,7 +15,7 @@ from fastapi import Request
 
 from plexiac import db, settings, version
 from plexiac.config import Config, parse_trusted_proxies
-from plexiac.crawler.worker import default_client_factory
+from plexiac.crawler.worker import Crawler, default_client_factory
 from plexiac.db import transaction
 from plexiac.index import store
 from plexiac.index.sqlite_engine import SqliteTextIndex
@@ -512,3 +512,62 @@ async def test_twenty_concurrent_searches_while_an_indexer_writes(cfg):
             assert r.status_code == 200, r.text
             body = r.json()
             assert body["total_items"] == 5 and body["total_occurrences"] == 5 and len(body["hits"]) == 5
+
+
+# ---- the crawler waits for the first Start reading or Resume -----------------------------------------------------------
+
+def hold_site(cfg, seed):
+    """A server with the real crawler, a fake Plex and the jobs `seed` puts in a database made by the current schema."""
+    from test_crawler_support import FakeClient, FakeDeps
+    con = db.open_database(cfg.db_path)
+    seed(con)
+    con.close()
+    plex, fake = FakeClient(), FakeDeps()
+    crawler = Crawler(cfg, lambda: db.connect(cfg.db_path), lambda: plex, deps=fake.deps(), tick_s=0.01)
+    return create_app(cfg, crawler=crawler, searcher_factory=lambda con: FakeSearcher([])), plex
+
+
+def job_states(cfg) -> list[str]:
+    con = db.connect(cfg.db_path)
+    try:
+        return [r[0] for r in con.execute("SELECT state FROM job ORDER BY item_id")]
+    finally:
+        con.close()
+
+
+async def until_true(predicate, timeout=3.0):
+    async with asyncio.timeout(timeout):
+        while not predicate():
+            await asyncio.sleep(0.01)
+
+
+async def test_a_fresh_server_holds_the_crawler_until_started(cfg):
+    app, plex = hold_site(cfg, lambda con: add_job_item(con, add_library(con), "A"))
+    async with (app.router.lifespan_context(app),
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client):
+        await asyncio.sleep(0.3)
+        status = (await client.get("/api/status")).json()["crawler"]
+        assert status["state"] == "paused" and status["reason"] == "Waiting for you to press Start reading in setup."
+        assert job_states(cfg) == ["pending"] and plex.fetched == []
+        assert (await client.post("/api/crawler/resume")).status_code == 200
+        await until_true(lambda: job_states(cfg) == ["done"])
+    con = db.connect(cfg.db_path)
+    assert settings.reading_started(con)
+    con.close()
+
+
+async def test_an_install_that_has_already_read_is_not_held(cfg):
+    """A database from the current schema with finished jobs and no flag row: upgrading must not stop the reading."""
+    def seed(con):
+        lib = add_library(con)
+        add_job_item(con, lib, "Done", state="indexed")
+        con.execute("UPDATE job SET state = 'done'")
+        add_job_item(con, lib, "Waiting")
+    app, _ = hold_site(cfg, seed)
+    async with (app.router.lifespan_context(app),
+                httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client):
+        await until_true(lambda: job_states(cfg) == ["done", "done"])
+        assert (await client.get("/api/status")).json()["crawler"]["state"] != "paused"
+    con = db.connect(cfg.db_path)
+    assert con.execute("SELECT 1 FROM meta WHERE key = ?", (settings.READING_STARTED_KEY,)).fetchone()
+    con.close()

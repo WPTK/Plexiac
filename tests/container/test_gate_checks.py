@@ -145,8 +145,8 @@ def app_socket(free_port):
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("127.0.0.1", free_port))
     srv.listen(4)
-    state = {"reply": False, "replied": threading.Event()}
     conns = []
+    state = {"reply": False, "replied": threading.Event(), "conns": conns}
 
     def serve():
         try:
@@ -188,6 +188,28 @@ def test_cancel_with_a_live_render_is_measured(make_gate, app_socket):
     g.step("cancel", g.cancel)
     assert g.c["cancel_had_live_ffmpeg"]["ok"] is True
     assert g.m["ffmpeg_after_cancel"] == 1.0                    # the fake sampler still shows one: the budget would fail
+
+
+def test_the_cancel_step_asks_for_a_clip_no_earlier_step_made(make_gate, app_socket, monkeypatch):
+    """A clip an earlier step already made is answered from the cache: no render starts, so there is nothing to cancel."""
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=2)])
+    made = []
+
+    def post(path, body, **kw):
+        if path == "/api/clip":
+            made.append(json.dumps(body, sort_keys=True))
+        return 200, {}, b"x", 0.1
+    monkeypatch.setattr(g, "post", post)
+    monkeypatch.setattr(g, "get", lambda path, **kw: (200, {}, b"x", 0.1))
+    for earlier in (g.pressure, g.small_behind_large):          # the two steps that render the same title in bulk
+        g.step(earlier.__name__, earlier)
+    g.step("cancel", g.cancel)                                  # the cancel step writes to the socket itself
+    sent = app_socket["conns"][0].recv(65536)
+    asked = json.dumps(json.loads(sent.split(b"\r\n\r\n", 1)[1]), sort_keys=True)
+    assert len(made) == 8, "the earlier steps did not ask for their clips, so this test compared nothing"
+    assert asked not in made, "an earlier step already made the clip the cancel step asks for"
 
 
 def shutdown_docker(oom_killed="false", events="oom_kill 0\n"):
@@ -454,3 +476,107 @@ def test_sigterm_and_sigint_unwind_through_the_cleanup(gate, monkeypatch, tmp_pa
     for h in seen.values():
         with pytest.raises(SystemExit):                  # SystemExit passes `except Exception`, so `finally` blocks run
             h(signal.SIGTERM, None)
+
+
+# ---- the small-job step: twelve thumbnails behind two large renders ------------------------------------------------------
+
+def test_small_behind_large_records_the_median_and_prints_it(make_gate, monkeypatch, capsys):
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=2)])
+    slow = threading.Event()
+
+    def get(path, **kw):
+        assert "/api/frame?item=4&" in path and "h=180" in path and "accurate=false" in path
+        return 200, {}, b"x", 0.5
+
+    def post(path, body, **kw):
+        slow.wait(2)                                            # the renders outlast the thumbnails
+        return 200, {}, b"x", 3.0
+
+    monkeypatch.setattr(g, "get", get)
+    monkeypatch.setattr(g, "post", post)
+    threading.Timer(0.5, slow.set).start()
+    g.small_behind_large()
+    assert g.m["thumb_wait_behind_4k_median"] == 0.5
+    assert g.c["small_behind_large_ran"]["ok"] is True
+    err = capsys.readouterr().err
+    assert "median 0.50 s over 12 requests" in err and "budget 5 s" in err
+
+
+def test_small_behind_large_fails_when_the_renders_never_overlapped(make_gate, monkeypatch):
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=1)])
+    monkeypatch.setattr(g, "get", lambda path, **kw: (200, {}, b"x", 0.1))
+    monkeypatch.setattr(g, "post", lambda path, body, **kw: (200, {}, b"x", 1.0))
+    with pytest.raises(RuntimeError):
+        g.small_behind_large()
+    assert g.c["small_behind_large_ran"]["ok"] is False
+    assert "thumb_wait_behind_4k_median" not in g.m
+
+
+def test_small_behind_large_fails_when_some_thumbnails_answered_after_the_renders_ended(make_gate, monkeypatch):
+    g = make_gate()
+    g.ids["hd_sdr.mkv"] = 4
+    g.sampler = FakeSampler([smp(ffn=2)])
+    lock = threading.Lock()
+    calls = []
+
+    def get(path, **kw):
+        with lock:
+            calls.append(path)
+            late = len(calls) > 7
+        if late:
+            time.sleep(1.0)                                     # answered once the renders have drained
+        return 200, {}, b"x", 0.5
+
+    def post(path, body, **kw):
+        time.sleep(0.4)
+        return 200, {}, b"x", 3.0
+
+    monkeypatch.setattr(g, "get", get)
+    monkeypatch.setattr(g, "post", post)
+    g.small_behind_large()
+    assert g.c["small_behind_large_ran"]["ok"] is False
+    assert "only 7 of 12" in g.c["small_behind_large_ran"]["detail"]
+
+
+# ---- the image's Vulkan device: the Dolby Vision tone-mapping path must be usable inside the container ----------------------
+
+def _limits_answers(g, monkeypatch, answers):
+    """Make the limits endpoint give these `dv5_placebo` values in turn (the last one repeats), and waiting cost nothing."""
+    asked = []
+
+    def get(path, **kw):
+        assert path == "/api/media/limits"
+        asked.append(path)
+        value = answers[min(len(asked), len(answers)) - 1]
+        return 200, {}, json.dumps({"runner": {"workers": 2}, "dv5_placebo": value}).encode(), 0.01
+    monkeypatch.setattr(g, "get", get)
+    monkeypatch.setattr(time, "sleep", lambda s: None)
+    return asked
+
+
+def test_the_gate_passes_the_vulkan_check_when_the_self_test_has_passed(make_gate, monkeypatch):
+    g = make_gate()
+    _limits_answers(g, monkeypatch, [True])
+    g.limits()
+    assert g.c["vulkan_tone_mapping_usable"]["ok"] is True
+
+
+def test_the_gate_waits_for_a_self_test_that_is_still_running(make_gate, monkeypatch):
+    g = make_gate()
+    asked = _limits_answers(g, monkeypatch, [False, False, True])       # the self-test runs in the background at start
+    g.limits()
+    assert g.c["vulkan_tone_mapping_usable"]["ok"] is True and len(asked) == 3
+
+
+def test_the_gate_fails_an_image_whose_vulkan_self_test_never_passes(make_gate, gate, monkeypatch):
+    g = make_gate()
+    monkeypatch.setattr(gate, "VULKAN_WAIT_S", 0.05)
+    _limits_answers(g, monkeypatch, [False])
+    g.limits()
+    assert g.c["vulkan_tone_mapping_usable"]["ok"] is False
+    assert "no usable Vulkan device" in g.c["vulkan_tone_mapping_usable"]["detail"]
+    assert "vulkan_tone_mapping_usable" in gate.CHECKS              # so a run that never reached the check fails too

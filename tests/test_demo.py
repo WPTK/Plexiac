@@ -111,3 +111,42 @@ def test_a_film_split_into_episodes_by_stream_copy(tmp_path):
         con.close()
     probe = demo._probe(media / "real-show-s01e02.mp4")
     assert probe["codec"] == "h264" and 9 <= probe["duration_s"] <= 12
+
+
+def _picture(args: list[str]) -> bytes:
+    """One picture as PNG bytes, from the FFmpeg input given."""
+    done = subprocess.run(["ffmpeg", "-v", "error", *args, "-frames:v", "1", "-f", "image2pipe", "-c:v", "png", "-"],
+                          capture_output=True, check=True)
+    return done.stdout
+
+
+def _spread(png: bytes) -> int:
+    """Brightest minus darkest point of a picture: 0 for a flat one."""
+    import io
+
+    from PIL import Image
+    with Image.open(io.BytesIO(png)) as im:
+        low, high = im.convert("L").getextrema()
+    return high - low
+
+
+@pytest.mark.ffmpeg
+@pytest.mark.parametrize("source", demo.SOURCES)
+def test_a_generated_source_draws_the_same_picture_every_time(source):
+    """A source that picks its colours or its start at random makes a different demo on every build, and now and then
+    a flat picture (two colours of one brightness), which the real-media gate rightly calls blank."""
+    first, second, third = (_picture(["-f", "lavfi", "-i", source, "-ss", "0.5"]) for _ in range(3))
+    assert first == second == third, "the source drew different pictures from the same words"
+    assert _spread(first) > 60, "the picture is close to one flat brightness"
+
+
+@pytest.mark.ffmpeg
+def test_two_builds_of_the_demo_hold_the_same_pictures(tmp_path):
+    spreads = []
+    for name in ("one", "two"):
+        demo.build(tmp_path / name, episodes=1, limit=2, seconds=1)
+        files = sorted(p for p in (tmp_path / name / demo.MEDIA_DIR).iterdir() if p.suffix != ".srt")
+        assert len(files) == 2
+        spreads.append([_spread(_picture(["-ss", "0.5", "-i", str(f)])) for f in files])
+    assert spreads[0] == spreads[1], "the same demo built twice shows different pictures"
+    assert min(spreads[0]) > 60, "a demo picture is close to one flat brightness"

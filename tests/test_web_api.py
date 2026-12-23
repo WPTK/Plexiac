@@ -18,7 +18,8 @@ class FakeSearcher:
         self.item_ids = item_ids
         self.calls: list[tuple] = []
 
-    def search(self, text, filters, *, prefix=False, page=1, page_size=20, more_per_item=10, exact=False):
+    def search(self, text, filters, *, prefix=False, page=1, page_size=20, more_per_item=10, exact=False,
+               stop=None):
         self.calls.append((text, filters, prefix, page, page_size))
         occ = Occurrence(3, 3, 1000, 2000, "hello there")
         hits = [Hit(i, 2, occ, [occ]) for i in self.item_ids]
@@ -38,7 +39,7 @@ class FakeCrawler:
             self.stopped = True
             raise
 
-    def pause(self):
+    def pause(self, reason=None):
         self.paused = True
 
     def resume(self):
@@ -158,7 +159,8 @@ async def test_offset_is_written_and_checked(env):
 
 async def test_status_pause_resume(env):
     client, _, _, crawler = env
-    assert (await client.get("/api/status")).json()["crawler"] == {"state": "running"}
+    assert (await client.get("/api/status")).json()["crawler"] == {"state": "paused"}     # a fresh install waits for the first Resume
+    assert (await client.post("/api/crawler/resume")).json() == {"state": "running"}
     assert (await client.post("/api/crawler/pause")).json() == {"state": "paused"}
     assert crawler.paused
     assert (await client.post("/api/crawler/resume")).json() == {"state": "running"}

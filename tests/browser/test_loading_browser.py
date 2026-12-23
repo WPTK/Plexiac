@@ -91,23 +91,18 @@ def test_the_stage_shows_it_is_waiting_for_the_first_picture(page_phone, app_url
     assert figure.evaluate(BACKGROUND) != waiting, "the tint is the waiting look only"
 
 
-@pytest.mark.parametrize("scheme", ["light", "dark"])
-def test_the_waiting_tint_is_lighter_than_the_picture_backdrop_in_both_modes(browser, app_url, scheme):
-    context = browser.new_context(viewport=PHONE, color_scheme=scheme)
-    page = context.new_page()
-    try:
-        hold = Hold(page, "**/api/meme")
-        page.goto(f"{app_url}/edit/1?t=5000", wait_until="domcontentloaded")
-        figure = page.locator("figure.pic")
-        expect(figure).to_have_attribute("aria-busy", "true")
-        tint = [float(v) for v in re.findall(r"[\d.]+", figure.evaluate(BACKGROUND))[:3]]
-        assert page.evaluate("() => matchMedia('(prefers-color-scheme: dark)').matches") == (scheme == "dark")
-        hold.release()
-        expect(figure).not_to_have_attribute("aria-busy", "true", timeout=LATE)
-        backdrop = [float(v) for v in re.findall(r"[\d.]+", figure.evaluate(BACKGROUND))[:3]]
-        assert sum(tint) > sum(backdrop), "the waiting tint is lighter than the picture backdrop it gives way to"
-    finally:
-        context.close()
+def test_the_waiting_tint_is_lighter_than_the_picture_backdrop(page_phone, app_url):
+    """One case: the backdrop and the tint are the same colours in every theme."""
+    page = page_phone
+    hold = Hold(page, "**/api/meme")
+    page.goto(f"{app_url}/edit/1?t=5000", wait_until="domcontentloaded")
+    figure = page.locator("figure.pic")
+    expect(figure).to_have_attribute("aria-busy", "true")
+    tint = [float(v) for v in re.findall(r"[\d.]+", figure.evaluate(BACKGROUND))[:3]]
+    hold.release()
+    expect(figure).not_to_have_attribute("aria-busy", "true", timeout=LATE)
+    backdrop = [float(v) for v in re.findall(r"[\d.]+", figure.evaluate(BACKGROUND))[:3]]
+    assert sum(tint) > sum(backdrop), "the waiting tint is lighter than the picture backdrop it gives way to"
 
 
 def test_a_step_dims_the_old_frame_until_the_new_one_arrives(page_phone, app_url):

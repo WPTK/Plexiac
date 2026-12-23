@@ -36,3 +36,31 @@ def test_the_ffmpeg_install_step_retries_and_has_its_own_time_limit() -> None:
         assert step, job
         assert "timeout-minutes:" in step.group(1)
         assert step.group(1).count("Acquire::Retries=3") == 2      # the update and the install
+
+
+# ---- the nightly workflow ------------------------------------------------------------------------------------------------
+
+NIGHTLY = (ROOT / ".github" / "workflows" / "nightly.yml").read_text(encoding="utf-8")
+
+
+def test_the_nightly_workflow_runs_daily_and_by_hand_and_can_only_read() -> None:
+    assert re.search(r'^  schedule:\n    - cron: "\d+ \d+ \* \* \*"', NIGHTLY, flags=re.M), "no daily schedule"
+    assert re.search(r"^  workflow_dispatch:", NIGHTLY, flags=re.M), "it cannot be started by hand"
+    assert re.search(r"^permissions:\n  contents: read\n", NIGHTLY, flags=re.M), "the default permission is not read-only"
+    writes = re.findall(r"^\s+([\w-]+): write$", NIGHTLY, flags=re.M)
+    assert writes == ["issues"], f"only the job that reports a red night may write, and only issues: {writes}"
+
+
+def test_the_nightly_workflow_never_pastes_an_input_into_a_shell_line() -> None:
+    """A value typed into the run form is text from a person: it reaches a script through the environment, and the
+    step checks it is a number before using it."""
+    lines = [line for line in NIGHTLY.splitlines() if "${{ inputs." in line]
+    assert len(lines) == 2, lines
+    for line in lines:
+        assert re.fullmatch(r"\s+[A-Z_]+: \$\{\{ inputs\.\w+ \|\| '\d+' \}\}", line), line
+    assert NIGHTLY.count("must be a whole number") == 2
+
+
+def test_the_nightly_soak_does_not_start_on_a_container_that_is_not_healthy() -> None:
+    boot, soak = NIGHTLY.index("Seed a library and start the image"), NIGHTLY.index("      - name: Soak")
+    assert "= healthy\n" in NIGHTLY[boot:soak].split("done\n")[-1], "nothing fails the step when the container never gets healthy"
