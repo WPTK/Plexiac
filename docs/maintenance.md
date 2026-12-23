@@ -49,8 +49,8 @@ example `image: ghcr.io/wptk/plexiac:2026.12.20.0123456789ab`. The list of versi
 If the update changed the database, the old version refuses to start: `docker compose logs --tail 5` shows
 `This data folder was last used by a newer version of Plexiac ...`, and your data stays as it was. Stop it
 again, and either go back to the newer version or restore the backup you took before the update (see "Back up and
-restore"). After the update that adds the three optional readers the database is version 4, so going back to an older
-version means restoring the backup taken before that update; the older version will not open the new database, and
+restore"). After the update that adds the three optional readers and counts thumbnails toward the saved limit the database
+is version 5, so going back to an older version means restoring the backup taken before that update; the older version will not open the new database, and
 nothing in the new one can be undone in place.
 
 ## Back up and restore

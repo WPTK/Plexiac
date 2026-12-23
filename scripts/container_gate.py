@@ -94,7 +94,7 @@ BUDGETS: list[dict[str, Any]] = [
 
 # Yes/no checks. Each must run and pass. Names only; the code below fills them in.
 CHECKS: list[str] = [
-    "seed_subtitle_ingest", "shape_interlaced", "shape_anamorphic", "shape_vfr", "meme_renders", "search_hit_still_matches",
+    "seed_subtitle_ingest", "ts_tail_picture", "shape_interlaced", "shape_anamorphic", "shape_vfr", "meme_renders", "search_hit_still_matches",
     "gif_palette_from_clip_m20", "gif_palette_from_clip_m1", "still_colour_matches_scene", "limits_endpoint",
     "all_formats_valid", "pressure_ran", "small_behind_large_ran", "cancel_had_live_ffmpeg", "sigterm_had_live_ffmpeg", "shutdown_answers", "sampler_healthy",
     "read_only_root", "vulkan_tone_mapping_usable",
@@ -321,6 +321,13 @@ def total_oom_kills(sampler_max: float | None, state_oom_killed: bool | None, fi
 def shutdown_answer_ok(answer: dict[str, Any]) -> bool:
     """A request in flight when the stop signal came: finished (200), or told to come back later (503 with Retry-After)."""
     return answer.get("status") == 200 or (answer.get("status") == 503 and bool(answer.get("retry_after")))
+
+
+def tail_pictures_ok(answers: list[tuple[int, int, bytes]]) -> tuple[bool, str]:
+    """(t in ms, status, body) of a picture asked for in the last stretch of a transport stream: every one must be a
+    JPEG. A 502, or a 200 that is not a picture, is the seek that found no keyframe."""
+    bad = [f"t={t}: {st}" if st != 200 else f"t={t}: not a JPEG" for t, st, body in answers if st != 200 or body[:2] != b"\xff\xd8"]
+    return (bool(answers) and not bad), "; ".join(bad) or f"{len(answers)} pictures in the last 50 ms"
 
 
 def stray_diff(diff: list[str], baseline: list[str]) -> list[str]:
@@ -804,6 +811,18 @@ class Gate:
         st, _, body, dt = self.post("/api/meme", {"item": long_id, "t": 500_000, "boxes": [{"text": "gate check", "position": "bottom"}]})
         self.ok("meme_renders", st == 200 and body[:2] == b"\xff\xd8", f"status {st}, {len(body)} bytes, {dt:.2f} s")
 
+    def ts_tail(self) -> None:
+        """A picture in the last 50 ms of the transport-stream fixture is a picture, as a preview and as an exact render
+        (neither seek has an index to aim at)."""
+        item = self.item("interlaced_mpeg2.ts")
+        end = int(self.files["interlaced_mpeg2.ts"]["duration"] * 1000)
+        answers = []
+        for accurate in ("false", "true"):
+            for t in (end - 49, end - 19, end - 1):
+                st, _, body, _ = self.get(f"/api/frame?item={item}&t={t}&accurate={accurate}")
+                answers.append((t, st, body))
+        self.ok("ts_tail_picture", *tail_pictures_ok(answers))
+
     def shapes(self) -> None:
         want = {"interlaced_mpeg2.ts": ("shape_interlaced", 4 / 3), "anamorphic.mkv": ("shape_anamorphic", 720 * 32 / 27 / 480),
                 "vfr.mp4": ("shape_vfr", 320 / 240)}
@@ -1114,7 +1133,7 @@ class Gate:
     def steps(self) -> list[tuple[str, Callable[[], Any]]]:
         """The steps after start-up, in order. The readers come after the sampler-sensitive steps and before the filesystem check."""
         return [("idle", self.idle), ("limits", self.limits), ("thumbnails", self.thumbs), ("stills", self.stills),
-                ("clips", self.clips), ("strips", self.strips_and_meme), ("shapes", self.shapes), ("search", self.search),
+                ("clips", self.clips), ("strips", self.strips_and_meme), ("shapes", self.shapes), ("ts-tail", self.ts_tail), ("search", self.search),
                 ("pressure", self.pressure), ("small-jobs", self.small_behind_large), ("cancel", self.cancel),
                 ("seed-readers", self.seed_readers), *((f"reader-{c.lane}", lambda lane=c.lane: self.reader_step(lane)) for c in READER_CASES),
                 ("filesystem", self.filesystem), ("shutdown", self.shutdown)]

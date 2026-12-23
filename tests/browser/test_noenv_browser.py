@@ -107,3 +107,29 @@ def test_the_page_and_its_error_state_pass_axe_and_reflow(browser, scratch_app_u
             assert page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"), size
         finally:
             context.close()
+
+
+def test_a_refused_web_address_puts_focus_on_the_field(page_phone, scratch_app_url):
+    """After a refused save the page is drawn again with the field to fix focused, so a screen reader reads its error
+    and a keyboard starts there; Save is still a control a finger can reach by scrolling to it."""
+    page = page_phone
+    page.goto(scratch_app_url + "/settings/web")
+    page.locator("#w-proxies").fill("nonsense")
+    page.locator("#w-path").fill("not-a-path-???")
+    with page.expect_navigation():
+        page.locator("button.btn.main").click()
+    expect(page.locator("#w-proxies-err")).to_be_visible()
+    assert page.evaluate("document.activeElement.id") == "w-proxies", "the first refused field has focus"
+    assert page.locator("[autofocus]").count() == 1
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    from .reach import seen
+    assert seen(page, ["button.btn.main"]) == [], "Save can still be reached"
+
+
+def test_a_refused_link_field_takes_focus_when_it_is_the_only_one(page_phone, scratch_app_url):
+    page = page_phone
+    page.goto(scratch_app_url + "/settings/web")
+    page.locator("#l-public_url").fill("not an address")
+    with page.expect_navigation():
+        page.locator("button.btn.main").click()
+    assert page.evaluate("document.activeElement.id") == "l-public_url"

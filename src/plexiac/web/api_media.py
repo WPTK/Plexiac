@@ -209,6 +209,8 @@ def _translate(e: Exception) -> JSONResponse:
     if isinstance(e, FFmpegError):
         if e.returncode == -1:
             return _fail(504, "Rendering took too long and was stopped.", code="render_timeout")
+        if e.returncode == 0:
+            return _fail(502, "No frame could be made here. Try another moment.", code="no_picture")
         return _fail(502, "The file for this title could not be read. Try again.", code="source_unreadable")
     if isinstance(e, KeyError):
         return _fail(404, "That title is gone. Search again.", code="title_gone")

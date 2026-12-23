@@ -1064,3 +1064,53 @@ def test_pressing_between_the_two_ends_and_moving_does_nothing_and_comes_back(pa
         page.mouse.move(x + 60, y, steps=6)
         page.mouse.up()
     assert ends(page) == before, "neither end moved"
+
+
+WATCH_LIVE = """() => { window.__said = [];
+  new MutationObserver(() => { const s = document.getElementById('live')?.textContent; if (s) window.__said.push(s); })
+    .observe(document, { childList: true, characterData: true, subtree: true }); }"""
+
+
+def test_nothing_is_spoken_when_the_gif_page_first_loads(page_wide, app_url):
+    page = page_wide
+    page.clock.install()
+    page.add_init_script(f"({WATCH_LIVE})()")                      # watching before the page's own scripts run
+    open_gif(page, app_url, t=2000)
+    page.clock.run_for(2000)
+    assert [s for s in page.evaluate("window.__said") if "seconds" in s] == [], "the length is not said on a first look"
+
+
+def test_a_pending_length_is_dropped_when_the_mode_is_left(page_wide, app_url):
+    page = page_wide
+    open_gif(page, app_url, t=2000)
+    page.clock.install()
+    page.clock.pause_at(page.evaluate("Date.now()") + 1000)        # only run_for moves time, so a slow machine cannot fire the timer early
+    page.evaluate(WATCH_LIVE)
+    page.locator("#gif-end").focus()
+    before = length_ms(page)
+    page.keyboard.press("ArrowRight")                              # starts the settle timer
+    assert length_ms(page) != before, "the key moved the end, so the settle timer was armed"
+    page.locator("[data-modes] [data-mode=meme]").click()
+    expect(page.locator("[data-modes] [data-mode=meme]")).to_have_attribute("aria-current", "true")
+    page.clock.run_for(2000)
+    assert [s for s in page.evaluate("window.__said") if "seconds" in s] == [], "a length said after the mode was left"
+
+
+@pytest.mark.parametrize("way", ["caption", "span", "leave"])
+def test_the_frame_picture_comes_back_on_each_way_out(page_wide, scratch_app_url, way):
+    page = page_wide
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    make_and_wait(page)
+    pic = page.locator("#pic")
+    expect(pic).to_have_attribute("aria-hidden", "true")
+    if way == "caption":
+        page.locator("#caption").fill("changed")
+    elif way == "span":
+        page.locator("#gif-end").focus()
+        page.keyboard.press("ArrowRight")
+    else:
+        page.locator("[data-modes] [data-mode=meme]").click()
+    expect(pic).not_to_have_attribute("aria-hidden", "true")
+    page.evaluate("localStorage.clear()")
