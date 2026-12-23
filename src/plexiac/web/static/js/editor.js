@@ -100,7 +100,9 @@ const picture = createPicture({
 document.getElementById("pic-retry").addEventListener("click", () => picture.retry());
 const stripRender = createRenderer({ href, key: "strip-render", onChange: () => send.changed() });
 
-const ctx = () => ({ itemId: data.item.id, t: state.t, caption: state.caption, position: state.position, size: state.size, file: state.file, follow: state.follow });
+// With 'Each line' the lines come from the script, so the stage shows no caption (the field keeps its text for when it is turned off).
+const shownCaption = () => (state.mode === "gif" && state.follow === "each" ? "" : state.caption);
+const ctx = () => ({ itemId: data.item.id, t: state.t, caption: shownCaption(), position: state.position, size: state.size, file: state.file, follow: state.follow });
 const title = data.item.title;
 
 // ---- the file each mode hands to Share, Copy and Save --------------------------------------------------------------------
@@ -187,7 +189,7 @@ function draw({ now = false } = {}) {
   if (state.mode === "gif") gif.invalidate();      // any change drops the made file and returns to "Make GIF"
   send.stale();
   picture.request(mode.request(ctx()), { now });
-  const caption = state.caption.trim();
+  const caption = shownCaption().trim();
   picture.setAlt(`Frame at ${formatClock(state.t, true)}${caption ? `, caption: ${caption.replace(/\s+/g, " ")}` : ""}`);
   controller.drawn?.();
 }
@@ -282,6 +284,10 @@ const options = createOptions({
   },
   onShift(delta) {
     script.shift(delta);
+    if (state.mode === "gif" && state.follow === "each") {   // the made GIF shows the lines at their old times
+      kept.clear();
+      draw();
+    }
     if (state.captionAuto && state.mode !== "gif") {
       const line = script.lineAt(state.t);
       const text = line ? captionFromLine(line.text) : "";

@@ -158,15 +158,19 @@ MIN_LINE_MS = 100
 
 def _timed_lines(cues: list[tuple[int, int, str]], start: int, end: int, box: BoxIn | None) -> list[TimedCaption]:
     """The lines of a followed clip: cues cut to [start, end], times relative to the start, one line on screen at a time
-    (a line ends where the next begins), lines under MIN_LINE_MS dropped. Each carries the request's first box (position,
+    (cues that start together share it, otherwise a line ends where the next begins), lines under MIN_LINE_MS dropped. Each carries the request's first box (position,
     size, align) with the words of the line; the words never leave the picture that is drawn from them."""
     base = box or BoxIn(text="")
     out: list[TimedCaption] = []
     for a, b, text in cues:
         words = caption_from_line(text)[:MAX_TEXT]
-        if words:
-            out.append(TimedCaption(max(a, start) - start, min(b, end) - start,
-                                    (CaptionBox(**{**base.model_dump(), "text": words}),)))
+        if not words:
+            continue
+        first, last = max(a, start) - start, min(b, end) - start
+        if out and out[-1].start_ms == first:          # two cues from the same instant: neither is lost
+            prior = out.pop()
+            words, last = f"{prior.boxes[0].text}\n{words}"[:MAX_TEXT], max(last, prior.end_ms)
+        out.append(TimedCaption(first, last, (CaptionBox(**{**base.model_dump(), "text": words}),)))
     for i in range(len(out) - 1):
         if out[i].end_ms > out[i + 1].start_ms:
             out[i] = TimedCaption(out[i].start_ms, out[i + 1].start_ms, out[i].boxes)
@@ -654,7 +658,13 @@ async def _save_render(request: Request, raw: dict) -> Response:
         return _fail(422, "The value for 'title' is not valid: at most 200 characters.")
     cfg = _ctx(request).cfg
     params = body.model_dump()
+    if params.get("follow") is False:
+        del params["follow"]          # the saved key of a clip made before the field existed, so those rows still match
     first_item = body.panels[0].item if isinstance(body, StripIn) else body.item
+    if params.get("follow"):          # the lines move with the subtitle timing, so it is part of which piece this is
+        shift = await _db(request, lambda con: timing.item_offset(con, first_item))
+        if shift:
+            params["offset_ms"] = shift
     same = await _db(request, lambda con: history.find_same(con, kind=source, item_id=first_item, params=params))
     if same is not None:                    # the same piece is already saved: answer with that entry, render nothing
         return JSONResponse(_entry(same), status_code=200)

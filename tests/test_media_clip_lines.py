@@ -17,6 +17,7 @@ from PIL import Image
 
 from plexiac.media import admission, clip
 from plexiac.media.clip import Layer
+from plexiac.media.runner import Runner
 from plexiac.models import CaptionBox, MediaFacts, TimedCaption
 from test_media_clip import COMMON, facts, make_ctx, webp_durations
 
@@ -85,15 +86,13 @@ def test_the_hybrid_seek_run_in_is_added_to_every_bound() -> None:
     assert re.findall(r"enable='([^']*)'", graph_of(hybrid["palette"]))[0] == "gte(t,0.000)*lt(t,1.000)"
 
 
-def test_every_input_has_its_own_threads_option_and_no_caption_word_is_in_the_argv() -> None:
+def test_every_input_has_its_own_threads_option() -> None:
     for f in (facts(), facts(hdr="DV5")):
         for name, cmd in all_builders(f, captions=LAYERS).items():
             for i, a in enumerate(cmd):
                 if a == "-i":
                     assert cmd[i - 2] == "-threads", (name, cmd[i - 4:i + 2])     # directly before the input (no device options here)
             assert cmd.count("-i") == len(input_files(cmd)) == (5 if name == "gif" else 4)
-            for word in WORDS:
-                assert not any(word in a for a in cmd), (name, word)
 
 
 def test_the_vulkan_device_arguments_still_precede_the_media_input_with_layers() -> None:
@@ -179,6 +178,35 @@ class TestRealFFmpeg:
         result = await clip.render_clip(ctx, item, 3000, 7000, fmt=fmt, preset="full", lines=lines)
         one, two = (frame_at(result.path, fmt, result.fps, t) >= 200 for t in (0.5, 2.5))
         assert (one.all(axis=2) != two.all(axis=2)).sum() > 100
+
+
+class RecordingRunner(Runner):
+    """Runs FFmpeg as usual and keeps every argument list it was given."""
+
+    def __init__(self) -> None:
+        super().__init__(workers=3)
+        self.calls: list[list[str]] = []
+
+    async def run(self, args, **kwargs):
+        self.calls.append(list(args))
+        return await super().run(args, **kwargs)
+
+
+@pytest.mark.parametrize("fmt", ["mp4", "webp", "gif"])
+async def test_no_caption_word_is_in_any_argument_the_runner_gets(tmp_path, sources, fmt) -> None:
+    """Invariant I19: words reach FFmpeg only as pixels. Every argument of every call, filter graph and file names
+    included, is searched, for lines and for static boxes."""
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg is not installed")
+    runner = RecordingRunner()
+    ctx, item = make_ctx(tmp_path, sources["plain"], runner=runner)
+    lines = [TimedCaption(0, 1000, (box("ONE"),)), TimedCaption(2000, 3000, (box("TWO"), box("THREE")))]
+    await clip.render_clip(ctx, item, 0, 4000, fmt=fmt, preset="small", lines=lines)
+    await clip.render_clip(ctx, item, 0, 3500, fmt=fmt, preset="small", boxes=[box("ONE"), box("TWO"), box("THREE")])
+    assert len(runner.calls) >= 2
+    for cmd in runner.calls:
+        for word in WORDS:
+            assert not any(word.lower() in a.lower() for a in cmd), (word, cmd)
 
 
 async def test_lines_replace_the_static_boxes_and_change_the_cache_key(tmp_path, sources) -> None:
@@ -283,3 +311,46 @@ class TestRoute:
         r = await client.post("/api/clip", json={"item": item, "start": 4900, "end": 7000, "format": "webp",
                                                  "preset": "small", "follow": True})
         assert r.status_code == 422 and "shorter" in r.text, r.text
+
+
+    async def test_a_clip_saved_before_follow_existed_is_still_the_same_piece(self, env) -> None:
+        """Rows saved before the field was added hold no 'follow' key: saving the same clip again must find them."""
+        import json
+        client, item, con = env
+        body = {"from": "clip", "item": item, "start": 0, "end": 2000, "format": "webp", "preset": "small",
+                "boxes": [{"text": "SAME"}]}
+        first = await client.post("/api/saved", json=body)
+        assert first.status_code == 201, first.text
+        row = con.execute("SELECT id, params FROM saved").fetchone()
+        old = json.loads(row["params"])
+        old.pop("follow", None)          # what a row saved before the field existed holds
+        con.execute("UPDATE saved SET params = ? WHERE id = ?", (json.dumps(old), row["id"]))
+        again = await client.post("/api/saved", json=body)
+        assert again.status_code == 200 and again.json()["id"] == row["id"], again.text
+
+    async def test_two_cues_that_start_together_are_both_shown(self, env, monkeypatch) -> None:
+        client, item, con = env
+        con.execute("INSERT INTO cue(item_id, seq, start_ms, end_ms, text) VALUES (?, 9, 500, 1200, 'Who is there?')", (item,))
+        seen: list[TimedCaption] = []
+        real = clip.render_clip
+
+        async def record(*args, **kwargs):
+            seen.extend(kwargs["lines"])
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(clip, "render_clip", record)
+        r = await client.post("/api/clip", json={"item": item, "start": 0, "end": 1800, "format": "webp",
+                                                 "preset": "small", "follow": True})
+        assert r.status_code == 200, r.text
+        assert [(line.start_ms, line.end_ms, line.boxes[0].text) for line in seen] == [
+            (500, 1500, "Hello there.\nWho is there?")]
+
+    async def test_a_followed_clip_saved_again_after_a_timing_change_is_a_new_piece(self, env) -> None:
+        client, item, _ = env
+        body = {"from": "clip", "item": item, "start": 0, "end": 3000, "format": "webp", "preset": "small",
+                "follow": True}
+        first = await client.post("/api/saved", json=body)
+        assert first.status_code == 201, first.text
+        assert (await client.put(f"/api/items/{item}/offset", json={"sub_offset_ms": 750})).status_code == 200
+        after = await client.post("/api/saved", json=body)
+        assert after.status_code == 201 and after.json()["id"] != first.json()["id"], after.text

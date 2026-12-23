@@ -116,7 +116,7 @@ def _graph(f: MediaFacts, shape: Shape, *, crop: str | None, tonemap: str, dv5_p
     for i, layer in enumerate(layers):
         src = "v" if i == 0 else f"v{i}"
         out = "o" if i == last else f"v{i + 1}"
-        enable = "" if layer.start_s is None else             f":enable='gte(t,{layer.start_s + run_in:.3f})*lt(t,{layer.end_s + run_in:.3f})'"
+        enable = "" if layer.start_s is None else f":enable='gte(t,{layer.start_s + run_in:.3f})*lt(t,{layer.end_s + run_in:.3f})'"
         graph += ("" if i else f"[{src}]") + f";[{src}][{first_input + i}:v]overlay=format=auto{enable}[{out}]"
     return graph
 
