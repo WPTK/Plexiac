@@ -1,9 +1,13 @@
 """Subtitles in languages other than English: splitting words, choosing a track, the setting and what is reported."""
 from __future__ import annotations
 
+import asyncio
 import json
 import random
+import threading
+import unicodedata
 
+import httpx
 import pytest
 
 from plexiac import settings, textnorm
@@ -175,3 +179,95 @@ async def test_the_downloader_list_names_the_first_wanted_language(site):
     settings.set(con, "subtitle_languages", ["fr"])
     rows, _, _ = export_chunk(con, site.app.state.cfg, "none", None, 0)
     assert rows[0][1] == "a.fr.srt"
+
+
+# ---- review fixes ----------------------------------------------------------------------------------------------------
+
+def app_with(config, sync_library):
+    from plexiac.web.app import create_app
+    from test_crawler_support import FakeClient
+    from test_web_api import FakeCrawler, FakeSearcher
+    return create_app(config, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]),
+                      client_factory=lambda: FakeClient(), sync_library=sync_library)
+
+
+@pytest.mark.parametrize("busy", ["sync", "rebuild"])
+async def test_languages_saved_while_busy_are_applied_by_a_following_sync(cfg, monkeypatch, busy):  # noqa: F811
+    seen: list[list[str]] = []
+    release, gate = asyncio.Event(), threading.Event()
+
+    async def sync_library(con, client, library_id):
+        seen.append(settings.get(con, "subtitle_languages"))
+        await release.wait()
+
+    monkeypatch.setattr("plexiac.index.maintenance.rebuild_index", lambda con, **kw: gate.wait(5))
+    app = app_with(cfg, sync_library)
+    async with app.router.lifespan_context(app):
+        from test_pages_admin import add_library as add
+        add(app.state.con)
+        from test_crawler_support import FakeClient
+
+        class Libraries(FakeClient):
+            async def libraries(self):
+                return [{"key": "Harbor Films", "title": "Harbor Films", "kind": "movie", "locations": []}]
+
+        app.state.client_factory = Libraries
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test", headers={"origin": "http://test"}) as c:
+            await c.post("/status/rebuild" if busy == "rebuild" else "/status/sync")
+            for _ in range(20):
+                await asyncio.sleep(0.01)
+            await c.post("/settings/languages", data={"lang_es": "1"})
+            release.set()
+            gate.set()
+            for task in (app.state.rebuild_task, app.state.sync_task):
+                if task is not None:
+                    await task
+            if app.state.sync_task is not None:
+                await app.state.sync_task
+    assert seen and seen[-1] == ["es"]
+
+
+async def test_the_upgrade_puts_titles_with_dropped_letters_right_by_itself(cfg):  # noqa: F811
+    from plexiac import db
+    con = db.open_database(cfg.db_path)
+    engine = SqliteTextIndex(con)
+    lib = add_library(con)
+    item = add_item(con, lib, "Film")
+    index(con, engine, item, say("Søren is here"))
+    plain = add_item(con, lib, "Plain")
+    index(con, engine, plain, say("Zoë is here"))
+    con.execute("UPDATE transcript SET norm = ' sren is here ' WHERE item_id = ?", (item,))    # as the last release left it
+    engine.replace(item, " sren is here ")
+    con.execute("DELETE FROM meta WHERE key = 'norm_version'")
+    stamp = con.execute("SELECT indexed_at FROM item WHERE id = ?", (plain,)).fetchone()[0]
+    con.execute("UPDATE item SET indexed_at = 1 WHERE id = ?", (plain,))
+    con.commit()
+    app = app_with(cfg, None)
+    async with app.router.lifespan_context(app):
+        if getattr(app.state, "renorm_task", None):
+            await app.state.renorm_task
+        assert [h.item_id for h in Searcher(con, engine).search("soren", {}).hits] == [item]
+        assert con.execute("SELECT indexed_at FROM item WHERE id = ?", (plain,)).fetchone()[0] == 1 and stamp
+        assert con.execute("SELECT value FROM meta WHERE key = 'norm_version'").fetchone()
+    con.close()
+
+
+def test_separate_chinese_characters_are_not_a_match(con):
+    engine = SqliteTextIndex(con)
+    lib = add_library(con)
+    index(con, engine, add_item(con, lib, "Film"), say("北方的京城"))
+    assert Searcher(con, engine).search("北京", {}).mode == "none"
+
+
+def test_accented_latin_lines_take_the_fast_path(monkeypatch):
+    lines = ["¿Dónde está la niña? Zoë’s café — ½ Straße Søren", "l'été, ça va… «oui»", "don't — 10°C"]
+    expected = [" ".join(w for w, _, _ in textnorm.word_spans(textnorm.display_text(x))) for x in lines]
+    monkeypatch.setattr(textnorm, "word_spans", lambda text: pytest.fail("slow path"))
+    assert [textnorm.norm_text(x) for x in lines] == expected
+
+
+def test_decomposed_korean_is_the_same_word():
+    text = unicodedata.normalize("NFD", "안녕하세요 여러분")
+    assert textnorm.norm_text(text) == "안녕하세요 여러분"
+    assert [text[a:b] for _, a, b in textnorm.word_spans(text)] == text.split()

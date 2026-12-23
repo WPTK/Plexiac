@@ -22,6 +22,36 @@ from . import store
 # shortcut: one size picked from a generated index, rerun the bench on a bigger one before raising it.
 CHUNK = 50
 
+# Raised when textnorm changes what it stores for text already indexed; the app then brings stored titles up to date.
+NORM_VERSION = "2"
+NORM_KEY = "norm_version"
+
+
+def renormalise(con: sqlite3.Connection, *, engine: Any = None, stop: Callable[[], bool] = lambda: False) -> int:
+    """Index again, from the stored lines, the titles whose words come out differently now. Nothing is fetched or
+    read again. Runs once per NORM_VERSION; a stop leaves it to the next run. Returns how many titles changed."""
+    row = con.execute("SELECT value FROM meta WHERE key = ?", (NORM_KEY,)).fetchone()
+    if row and row[0] == NORM_VERSION:
+        return 0
+    if engine is None:
+        from .sqlite_engine import SqliteTextIndex
+        engine = SqliteTextIndex(con)
+    # only lines with a character outside ASCII can differ
+    ids = [r[0] for r in con.execute("SELECT DISTINCT item_id FROM cue WHERE length(text) != length(CAST(text AS BLOB))")]
+    gap_ms = int(settings.get(con, "scene_gap_ms"))
+    changed = 0
+    for item_id in ids:
+        if stop():
+            return changed
+        with transaction(con):
+            changed += store.reindex_if_changed(con, engine, item_id, gap_ms=gap_ms)
+    if changed:
+        store.refresh_vocab(con, engine)
+    with transaction(con):
+        con.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    (NORM_KEY, NORM_VERSION))
+    return changed
+
 
 def requeue_lane(item: sqlite3.Row, job_lane: str | None) -> str | None:
     """Where an item's text has to be read again: the lane of the job that reads it, or None when no job can.

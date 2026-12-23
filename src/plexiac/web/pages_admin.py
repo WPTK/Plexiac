@@ -684,13 +684,21 @@ def _run_rebuild(app: Any) -> None:
         state["running"] = False
 
 
+async def _rebuild(app: Any) -> None:
+    seen = app.state.language_changes
+    await asyncio.to_thread(_run_rebuild, app)
+    if seen != app.state.language_changes and not app.state.rebuild["stop"]:     # a sync was refused while it ran
+        with contextlib.suppress(ApiError):
+            api.begin_sync(app)
+
+
 @router.post("/status/rebuild")
 async def status_rebuild(request: Request) -> Response:
     app = request.app
     if app.state.rebuild["running"] or app.state.sync["running"]:
         return await _status_answer(request, "rebuild_busy", "warn")
     app.state.rebuild.update(running=True, done=0, total=0, error=None, stop=False)
-    app.state.rebuild_task = asyncio.create_task(asyncio.to_thread(_run_rebuild, app))
+    app.state.rebuild_task = asyncio.create_task(_rebuild(app))
     return await _status_answer(request, "rebuilding")
 
 

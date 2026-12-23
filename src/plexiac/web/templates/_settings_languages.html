@@ -1,9 +1,10 @@
+{% from "_ui.html" import icon %}
 <section id="sec-languages" aria-labelledby="h-languages"{% if s.saved %} data-announce="{{ s.saved }}"{% endif %}>
   <h2 id="h-languages">Languages</h2>
   {% if s.error %}<p class="problem" role="alert">{{ s.error }}</p>{% endif %}
   <form method="post" action="{{ url('/settings/languages') }}" hx-post="{{ url('/settings/languages') }}" hx-trigger="change" hx-target="#sec-languages" hx-swap="outerHTML">
     <details{% if s.saved or s.error %} open{% endif %}>
-      <summary id="lang-summary">{{ s.chosen }}</summary>
+      <summary id="lang-summary"><span>{{ s.chosen }}</span>{{ icon("chevron", "fold") }}</summary>
       <ul class="picks sw-list">
         {% for l in s.languages %}
         <li><label for="lang-{{ l.code }}"><span>{{ l.name }}{% if l.count %} <span class="dim n">{{ l.count }}</span>{% endif %}</span><input type="checkbox" role="switch" id="lang-{{ l.code }}" name="lang_{{ l.code }}" value="1"{% if l.on %} checked{% endif %}></label></li>

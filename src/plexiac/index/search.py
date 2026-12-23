@@ -387,7 +387,8 @@ class Searcher:
                 ids, counts = self.engine.match_phrase(fixed, False)
                 if len(ids):
                     return _Match("corrected", fixed, ids, counts, False)
-        if len(words) >= 2:
+        # a Chinese or Japanese word is one character each, so "the characters, somewhere near" is no match at all
+        if len(words) >= 2 and not any(map(textnorm.unspaced, words)):
             return self._near(words, near_distance, stop)
         return _NO_MATCH
 

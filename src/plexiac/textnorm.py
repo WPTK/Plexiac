@@ -15,7 +15,6 @@ _QUOTES = str.maketrans({"‘": "'", "’": "'", "ʼ": "'", "“": '"', "”": '
 _WS = re.compile(r"\s+")
 _APOSTROPHE = re.compile(r"(?<=\w)'(?=\w)")
 _NOT_WORD = re.compile(r"[^0-9a-z]+")
-_NOTES = str.maketrans("♪♫", "  ")     # the commonest non-ASCII mark in English subtitles; keeps those lines fast
 _QUOTE_MARKS = {k: v for k, v in _QUOTES.items() if v in ("'", '"', "-")}
 # Letters that do not come apart into a plain letter and an accent, and two that are only forms of another.
 _LETTERS = str.maketrans({"ß": "ss", "ø": "o", "ł": "l", "đ": "d", "ð": "d", "þ": "th", "æ": "ae", "œ": "oe",
@@ -34,10 +33,19 @@ def norm_text(s: str) -> str:
     """The searchable form: lower case, accents removed, apostrophes dropped ("don't" -> "dont"), all other
     punctuation turned into spaces. Returns words separated by single spaces. A script written without spaces
     (Chinese, Japanese) gives one word per character, so a phrase is a run of neighbouring words."""
-    s = s.translate(_QUOTES).translate(_NOTES)
+    s = s.translate(_QUOTES)
+    if not s.isascii():      # accented Latin folds one character for one, so most of it can go the fast way too
+        folded = s.translate(_LATIN)
+        if folded.isascii():
+            s = folded
     if s.isascii():      # most lines of an English library: the same answer as below, several times faster
         return _NOT_WORD.sub(" ", _APOSTROPHE.sub("", s.lower())).strip()
     return " ".join(w for w, _, _ in word_spans(s))
+
+
+def unspaced(word: str) -> bool:
+    """Whether a normalised word is one character of a script written without spaces."""
+    return _UNSPACED.match(word) is not None
 
 
 def words(s: str) -> list[str]:
@@ -63,12 +71,32 @@ def _is_word(folded: str) -> bool:
     return folded[:1].isalnum() and all(c.isalnum() or unicodedata.category(c)[0] == "M" for c in folded)
 
 
+def _latin_table() -> dict[int, str]:
+    """What each character of the Latin blocks above ASCII becomes, where that is plain ASCII."""
+    table = {}
+    for code in range(0x80, 0x250):
+        if unicodedata.category(chr(code)) == "Cf":
+            continue
+        folded = _fold(chr(code))
+        if not _is_word(folded):
+            table[code] = " "
+        elif folded.isascii():
+            table[code] = folded
+    table.update({ord("♪"): " ", ord("♫"): " "})     # the commonest non-ASCII marks in English subtitles
+    return table
+
+
+_LATIN = _latin_table()
+
+
 def _clusters(text: str) -> Iterator[tuple[str, int, int]]:
     """(character with its marks, first char, end char)."""
     i, n = 0, len(text)
     while i < n:
         j = i + 1
-        while j < n and (text[j] in _KANA_MARKS or (not text[j].isascii() and unicodedata.category(text[j])[0] == "M")):
+        hangul = "\u1100" <= text[i] <= "\u11ff" or "\uac00" <= text[i] <= "\ud7a3"
+        while j < n and (text[j] in _KANA_MARKS or (not text[j].isascii() and unicodedata.category(text[j])[0] == "M")
+                         or (hangul and "\u1160" <= text[j] <= "\u11ff")):   # decomposed vowels and finals
             j += 1
         yield text[i:j], i, j
         i = j

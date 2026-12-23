@@ -303,9 +303,6 @@ of them is listed as *Other language only*, with the languages it has. The numbe
 with it. Changing the choice starts a sync, which reads the titles it affects. Chinese and Japanese are searched
 character by character. Thai is not offered. *Picture subtitles* and *Speech* below understand English only.
 
-After updating from an earlier version, press **Read all again** on Status if older titles have letters such as ø, ß or
-æ, which were stored differently before.
-
 **Settings, More ways to read** has three switches for titles that have no usable subtitle track: *Picture subtitles*,
 *Closed captions* and *Speech*. All three are off, and each says in one sentence what it costs: it is slow, it uses the
 processor of this machine, and the text it makes can contain mistakes (speech is approximate). Nothing leaves the machine

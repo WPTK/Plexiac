@@ -485,3 +485,19 @@ def test_a_language_is_chosen_and_the_list_stays_open(page_phone, scratch_app_ur
     expect(page.locator("#lang-summary")).to_have_text("English, Spanish")
     page.locator("#lang-es").click()
     expect(page.locator("#lang-summary")).to_have_text("English")
+
+
+def test_the_language_fold_shows_it_opens_and_the_counts_line_up(page_phone, app_url):
+    page = page_phone
+    page.goto(app_url + "/settings")
+    marker = page.locator("#lang-summary svg")
+    expect(marker).to_be_visible()
+    closed = marker.evaluate("e => getComputedStyle(e).transform")
+    page.locator("#lang-summary").click()
+    assert marker.evaluate("e => getComputedStyle(e).transform") != closed
+    # a count under a name starts where the name does (the demo library has no other language, so one is added here)
+    name = page.locator("label[for=lang-de] > span")
+    name.evaluate("e => e.insertAdjacentHTML('beforeend', ' <span class=\"dim n\">1 title</span>')")
+    assert name.locator(".n").bounding_box()["x"] == name.bounding_box()["x"]
+    assert name.locator(".n").bounding_box()["width"] <= name.bounding_box()["width"]
+    assert page.locator("label[for=lang-de]").bounding_box()["height"] >= 56      # room around two lines
