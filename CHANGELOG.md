@@ -56,6 +56,10 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- Large and portrait MP4 clips now count their real memory use, so they no longer let more work run at once than the memory budget allows.
+- As a result, MP4 clips 640 or 720 wide made from 1080p video, landscape as well as portrait, can now wait in the queue behind other work instead of starting at once.
+- MP4 encoding now uses at most four threads, so a higher FFmpeg thread setting no longer makes it take more memory than planned.
+- Changing a title's subtitle timing while a followed clip is being saved no longer stores lines at the new timing under the old one.
 - The editor stays usable in short windows.
 - Pictures that are still loading show a tint and a gentle pulse, and one that fails leaves a plain box.
 - The saved limit now counts thumbnails. Nothing already saved is removed by the upgrade, which adds database step 5.
