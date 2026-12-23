@@ -147,6 +147,7 @@ class ItemFacets:
         codes = facet.selected(wanted)
         if facet.codes is not None:
             return np.isin(facet.codes, codes)
+        assert facet.entry_row is not None and facet.entry_code is not None  # noqa: S101 - a multi-valued facet
         out = np.zeros(len(self), bool)
         out[facet.entry_row[np.isin(facet.entry_code, codes)]] = True
         return out
@@ -166,6 +167,7 @@ class ItemFacets:
         """(title, kind, lines) for every title with a matched row, most lines first, then by name. `weights` is the
         number of lines per row; without it each matched row counts one."""
         facet, kind = self._facets["title"], self._facets["kind"]
+        assert facet.codes is not None and kind.codes is not None and facet.rank is not None  # noqa: S101 - both single-valued, set by load
         sel = matched & (facet.codes >= 0)
         codes = facet.codes[sel]
         size = len(facet.values)
@@ -189,9 +191,11 @@ class ItemFacets:
                 continue
             others = self.mask(filters, skip=name)
             m = matched if others is None else matched & others
+            assert facet.rank is not None  # noqa: S101 - set by load for every facet
             if facet.codes is not None:
                 counts = np.bincount(facet.codes[m & (facet.codes >= 0)], minlength=len(facet.values))
             else:
+                assert facet.entry_row is not None and facet.entry_code is not None  # noqa: S101 - a multi-valued facet
                 counts = np.bincount(facet.entry_code[m[facet.entry_row]], minlength=len(facet.values))
             chosen = set(facet.selected(filters.get(name) or []).tolist())
             seen = np.nonzero(counts)[0]

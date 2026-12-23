@@ -133,7 +133,7 @@ def serve(target: str) -> None:
         # the process ends itself if the server that should stop it is gone; the watchdog needs no lock to do so.
         # Without a usable standard error the server's own timer is the only limit.
         with contextlib.suppress(Exception):
-            faulthandler.dump_traceback_later(req["limit"] + WATCHDOG_SLACK_S, exit=True, file=sys.__stderr__)
+            faulthandler.dump_traceback_later(req["limit"] + WATCHDOG_SLACK_S, exit=True, file=sys.__stderr__)  # pyright: ignore[reportArgumentType] - None raises, which is suppressed
         reply: dict[str, Any] = {"status": "ok"}
         body = b""
         if req["trace"]:
@@ -257,7 +257,7 @@ class ParseWorker:
             proc.wait(timeout=10)
         for pipe in (proc.stdin, proc.stdout):
             with contextlib.suppress(OSError):
-                pipe.close()
+                pipe.close()  # pyright: ignore[reportOptionalMemberAccess] - spawned with both pipes
         if self._proc is proc:
             self._proc = None
 

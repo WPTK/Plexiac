@@ -28,7 +28,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -111,7 +111,7 @@ MAX_SAMPLE_GAP_S = 5.0      # and no two neighbouring lines may be further apart
 RATIO_FLOOR_S = 0.5   # a minute-1 render faster than this counts as this long, so timer noise cannot trip the ratio
 
 
-def p95(values: list[float]) -> float:
+def p95(values: Sequence[float]) -> float:
     """Nearest-rank 95th percentile (the smallest value with at least 95 % of the samples at or below it)."""
     if not values:
         raise ValueError("p95 of nothing")
@@ -580,7 +580,7 @@ class Gate:
         self.data_dir = Path(tempfile.mkdtemp(prefix="plexiac-gate-data-"))
         os.chmod(self.data_dir, 0o777)  # noqa: S103 - the container's own user must write into this throwaway directory
         self.cid_dir = Path(tempfile.mkdtemp(prefix="plexiac-gate-cid-"))
-        self.cid: str | None = None             # the id of the container under test; everything after creation goes by id
+        self.cid = ""                          # the id of the container under test; everything after creation goes by id
         self.owned: list[Path] = []             # cidfiles of every container this run created: the only ones it may remove
         self.diff_baseline: list[str] = []      # docker diff right after start: what the daemon itself put there
         self.state_oom_killed: bool | None = None
@@ -603,7 +603,7 @@ class Gate:
             print(f"  ERROR in {label}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         print(f"  {label}: {time.monotonic() - t0:.1f} s", file=sys.stderr, flush=True)
 
-    def ok(self, name: str, ok: bool, detail: str = "") -> None:
+    def ok(self, name: str, ok: bool | None, detail: str = "") -> None:
         self.c[name] = {"ok": ok, "detail": detail}
 
     def worst(self, name: str, value: float) -> None:
@@ -626,7 +626,7 @@ class Gate:
         return docker("run", "--cidfile", str(cidfile), *args, **kw)
 
     def owned_ids(self) -> list[str]:
-        ids = []
+        ids: list[str] = []
         for f in self.owned:
             with contextlib.suppress(OSError):
                 text = f.read_text(encoding="ascii").strip()
@@ -639,7 +639,7 @@ class Gate:
         container's user, so a short container of the same image deletes them first)."""
         if self.sampler:
             self.sampler.stop()
-        for cid in dict.fromkeys([*self.owned_ids(), *([self.cid] if self.cid else [])]):
+        for cid in dict.fromkeys([*self.owned_ids(), *filter(None, [self.cid])]):
             docker("rm", "-f", cid, check=False)
         if self.data_dir.exists() and any(self.data_dir.iterdir()):
             with contextlib.suppress(Exception):

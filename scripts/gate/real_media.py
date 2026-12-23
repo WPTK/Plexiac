@@ -27,7 +27,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -81,7 +81,7 @@ LOOKUP_BATCH = 20               # result items looked up per round; the time lim
 LOOKUP_BUDGET_S = 60.0          # the most time the item lookups of the disabled-library check may take
 
 
-def p95(values: list[float]) -> float:
+def p95(values: Sequence[float]) -> float:
     """Nearest-rank 95th percentile."""
     if not values:
         raise ValueError("p95 of nothing")
@@ -572,6 +572,7 @@ class Gate:
         lo, hi = min(w0, w1), max(w0, w1)
         evidence = [f"waiting jobs: {w0} before, {w1} after the page; crawler {self._state(before) or '?'} then {self._state(after) or '?'}"]
         numbers = NOTICE_NUMBERS.search(text)
+        n = m = 0
         if shown and not numbers:
             return "fail", "the note is there but does not say \"N of M titles\"", evidence
         if shown and numbers:
@@ -794,7 +795,7 @@ class Gate:
             if not isinstance(best, dict) or not isinstance(best.get("start_ms"), int):
                 continue
             end = best.get("end_ms") if isinstance(best.get("end_ms"), int) else best["start_ms"]
-            item = h.get("item") if isinstance(h.get("item"), dict) else {}
+            item = found if isinstance(found := h.get("item"), dict) else {}
             self.remember_titles(item.get("title"), item.get("show_title"))
             moments = [(best["start_ms"] + end) // 2]
             for o in h.get("more") or []:       # the title's other spoken lines, in the order the search gave them

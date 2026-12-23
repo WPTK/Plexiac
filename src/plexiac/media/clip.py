@@ -11,7 +11,7 @@ import re
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import Any, Literal, NamedTuple
 
 from plexiac.media import admission, caption, chains, frames, knobs, probe
 from plexiac.media.cache import Pins
@@ -118,7 +118,7 @@ def _graph(f: MediaFacts, shape: Shape, *, crop: str | None, tonemap: str, dv5_p
     for i, layer in enumerate(layers):
         src = "v" if i == 0 else f"v{i}"
         out = "o" if i == last else f"v{i + 1}"
-        enable = "" if layer.start_s is None else f":enable='gte(t,{layer.start_s + run_in:.3f})*lt(t,{layer.end_s + run_in:.3f})'"
+        enable = "" if layer.start_s is None else f":enable='gte(t,{layer.start_s + run_in:.3f})*lt(t,{layer.end_s + run_in:.3f})'"  # pyright: ignore[reportOptionalOperand] - a timed layer has both bounds
         graph += ("" if i else f"[{src}]") + f";[{src}][{first_input + i}:v]overlay=format=auto{enable}[{out}]"
     return graph
 
@@ -378,7 +378,7 @@ async def _encode_on(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start
                      layers: list[Layer], mode: str, preset: Preset, sound: bool, seek: chains.TsSeek | None,
                      hw: str | None) -> Path:
     f = plan.facts
-    common = dict(shape=shape, crop=plan.crop, tonemap=plan.tonemap, threads=plan.threads,
+    common: dict[str, Any] = dict(shape=shape, crop=plan.crop, tonemap=plan.tonemap, threads=plan.threads,
                   dv5_placebo=mode == "placebo", no_tonemap=mode == "none",
                   captions=layers, seek=seek, hw=hw)
     timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
@@ -537,7 +537,7 @@ async def _render(ctx: MediaContext, plan: _Plan, key: str, fmt: str, preset: Pr
             size = out.stat().st_size
             over = preset.budget_bytes is not None and size > preset.budget_bytes
             if over and attempt < MAX_ATTEMPTS:
-                nxt = next_shape(f, plan.crop, preset, shape, attempt + 1, size, preset.budget_bytes)
+                nxt = next_shape(f, plan.crop, preset, shape, attempt + 1, size, preset.budget_bytes)  # pyright: ignore[reportArgumentType] - `over` means there is a budget
                 if nxt != shape:
                     shape = nxt
                     out.unlink(missing_ok=True)

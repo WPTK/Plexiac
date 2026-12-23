@@ -33,6 +33,7 @@ ENGINES = ("chromium", "webkit")
 
 def load_script(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None  # noqa: S101 - a file that is in this repository
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -310,7 +311,7 @@ def resolve(commit: str) -> str:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("commit", help="the commit id (or HEAD) whose check runs are read")
     ap.add_argument("--out", type=Path, default=ROOT / ".local" / "release-gate" / "RELEASE_GATE.md")
     ap.add_argument("--browser-report", type=Path, help="the folder the browser pass wrote")
