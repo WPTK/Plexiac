@@ -336,7 +336,8 @@ async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms
     weight = admission.estimate_mb(f, kind="clip", threads=plan.threads,
                                   placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"),
                                   layers=sum(layer.start_s is not None for layer in layers),
-                                  layer_pixels=shape.width * shape.height)
+                                  layer_pixels=shape.width * shape.height,
+                                  mp4_pixels=shape.width * shape.height if fmt == "mp4" else 0)
     if fmt == "gif":
         palette = work / f"palette-{shape.width}x{shape.height}-{shape.fps}-{shape.colors}.png"
         await ctx.runner.run(gif_palette_cmd(f, start_ms, dur_ms, str(palette), **common),

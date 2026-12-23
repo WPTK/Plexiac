@@ -56,6 +56,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- Large and portrait MP4 clips now count their real memory use, so they no longer let more work run at once than the memory budget allows.
+- Changing a title's subtitle timing while a followed clip is being saved no longer stores lines at the new timing under the old one.
 - The Start page no longer says reading is unfinished because titles wait for a reader that is switched off.
 - A search repeated just after items were removed or changed no longer answers from the previous result while the index reloads.
 - The GIF editor no longer replaces "Making GIF" or "Cancelled" with a late length announcement for screen readers.

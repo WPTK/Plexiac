@@ -517,3 +517,21 @@ def test_the_layer_term_covers_what_twelve_layers_were_measured_to_take(width, h
     added = admission.estimate_mb(f, kind="clip", threads=4, layers=12, layer_pixels=width * height) \
         - admission.estimate_mb(f, kind="clip", threads=4)
     assert added >= measured_mb
+
+
+# MP4 (x264) holds frames at the output size: source size, output size, decoder threads, measured peak resident MB
+# (FFmpeg 7.1 in the shipped image, synthetic sources)
+MP4_MEASURED = [
+    ((854, 480), (720, 404), 4, 162), ((854, 480), (720, 404), 2, 149),
+    ((720, 1280), (480, 854), 4, 202), ((720, 1280), (720, 1280), 4, 349), ((720, 1280), (720, 1280), 2, 322),
+    ((1920, 1080), (480, 270), 4, 163), ((1920, 1080), (720, 406), 4, 204), ((1920, 1080), (720, 406), 2, 181),
+    ((1080, 1920), (360, 640), 4, 190), ((1080, 1920), (480, 854), 4, 234), ((1080, 1920), (480, 854), 2, 209),
+    ((1080, 1920), (720, 1280), 4, 388), ((1080, 1920), (720, 1280), 2, 349),
+]
+
+
+@pytest.mark.parametrize(("source", "out", "threads", "measured"), MP4_MEASURED)
+def test_the_mp4_estimate_covers_what_the_output_size_takes(source, out, threads, measured):
+    f = MediaFacts("m.mkv", 60_000, *source, 24.0, "h264", False, 1.0, "SDR", "fp")
+    got = admission.estimate_mb(f, kind="clip", threads=threads, mp4_pixels=out[0] * out[1])
+    assert measured < got <= 2.5 * measured

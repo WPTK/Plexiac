@@ -362,7 +362,9 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
         hold.release()
 
 
-async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins) -> clips.ClipResult:
+async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins,
+                offset_ms: int | None = None) -> clips.ClipResult:
+    """`offset_ms` is the subtitle timing a save has already recorded; None reads the title's own."""
     if body.end <= body.start:
         raise ValueError("The end must come after the start.")
     if body.sound and body.format != "mp4":
@@ -372,7 +374,7 @@ async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pin
         raise ValueError(f"Use {cap} seconds or less.")
     lines: list[TimedCaption] = []
     if body.follow:      # the server reads the lines itself: the offset is applied in one place, and no text comes from the browser
-        cues = await _db(request, lambda con: timing.cues_between(con, body.item, body.start, body.end))
+        cues = await _db(request, lambda con: timing.cues_between(con, body.item, body.start, body.end, offset_ms))
         lines = _timed_lines(cues, body.start, body.end, body.boxes[0] if body.boxes else None)
     return await clips.render_clip(_ctx(request), body.item, body.start, body.end, fmt=body.format,
                                    preset=body.preset, boxes=[] if body.follow else _boxes(body.boxes),
@@ -692,7 +694,7 @@ async def _save_render(request: Request, raw: dict) -> Response:
         else:
             hold = _ctx(request).cache.holder()      # the cached files stay put until they are copied
             try:
-                result = await _clip(request, body, cancel, hold)
+                result = await _clip(request, body, cancel, hold, params.get("offset_ms", 0))
                 data, thumb, mime, item = result.path, result.poster, CLIP_TYPES[body.format], body.item
                 return await store_entry(data, thumb, mime, item)
             finally:

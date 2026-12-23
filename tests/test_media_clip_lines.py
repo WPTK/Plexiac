@@ -355,6 +355,61 @@ class TestRoute:
         after = await client.post("/api/saved", json=body)
         assert after.status_code == 201 and after.json()["id"] != first.json()["id"], after.text
 
+    async def test_a_timing_change_during_a_followed_save_cannot_mix_the_two_offsets(self, env, monkeypatch) -> None:
+        """The timing changes after the save noted its offset and before it renders: what is stored must hold the lines
+        of the offset it is recorded under."""
+        import json
+
+        from plexiac.web import api_media
+
+        client, item, con = env
+        seen: list[TimedCaption] = []
+        real_render, real_serve = clip.render_clip, api_media._serve
+
+        async def record(*args, **kwargs):
+            seen.extend(kwargs["lines"])
+            return await real_render(*args, **kwargs)
+
+        async def change_then_serve(request, work):
+            monkeypatch.setattr(api_media, "_serve", real_serve)
+            assert (await client.put(f"/api/items/{item}/offset", json={"sub_offset_ms": 750})).status_code == 200
+            return await real_serve(request, work)
+
+        monkeypatch.setattr(clip, "render_clip", record)
+        monkeypatch.setattr(api_media, "_serve", change_then_serve)
+        r = await client.post("/api/saved", json={"from": "clip", "item": item, "start": 0, "end": 3000,
+                                                  "format": "webp", "preset": "small", "follow": True})
+        assert r.status_code == 201, r.text
+        assert "offset_ms" not in json.loads(con.execute("SELECT params FROM saved").fetchone()["params"])
+        assert seen[0].start_ms == 500                   # the first cue's time under the recorded offset, 0
+
+    async def test_a_portrait_mp4_is_admitted_for_at_least_what_it_takes(self, env, sources, monkeypatch) -> None:
+        """1080 x 1920 to 720 x 1280: MP4 peaked at 349 MB at 2 threads and 388 at 4 in the shipped image."""
+        import json
+        import subprocess
+
+        from plexiac.media.runner import Runner
+
+        client, _, con = env
+        src = sources["plain"].parent / "portrait.mp4"      # inside the media root
+        subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1080x1920:rate=24:duration=2",
+                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", str(src)], check=True)
+        item = con.execute("INSERT INTO item(rating_key, library_id, kind, title, duration_ms, media) VALUES "
+                           "('tall', 1, 'movie', 'Tall', 2000, ?)", (json.dumps({"file": str(src)}),)).lastrowid
+        weights: list[int] = []
+        real = Runner.run
+
+        async def record(self, args, **kwargs):
+            if "libx264" in args:
+                weights.append(kwargs["weight_mb"])
+            return await real(self, args, **kwargs)
+
+        monkeypatch.setattr(Runner, "run", record)
+        r = await client.post("/api/clip", json={"item": item, "start": 0, "end": 1000, "format": "mp4",
+                                                 "preset": "full"})
+        assert r.status_code == 200, r.text
+        assert weights and min(weights) >= 388, weights
+
     @staticmethod
     async def followed_lines(env, monkeypatch, cues, start, end) -> list[tuple[int, int, str]]:
         client, item, con = env
