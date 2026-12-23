@@ -76,6 +76,9 @@ class Fake:
         self.frame_status = 200
         self.crop_states: list[str] = []   # what /crop says, call by call for each title; the last one stays
         self.crop_seen: dict[int, int] = {}
+        self.crop_size = (1000, 600)
+        self.cropped_body = make_jpeg(w=300)        # what "cropped" answers from the second time on
+        self.cropped_etag = '"cropped"'
         self.frame_body = make_jpeg()
         self.frame_calls = 0
         self.black_first_n = 0         # the first N spoken lines of every title are black frames
@@ -171,7 +174,9 @@ class Fake:
             with self.lock:
                 n = self.crop_seen[i] = self.crop_seen.get(i, 0) + 1
             states = self.crop_states or ["uncropped"]
-            return h._json({"state": states[min(n, len(states)) - 1], "width": None, "height": None})
+            state = states[min(n, len(states)) - 1]
+            w, ht = self.crop_size if state == "cropped" else (None, None)
+            return h._json({"state": state, "width": w, "height": ht})
         if path.startswith("/api/items/"):
             i = int(path.split("/")[3])
             return h._json({**self.items[i], "library_id": 3 if self.leak and i == 4 else self.items[i]["library_id"]}) \
@@ -219,7 +224,7 @@ class Fake:
         if self.black_first_n and line < self.black_first_n - 0.5:
             body = make_jpeg(black=True)
         if repeat and self.frame_mode == "cropped":        # from the second time on: the cropped picture
-            body = make_jpeg(w=300)
+            body, headers = self.cropped_body, {"ETag": self.cropped_etag}
         elif repeat and self.frame_mode == "bytes":
             body = make_jpeg(w=321)
         elif repeat and self.frame_mode == "etag":
@@ -1046,3 +1051,26 @@ def test_the_scorecard_records_what_the_crawler_was_doing(fake, tmp_path):
     fake.crawler_state = "running"
     _code, card = run(fake, tmp_path, "--max-frames", "1")
     assert card["crawler"]["start"] == card["crawler"]["end"] == {"state": "running", "items_per_minute": 3.5}
+
+
+@pytest.mark.parametrize(("body", "words"), [
+    (b"not a picture" * 200, "not a known picture format"),
+    (make_jpeg(w=300)[:-2], "cut short"),
+    (make_jpeg(w=800, h=480), "px high"),
+    (make_jpeg(w=300, black=True), "blank or undecodable"),
+    (make_jpeg(w=240), "does not have the shape of the crop"),
+])
+def test_the_cropped_replacement_gets_the_same_picture_checks(fake, tmp_path, body, words):
+    if "blank" in words and rm.pillow() is None:
+        pytest.skip("Pillow is not installed")
+    fake.frame_mode, fake.crop_states, fake.cropped_body = "cropped", ["unknown", "cropped"], body
+    _code, card = run(fake, tmp_path, "--max-frames", "1")
+    row = check(card, "frames_repeat_from_cache")
+    assert row["status"] == "fail" and any(words in e for e in row["evidence"]), row
+
+
+def test_changed_bytes_under_the_same_etag_fail_even_when_the_crop_was_found(fake, tmp_path):
+    fake.frame_mode, fake.crop_states, fake.cropped_etag = "cropped", ["unknown", "cropped"], '"abc"'
+    _code, card = run(fake, tmp_path, "--max-frames", "1")
+    row = check(card, "frames_repeat_from_cache")
+    assert row["status"] == "fail" and any("different picture" in e for e in row["evidence"]), row
