@@ -99,7 +99,7 @@ def make_subtitled(ffmpeg: str, out: Path, cues: list[tuple[int, int, str]], *, 
     """A Matroska file: a generated video (stream 0) and the picture track (stream 1) tagged `language`."""
     seconds = seconds or (max(end for _, end, _ in cues) // 1000 + 2)
     sup = make_sup(out.with_suffix(".sup"), cues)
-    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=10:duration={seconds}",
+    subprocess.run([ffmpeg, "-nostdin", "-v", "error", "-f", "lavfi", "-i", f"testsrc2=size={size}:rate=10:duration={seconds}",  # noqa: S603 - argument list built by our own code, no shell
                     "-i", str(sup), "-map", "0:v", "-map", "1:s", "-c:v", "mpeg2video", "-c:s", "copy",
                     "-metadata:s:s:0", f"language={language}", "-y", str(out)], check=True)
     sup.unlink()

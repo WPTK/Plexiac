@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"acceptance of {i} ended on {until}: it is audited again")
     if a.report is not None:
         a.report.parent.mkdir(parents=True, exist_ok=True)
-    code = subprocess.call(command(in_force(text, today), a.report))
+    code = subprocess.call(command(in_force(text, today), a.report))  # noqa: S603 - argument list built by our own code, no shell
     if a.report is not None and a.report.is_file():
         for line in findings(a.report):
             print(line)

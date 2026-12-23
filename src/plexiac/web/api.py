@@ -60,7 +60,7 @@ def _item_summaries(con: sqlite3.Connection, ids: list[int]) -> dict[int, dict[s
     if not ids:
         return {}
     marks = ",".join("?" * len(ids))
-    rows = con.execute(f"SELECT id, kind, title, show_title, season, episode, year FROM item WHERE id IN ({marks})", ids)
+    rows = con.execute(f"SELECT id, kind, title, show_title, season, episode, year FROM item WHERE id IN ({marks})", ids)  # noqa: S608 - only '?' marks are built into the text; values are bound
     return {r["id"]: dict(r) for r in rows}
 
 
