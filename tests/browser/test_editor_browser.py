@@ -300,14 +300,13 @@ def test_tapping_a_line_with_speaker_dashes_puts_each_speaker_on_a_row(page_wide
     page.unroute(re.compile(r"/edit/\d+\?"))
 
 
-def test_on_a_phone_the_stage_lets_go_while_the_caption_has_the_keyboard(page_phone, app_url):
+def test_on_a_phone_the_picture_gives_height_back_and_stays_while_the_caption_has_the_keyboard(page_phone, app_url):
     page = page_phone
     open_editor(page, app_url)
-    assert page.locator(".pin").evaluate("el => getComputedStyle(el).position") == "sticky"   # the stage is inside it
     big = page.locator("figure.pic").bounding_box()["height"]
     page.locator("#caption").focus()
-    expect(page.locator(".pin")).to_have_css("position", "static")
-    expect(page.locator(".stage")).to_have_css("position", "static")
+    expect(page.locator("[data-scrub]")).to_be_hidden()
+    expect(page.locator(".pin")).to_have_css("position", "sticky")
     assert page.locator("figure.pic").bounding_box()["height"] < big
 
 
