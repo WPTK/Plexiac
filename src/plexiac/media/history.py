@@ -45,8 +45,9 @@ MAX_SHARE_BYTES = 100 * 1024 * 1024        # a file larger than this is not uplo
 
 
 def usage(con: sqlite3.Connection) -> dict:
-    """What the gallery holds and the cap in bytes: {bytes, entries, cap}."""
-    count, size = con.execute("SELECT COUNT(*), COALESCE(SUM(bytes), 0) FROM saved").fetchone()
+    """What the gallery holds and the cap in bytes: {bytes, entries, cap}. A piece counts its file and its thumbnail;
+    a piece saved before thumbnails were counted has `thumb_bytes` 0, so an upgrade changes nothing already kept."""
+    count, size = con.execute("SELECT COUNT(*), COALESCE(SUM(bytes + thumb_bytes), 0) FROM saved").fetchone()
     return {"bytes": size, "entries": count, "cap": int(knobs.get(con, "saved_cap_mb")) * 1024 * 1024}
 
 
@@ -70,16 +71,17 @@ def _remove_row(con: sqlite3.Connection, row: sqlite3.Row) -> str | None:
 def _make_room(con: sqlite3.Connection, size: int) -> list[sqlite3.Row]:
     """Delete the rows of the oldest entries until `size` more bytes fit under the cap; the rows are returned so the
     caller can remove their files once the transaction has committed. A linked entry's object name goes onto the
-    deletion list in the same transaction (see `_remove_row`). `save` has already refused a file larger than the
-    whole cap, so removing every entry always makes room."""
+    deletion list in the same transaction (see `_remove_row`). `save` only asks for what fits under the cap on its own
+    (a file larger than the whole cap is refused, and a thumbnail that would not fit with its file is dropped), so
+    removing every entry always makes room."""
     used = usage(con)
     over = used["bytes"] + size - used["cap"]
     victims: list[sqlite3.Row] = []
     if over <= 0:
         return victims
-    for row in con.execute("SELECT id, path, thumb_path, bytes, link_name, link_target, mime FROM saved ORDER BY id ASC").fetchall():
+    for row in con.execute("SELECT id, path, thumb_path, bytes, thumb_bytes, link_name, link_target, mime FROM saved ORDER BY id ASC").fetchall():
         victims.append(row)
-        over -= row["bytes"]
+        over -= row["bytes"] + row["thumb_bytes"]
         if over <= 0:
             break
     for row in victims:
@@ -105,7 +107,8 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
          outdated: Callable[[], bool] | None = None) -> int:
     """Store a result and its thumbnail; returns the new id. When the gallery would pass its cap
     the oldest entries are removed first (rows and files), never the one being written. A single file larger than the
-    whole cap is refused with a ValueError before anything is removed. With `reuse`, an entry already holding the same
+    whole cap is refused with a ValueError before anything is removed; a file that fits alone but not with its
+    thumbnail is saved without the thumbnail, so one save never empties the gallery and still ends over the cap. With `reuse`, an entry already holding the same
     piece (see `find_same`) is returned instead of a copy; the check runs inside the write transaction, so two
     identical saves arriving together store one. `outdated` is asked inside the same transaction: True means the picture
     changed while this one was made, so it is stored marked (see `supersede`) and nothing older is reused for it.
@@ -134,6 +137,10 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
         else:
             shutil.copyfile(data, pending)
         has_thumb = _thumbnail(data if thumb is None else thumb, pending_thumb)
+        thumb_bytes = pending_thumb.stat().st_size if has_thumb else 0
+        if has_thumb and size + thumb_bytes > cap:      # the page draws a piece with no thumbnail as its description
+            pending_thumb.unlink(missing_ok=True)
+            has_thumb, thumb_bytes = False, 0
         with db.transaction(con):
             if outdated is not None and outdated():
                 params, reuse = {**params, "superseded": 1}, False
@@ -141,11 +148,11 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
                 pending.unlink(missing_ok=True)
                 pending_thumb.unlink(missing_ok=True)
                 return same["id"]
-            pruned = _make_room(con, size)
+            pruned = _make_room(con, size + thumb_bytes)
             saved_id = con.execute(
-                "INSERT INTO saved(kind, item_id, title, params, path, mime, bytes, created_at) "
-                "VALUES (?, ?, ?, ?, '', ?, ?, ?)",
-                (kind, item_id, title, json.dumps(params), mime, size, int(time.time()))).lastrowid
+                "INSERT INTO saved(kind, item_id, title, params, path, mime, bytes, thumb_bytes, created_at) "
+                "VALUES (?, ?, ?, ?, '', ?, ?, ?, ?)",
+                (kind, item_id, title, json.dumps(params), mime, size, thumb_bytes, int(time.time()))).lastrowid
             name, thumb_name = f"{saved_id}.{ext}", f"{saved_id}.thumb.jpg"
             final.append(cfg.saved_dir / name)
             os.replace(pending, final[-1])

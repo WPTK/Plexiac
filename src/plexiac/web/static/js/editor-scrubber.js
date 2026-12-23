@@ -9,7 +9,7 @@
 //   keys     arrows one frame, Page Up and Page Down one second, Home and End the ends of the window
 
 import { fetchJSON } from "./net.js";
-import { announce } from "./ui.js";
+import { announce, busy, showFrames } from "./ui.js";
 import {
   DEFAULT_FRAME_MS, WINDOW_MS, clamp, formatClock, holdStep, nearestIndex, percentIn, slideWindow, stepFrames,
   windowAround,
@@ -81,6 +81,7 @@ export function createScrubber({ root, itemId, durationMs, t, href, onPreview, o
   async function loadStrip() {
     const center = Math.round((win.start + win.end) / 2);
     const mine = win;
+    busy(thumbs, true);
     try {
       const list = await fetchJSON(`${href("/api/strip")}?item=${itemId}&t=${center}&span=${WINDOW_MS}&count=${THUMB_COUNT}&h=${THUMB_HEIGHT}`,
         { key: "strip" });
@@ -91,18 +92,9 @@ export function createScrubber({ root, itemId, durationMs, t, href, onPreview, o
       const settled = win;
       await afterFirstPicture;                 // the big picture is asked for first; the small frames wait their turn
       if (settled !== win) return;
-      thumbs.replaceChildren(...urls.map((src) => {
-        const image = new Image();
-        image.alt = "";
-        image.draggable = false;            // a press and a move on it must not start the browser's own picture drag
-        image.width = 213;
-        image.height = 120;
-        image.decoding = "async";
-        image.src = src;
-        return image;
-      }));
+      showFrames(thumbs, urls, { width: 213, height: 120 });
     } catch (error) {
-      if (!error.aborted) { times = []; urls = []; thumbs.replaceChildren(); }   // the scrubber still works without pictures
+      if (!error.aborted) { times = []; urls = []; thumbs.replaceChildren(); busy(thumbs, false); }   // the scrubber still works without pictures
     }
   }
 

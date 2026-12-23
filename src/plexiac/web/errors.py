@@ -26,6 +26,7 @@ CODES: dict[str, str] = {
     "no_video": "The file has no video stream.",
     "render_timeout": "A render took too long and was stopped.",
     "source_unreadable": "FFmpeg could not read the title's file.",
+    "no_picture": "FFmpeg ran, read the file and made no picture.",
     "saved_gone": "The saved entry is no longer there.",
     "links_off": "Share links are not turned on.",
 }

@@ -8,7 +8,7 @@
 // The finished strip (POST /api/strip) is made in the background after each change by the `renderer`, so Share, Copy and
 // Save have a file in hand.
 
-import { announce } from "./ui.js";
+import { announce, whileLoading } from "./ui.js";
 import { MAX_FRAMES, captionFromLine, stripBody } from "./make-core.js";
 
 const THUMB_HEIGHT = 120;
@@ -41,7 +41,9 @@ export function createStrip({ panels, data, href, state, script, renderer, ctx, 
       image.alt = "";
       image.draggable = false;            // a press and a move on it must not start the browser's own picture drag
       image.decoding = "async";
+      image.addEventListener("load", () => { image.dataset.ready = ""; }, { once: true });
       image.src = thumb(frame.t);
+      whileLoading(pan, image);
       pan.append(image);
       wrap.append(pan);
       if (i === chosen && frames.length > 2) {

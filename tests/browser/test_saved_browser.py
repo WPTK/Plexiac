@@ -65,7 +65,7 @@ def test_the_grid_holds_the_counts(browser, saved_app_url, size):
         columns = len({round(b["x"]) for b in boxes})
         assert columns == (2 if size is PHONE else 4), (columns, boxes)
         assert len({(round(b["width"]), round(b["height"])) for b in boxes}) == 1, "one cell shape"
-        assert page.locator("#wall .hit .go").count() == 5 and page.locator("#wall .hit p, #wall .hit span:not(.pic):not(.kind)").count() == 0, "no text under a thumbnail"
+        assert page.locator("#wall .hit .go").count() == 5 and page.locator("#wall .hit p, #wall .hit span:not(.pic):not(.fit):not(.kind)").count() == 0, "no text under a thumbnail"
         for img in page.locator("#wall .hit img").all():
             assert img.get_attribute("alt"), "every thumbnail is named"
             assert img.get_attribute("loading") == "lazy" and img.get_attribute("width") == "320"
@@ -406,3 +406,69 @@ def test_a_wide_meme_is_whole_inside_its_tile(browser, saved_app_url, size):
         assert len({(round(b["width"]), round(b["height"])) for b in cells}) == 1, "the tiles stay equal"
     finally:
         context.close()
+
+
+@pytest.mark.parametrize("shape", [(956, 400), (640, 480)], ids=["wide-2.39", "tall-4-3"])
+def test_the_gif_mark_sits_on_the_picture_whatever_its_shape(browser, saved_app_url, shape):
+    """The mark is drawn on the picture, not on the bar of the tile that a wider or taller piece leaves round it."""
+    import io
+    import json
+
+    from PIL import Image
+
+    context = browser.new_context(viewport=WIDE, device_scale_factor=1)
+    page = context.new_page()
+    try:
+        start(page, saved_app_url)
+        out = io.BytesIO()
+        frames = [Image.new("P", shape, c) for c in (1, 2)]
+        frames[0].save(out, "GIF", save_all=True, append_images=frames[1:], duration=200, loop=0)
+        r = page.request.post(f"{saved_app_url}/api/saved", multipart={
+            "kind": "clip", "title": "Shaped", "params": json.dumps({"t": 1, "caption": "shaped"}),
+            "file": {"name": "s.gif", "mimeType": "image/gif", "buffer": out.getvalue()}})
+        assert r.status == 201, r.text()
+        piece = r.json()["id"]
+        page.goto(f"{saved_app_url}/saved", wait_until="domcontentloaded")
+        img = page.locator(f"#wall a[href$='/saved/{piece}'] img")
+        img.wait_for()
+        page.wait_for_function("(el) => el.complete && el.naturalWidth > 1", arg=img.element_handle())
+        seen = page.evaluate("""(id) => {
+          const a = document.querySelector(`#wall a[href$='/saved/${id}']`);
+          const el = a.querySelector('img'), box = el.getBoundingClientRect(), k = a.querySelector('.kind').getBoundingClientRect();
+          const t = a.querySelector('.pic').getBoundingClientRect();
+          const scale = Math.min(box.width / el.naturalWidth, box.height / el.naturalHeight);      // object-fit: contain
+          const w = el.naturalWidth * scale, h = el.naturalHeight * scale;
+          const left = box.left + (box.width - w) / 2, top = box.top + (box.height - h) / 2;       // where the picture is drawn
+          return { mark: [k.left, k.top, k.right, k.bottom], picture: [left, top, left + w, top + h], tile: [t.left, t.top, t.right, t.bottom] };
+        }""", piece)
+        m, p = seen["mark"], seen["picture"]
+        assert m[0] >= p[0] - 1 and m[1] >= p[1] - 1 and m[2] <= p[2] + 1 and m[3] <= p[3] + 1, seen
+        t = seen["tile"]
+        assert abs((t[2] - t[0]) / (t[3] - t[1]) - 16 / 9) < 0.02, "the tile keeps its shape"
+    finally:
+        context.close()
+
+
+def test_back_to_saved_returns_to_the_same_scroll(page_wide, saved_app_url):
+    """The page is complete at load (every loaded page is drawn in one answer), so the browser's own scroll restoration
+    applies. Measured, not built: if this fails, Saved needs its own scroll memory."""
+    page = page_wide
+    page.goto(saved_app_url + "/", wait_until="domcontentloaded")
+    clear(page)
+    for i in range(80):
+        make(page, title=f"P{i}", caption=f"C{i}")
+    page.goto(saved_app_url + "/saved")
+    page.locator("#more").click()
+    page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 72")
+    page.evaluate("window.scrollTo(0, 1800)")
+    page.wait_for_function("() => Math.round(scrollY) === 1800")
+    target = page.evaluate("""() => { const a = [...document.querySelectorAll('#wall .hit a')]
+        .find((x) => { const b = x.getBoundingClientRect(); return b.top > 100 && b.bottom < innerHeight - 100; });
+        return a.getAttribute('href'); }""")
+    with page.expect_navigation():
+        page.locator(f"#wall a[href='{target}']").first.click()
+    page.go_back()
+    page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 72")
+    page.wait_for_function("() => document.readyState === 'complete'")
+    after = page.evaluate("Math.round(scrollY)")
+    assert abs(after - 1800) <= 4, f"scroll came back to {after}, not 1800"

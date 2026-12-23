@@ -115,7 +115,7 @@ async def test_an_accurate_request_during_background_detection_shares_it(tmp_pat
                        interlaced=False, sar=1.0, hdr="SDR", fingerprint=probe._fingerprint(source))
     con = ctx.connect()
     con.execute("INSERT INTO probe(item_id, fingerprint, facts, crop, probed_at) VALUES (1, ?, ?, NULL, 0)",
-                (found.fingerprint, json.dumps(asdict(found))))
+                (probe._row_key(found.fingerprint), json.dumps(asdict(found))))
     con.close()
     fake = SlowSamples()
     ctx = replace(ctx, runner=fake)
@@ -143,7 +143,7 @@ async def test_a_request_for_a_replaced_file_does_not_join_the_old_files_detecti
                      interlaced=False, sar=1.0, hdr="SDR", fingerprint=probe._fingerprint(source))
     con = ctx.connect()
     con.execute("INSERT INTO probe(item_id, fingerprint, facts, crop, probed_at) VALUES (1, ?, ?, NULL, 0)",
-                (old.fingerprint, json.dumps(asdict(old))))
+                (probe._row_key(old.fingerprint), json.dumps(asdict(old))))
     con.close()
     fake = SwappedFile()
     ctx = replace(ctx, runner=fake)
