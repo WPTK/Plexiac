@@ -1,16 +1,9 @@
 {# The button comes first: the sentence and the bar under it change when it is pressed, so nothing above it can move it. #}
 {% if not total %}
 <div class="acts"><a class="btn" href="{{ url('/setup') }}">Set up Plexiac</a></div>
-{% elif waiting %}
-<div class="acts">
-  {% if indexer.state == "paused" and indexer.paused %}
-  <form method="post" action="{{ url('/status/resume') }}" hx-post="{{ url('/status/resume') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-pause" type="submit">Resume</button></form>
-  {% else %}
-  <form method="post" action="{{ url('/status/pause') }}" hx-post="{{ url('/status/pause') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-pause" type="submit">Pause</button></form>
-  {% endif %}
-</div>
 {% endif %}
 <p class="lead">{{ lead }}</p>
 {% if total %}<progress max="{{ total }}" value="{{ done }}" aria-label="Searchable">{{ pct }}</progress>{% endif %}
 {% if flash %}<p class="note" role="status" data-announce="{{ flash }}">{{ flash }}</p>{% endif %}
 {% if oob %}<div id="reasons" hx-swap-oob="innerHTML">{% include "_status_reasons.html" %}</div>{% endif %}
+{% if oob %}<div id="status-act" hx-swap-oob="innerHTML">{% include "_status_act.html" %}</div>{% endif %}

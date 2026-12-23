@@ -48,6 +48,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
   const problem = $("make-error");
   const retryButton = $("retry-gif");
   const optionsButton = root.querySelector("[data-options]");
+  const changeButton = $("change-gif");
   const madeImage = $("made"), madeVideo = $("made-video"), mark = $("kind");
   const duration = data.item.duration_ms || 0;
 
@@ -231,6 +232,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     phase = next;
     root.dataset.gif = next;
     sendRoot.hidden = next !== "made";
+    changeButton.hidden = next !== "made";
     makeBox.hidden = next !== "idle";
     busy.hidden = cancelButton.hidden = next !== "making";
     problem.hidden = retryButton.hidden = next !== "failed";
@@ -252,6 +254,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     sendRoot.hidden = false;
     makeBox.hidden = busy.hidden = cancelButton.hidden = problem.hidden = retryButton.hidden = true;
     optionsButton.hidden = false;
+    changeButton.hidden = true;
   }
 
   /** Where nothing is pinned the picture can be out of the window while the GIF is made: bring it in, if any part is out. */
@@ -302,6 +305,11 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
 
   makeButton.addEventListener("click", make);
   retryButton.addEventListener("click", make);
+  changeButton.addEventListener("click", () => {
+    dropMade();
+    show("idle");
+    makeButton.focus({ preventScroll: true });
+  });
   cancelButton.addEventListener("click", () => {
     run++;
     cancel("clip");

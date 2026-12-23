@@ -1,0 +1,7 @@
+{% if total and waiting %}
+  {% if indexer.state == "paused" and indexer.paused %}
+  <form method="post" action="{{ url('/status/resume') }}" hx-post="{{ url('/status/resume') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn quiet" id="btn-pause" type="submit">Resume</button></form>
+  {% else %}
+  <form method="post" action="{{ url('/status/pause') }}" hx-post="{{ url('/status/pause') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn quiet" id="btn-pause" type="submit">Pause</button></form>
+  {% endif %}
+{% else %}<span class="pad"></span>{% endif %}

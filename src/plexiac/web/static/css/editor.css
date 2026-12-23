@@ -181,6 +181,12 @@
     .editor[data-typing] .pin figure.pic, .editor[data-typing] figure.pic { max-height: 24dvh; }
   }
 
+  /* prototype: while typing, the small picture and the caption stay at the top; the frame strip makes room */
+  @media (max-width: 999px) and (min-height: 640px) {
+    .editor[data-typing] .pin { position: sticky; }
+    .editor[data-typing] .stage .scrub, .editor[data-typing] .panels { display: none; }
+  }
+
   @media (min-width: 1000px) {
     .editor { display: grid; grid-template-columns: minmax(0, 1fr) 400px; grid-template-rows: auto 1fr; gap: 0 var(--space-6);
       max-width: 1320px; margin: 0 auto; padding: 0 var(--space-5) var(--space-5); align-items: start; }
