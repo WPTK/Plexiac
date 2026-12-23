@@ -250,6 +250,21 @@ def test_an_end_that_would_pass_the_cap_pushes_the_other_end_along(browser, long
         context.close()
 
 
+def test_a_closed_sheet_does_not_pull_focus_back_from_where_it_has_gone(page_wide, scratch_app_url):
+    """The close event comes a frame after the sheet has closed: focus moved on in between must stay where it went."""
+    page = page_wide
+    open_gif(page, scratch_app_url, item=1)
+    page.locator("[data-open-sheet=options]").click()
+    expect(page.locator("#options")).to_be_visible()
+    focused = page.evaluate("""() => new Promise((done) => {
+        const sheet = document.getElementById("options");
+        sheet.addEventListener("close", () => done(document.activeElement.id), { once: true });   // after the app's own
+        sheet.close();
+        document.getElementById("gif-end").focus();
+    })""")
+    assert focused == "gif-end"
+
+
 def test_the_cap_is_the_one_from_the_limits_route_and_video_with_sound_has_its_own(browser, long_gif_url):
     context = browser.new_context(viewport=WIDE, color_scheme="light")
     page = context.new_page()
