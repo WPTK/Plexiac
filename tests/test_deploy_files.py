@@ -163,3 +163,21 @@ def test_release_workflow_checks_the_tag_and_publishes_with_its_own_token() -> N
     for ref in re.findall(r"uses: \S+@(\S+)", text):
         assert re.fullmatch(r"v\d+\.\d+\.\d+", ref)
     assert "pull_request_target" not in text
+
+
+def test_the_graphics_device_is_opt_in_and_only_the_render_node() -> None:
+    """Hardware decoding: the lines ship commented out, and uncommenting them passes one render node and its group."""
+    text = _compose()
+    assert "devices:" not in text and "group_add:" not in text and "/dev/dri" not in text
+    raw = (ROOT / "compose.yaml").read_text(encoding="utf-8")
+    block = re.search(r"^ *# devices:\n(?: *#   - .*\n)+ *# group_add:\n(?: *#   - .*\n)+", raw, flags=re.M)
+    assert block, "the commented lines are gone"
+    assert re.findall(r"/dev/\S+", block[0]) == ["/dev/dri/renderD128:/dev/dri/renderD128"]
+    assert "privileged" not in raw and "cap_add" not in raw
+
+
+def test_the_intel_driver_is_installed_only_where_the_package_exists() -> None:
+    """intel-media-va-driver is built for x86 only: an arm64 build of the image must not ask for it."""
+    text = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert text.count("echo intel-media-va-driver") == 1 and '"$(dpkg --print-architecture)" = amd64' in text
+    assert not re.search(r"apt-get install[^\n]*(?<!echo )intel-media-va-driver", text)
