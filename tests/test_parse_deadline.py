@@ -109,14 +109,14 @@ def test_cleaning_a_long_line_takes_time_in_proportion_to_its_length(name, fn_na
     fn, make = getattr(parse_module, fn_name), SHAPES[name]
     small, large = seconds(fn, make(50_000)), seconds(fn, make(200_000))
     # four times the text: linear is about 4, quadratic about 16; 10 leaves room for a busy machine
-    assert large < max(small * 10, 0.05), f"{small:.4f} s at 50,000 characters, {large:.4f} s at 200,000"
+    assert large < max(small * 10, 0.25), f"{small:.4f} s at 50,000 characters, {large:.4f} s at 200,000"
 
 
 def test_display_text_takes_time_in_proportion_to_its_length():
     from plexiac.textnorm import display_text
     for make in (lambda n: "a" * n, lambda n: " " * n, lambda n: "a\u0301" * (n // 2), lambda n: "it's " * (n // 5)):
         small, large = seconds(display_text, make(50_000)), seconds(display_text, make(200_000))
-        assert large < max(small * 10, 0.05)
+        assert large < max(small * 10, 0.25)  # quadratic at this size takes seconds; a loaded runner takes 0.07
 
 
 # --- the rewritten cleaners give what the regular expressions they replace gave -----------------------------------------

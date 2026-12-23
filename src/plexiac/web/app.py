@@ -126,7 +126,6 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             app.state.media_ready = False
             app.state.rebuild["stop"] = True          # the rebuild stops at its next chunk; running it again finishes it
             stopping.set()                            # likewise: the next start carries on
-            await app.state.renorm_task
             for task in (crawler_task, app.state.sync_task, app.state.rebuild_task):
                 if task is not None:
                     task.cancel()
@@ -134,6 +133,7 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
                         await task
             if media_started:
                 await stop_media(app)
+            await app.state.renorm_task               # last: nothing above may wait for it
             warm_thread.join(timeout=30)
             if hasattr(app.state.searcher, "close"):
                 app.state.searcher.close()

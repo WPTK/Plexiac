@@ -438,7 +438,7 @@ async def render_clip(ctx: MediaContext, item_id: int, start_ms: int, end_ms: in
         raise ValueError("the clip is empty after clamping to the file")
     placebo = f.hdr == "DV5" and ctx.dv5_placebo
     first = shape_for(f, plan.crop, chosen)
-    key = ctx.cache.key("clip-v1", f.fingerprint, start, end, fmt, asdict(chosen), plan.crop, plan.tonemap, placebo,
+    key = ctx.cache.key("clip-v2", f.fingerprint, start, end, fmt, asdict(chosen), plan.crop, plan.tonemap, placebo,
                         [asdict(b) for b in boxes], asdict(style),
                     *(["sound"] if sound else []),      # a silent clip keeps its old key
                     *(["keyframe"] if chains.indexless(f) else []),    # clips cached from the old seek are not reused

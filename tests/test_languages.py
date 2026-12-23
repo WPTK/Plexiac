@@ -303,7 +303,7 @@ def test_the_upgrade_only_locks_the_database_for_titles_that_differ(con, monkeyp
     assert len(turns) == 2 and all(s >= 0.1 and not held for s, held in turns)
 
 
-def test_a_stopped_upgrade_still_refreshes_the_word_list_when_it_finishes(con):
+def test_a_stopped_upgrade_still_refreshes_the_word_list_when_it_finishes(con, monkeypatch):
     engine = SqliteTextIndex(con)
     lib = add_library(con)
     first = add_item(con, lib, "First")
@@ -311,8 +311,13 @@ def test_a_stopped_upgrade_still_refreshes_the_word_list_when_it_finishes(con):
     index(con, engine, add_item(con, lib, "Second"), say("Zoë is here"))
     stale(con, engine, first, " sren is here ")
     store.refresh_vocab(con, engine)
-    stops = iter([False, True])
-    assert maintenance.renormalise(con, engine=engine, stop=lambda: next(stops)) == 1
+    # stop once one title is written, however often stop is asked (SQLite asks too, between its own steps): the pass
+    # pauses after that title's commit, and the pause is what raises the flag
+    stopped = []
+    monkeypatch.setattr(maintenance, "STOP_CHECK_STEPS", 1)
+    monkeypatch.setattr(maintenance, "HOLD_S", 0.0)
+    monkeypatch.setattr(time, "sleep", stopped.append)
+    assert maintenance.renormalise(con, engine=engine, stop=lambda: bool(stopped)) == 1
     assert maintenance.renormalise(con, engine=engine) == 0
     terms = {r[0] for r in con.execute("SELECT term FROM vocab")}
     assert "soren" in terms and "sren" not in terms

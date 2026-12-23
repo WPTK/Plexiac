@@ -1,6 +1,7 @@
 """The isolated subtitle reader: one kept process, a hard time limit, a bounded input and a bounded answer."""
 from __future__ import annotations
 
+import sys
 import time
 
 import psutil
@@ -141,3 +142,48 @@ def test_the_process_is_not_given_the_open_handles_of_the_server(make, tmp_path)
 
 
 from pathlib import Path  # noqa: E402
+
+
+def test_a_large_typeset_subtitle_file_is_still_read(make):
+    """A typeset ASS sidecar of several MB is a real file that earlier versions indexed; reading it again must work."""
+    head = ("[Script Info]\nScriptType: v4.00+\n\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    line = "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,{\\pos(640,360)\\blur0.6\\bord2\\c&H1A2B3C&}Sign\n"
+    data = (head + line * (5 * 2**20 // len(line) + 1)).encode()
+    assert len(data) > 5 * 2**20
+    cues = make("plexiac.subtitles.parse:parse").parse(data, "ass")
+    assert [c.text for c in cues] == ["Sign"]
+
+
+def test_the_kept_reader_holds_nothing_of_the_last_file_while_it_waits(make):
+    w = make("hang_readers:what_is_kept")
+    w.parse(b"x" * 1000)
+    time.sleep(0.6)
+    assert w.parse(b"y")[0].text == "kept:"
+
+
+def test_a_larger_file_is_given_more_time(make):
+    w = make("hang_readers:sleepy", limit_s=0.2)          # the reader takes 0.4 s
+    assert w.parse(b"x" * 2**20)[0].text == "slow but fine"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="the address-space limit is Linux only, as the image is")
+def test_a_file_that_needs_too_much_memory_fails_as_too_large_and_the_next_file_still_works(make):
+    w = make("hang_readers:allocates")
+    with pytest.raises(TooLarge, match="too large"):
+        w.parse(b"x")
+    assert w.pid is None
+    w.target = "hang_readers:echo"
+    assert w.parse(b"x")
+
+
+def test_the_largest_file_of_short_lines_is_read_within_the_memory_limit(make):
+    head = ("[Script Info]\n[Events]\n"
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n")
+    lines, size, i = [head], len(head), 0
+    while size < isolated.MAX_INPUT_BYTES - 100:
+        lines.append(f"Dialogue: 0,0:{i // 6000 % 60:02d}:{i // 100 % 60:02d}.{i % 100:02d},0:59:59.00,,,0,0,0,,w{i}\n")
+        size += len(lines[-1])
+        i += 1
+    cues = make("plexiac.subtitles.parse:parse").parse("".join(lines).encode(), "ass")
+    assert len(cues) > 200_000

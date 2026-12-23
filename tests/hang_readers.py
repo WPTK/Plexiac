@@ -63,3 +63,34 @@ def start_a_program(data, codec=None, *, strip_sdh=False):
 
 def fails_to_import_name(data, codec=None, *, strip_sdh=False):
     return []
+
+
+_kept: list[str] = []
+
+
+def what_is_kept(data, codec=None, *, strip_sdh=False):
+    """The first call starts a look at the reader's own loop, taken while it waits for the next file; the second call
+    answers with the names of what the first file left there."""
+    import sys
+    import threading
+    import time
+
+    if _kept:
+        return [Cue(0, 0, 1, _kept[0])]
+    main = threading.get_ident()
+
+    def look():
+        time.sleep(0.2)
+        frame = sys._current_frames()[main]
+        while frame.f_code.co_name != "serve":
+            frame = frame.f_back
+        _kept.append("kept:" + ",".join(n for n in ("data", "cues", "body") if frame.f_locals.get(n)))
+
+    threading.Thread(target=look, daemon=True).start()
+    return [Cue(0, 0, 1, "first")]
+
+
+def allocates(data, codec=None, *, strip_sdh=False):
+    """Asks for more memory than the reader process may have (zeroed pages, so nothing is really touched)."""
+    block = bytearray(700 * 2**20)
+    return [Cue(0, 0, 1, str(len(block)))]

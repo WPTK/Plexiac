@@ -41,10 +41,12 @@ ENV PLEXIAC_VERSION=${PLEXIAC_VERSION} \
     PLEXIAC_MEDIA_ROOT=/media \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
-    LP_NUM_THREADS=2
+    LP_NUM_THREADS=2 \
+    MESA_SHADER_CACHE_DIR=/tmp/mesa
 # mesa-vulkan-drivers gives FFmpeg's libplacebo filter a Vulkan device (Dolby Vision profile 5 colour). Only the software
 # driver is kept: the hardware ones are about 70 MB that a container without a graphics card cannot use. LP_NUM_THREADS
-# above holds that driver to two threads; left alone it starts one for every processor the host shows.
+# above holds that driver to two threads; left alone it starts one for every processor the host shows. It also keeps a
+# shader cache under HOME, which is /data and outside the cache limit, so MESA_SHADER_CACHE_DIR moves it to /tmp.
 # intel-media-va-driver (Intel) and mesa-va-drivers (AMD) let FFmpeg decode video on a graphics card through VA-API, when
 # compose.yaml passes one in; without one they are never loaded. The Intel package exists for x86 only.
 # tesseract-ocr with its English data is the picture-subtitle reader's text recognition; the page-direction data that
