@@ -23,7 +23,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "psutil>=6", "pip-audit>=2.7", "hypothesis>=6.100"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "ruff>=0.8", "psutil>=6", "pip-audit>=2.7", "hypothesis>=6.100", "pyright==1.1.414"]
 browser = ["playwright>=1.48", "axe-playwright-python>=0.1.10", "pytest-xdist>=3.6"]   # real-browser tests, see CONTRIBUTING.md
 
 [project.scripts]
@@ -51,6 +51,14 @@ ignore = ["E501", "RUF001", "RUF002", "RUF003"]  # typographic characters are ha
               "ASYNC109", "ASYNC110", "ASYNC221", "ASYNC230", "ASYNC240"]
 "bench/**" = ["S101", "S105", "S106", "S108", "S307", "S310", "S311", "S324", "S603", "S607", "S608",
               "ASYNC109", "ASYNC110", "ASYNC221", "ASYNC230", "ASYNC240"]
+
+[tool.pyright]
+include = ["src", "scripts"]
+extraPaths = ["src"]
+pythonVersion = "3.12"
+pythonPlatform = "Linux"
+typeCheckingMode = "basic"
+reportMissingImports = "error"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
