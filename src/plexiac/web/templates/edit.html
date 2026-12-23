@@ -102,11 +102,20 @@
     <div class="seg full" role="group" aria-labelledby="opt-file" data-opt="file">
       <button type="button" data-value="gif" aria-pressed="true">GIF</button><button type="button" data-value="video" aria-pressed="false">Video with sound</button>
     </div></div>
+  <div class="opt" data-only="gif" hidden><span id="opt-follow">Captions</span>
+    <div class="seg full" role="group" aria-labelledby="opt-follow" data-opt="follow">
+      <button type="button" data-value="one" aria-pressed="true">One</button><button type="button" data-value="each" aria-pressed="false">Each line</button>
+    </div></div>
   <div class="opt"><span id="opt-timing">Subtitle timing<output class="shift" id="shift" hidden></output></span>
     <div class="timing" role="group" aria-labelledby="opt-timing">
       <button class="btn" type="button" data-shift="-250">Earlier</button>
       <button class="btn quiet" type="button" data-shift="0">On time</button>
       <button class="btn" type="button" data-shift="250">Later</button>
+    </div></div>
+  <div class="opt"><span id="opt-bars">Black bars<output class="shift" id="bars" hidden></output></span>
+    <div class="timing" role="group" aria-labelledby="opt-bars">
+      <button class="btn" type="button" data-crop="detect">Detect again</button>
+      <button class="btn" type="button" data-crop="never">Never crop</button>
     </div></div>
   <p class="err" id="timing-error" role="status" hidden></p>
 </dialog>

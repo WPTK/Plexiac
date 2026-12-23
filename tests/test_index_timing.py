@@ -53,3 +53,13 @@ def test_seq_at_moves_with_the_offset(con, item):
     assert timing.seq_at(con, item, 3000, 500) == 0            # shown 500 ms later, so not yet
     assert timing.seq_at(con, item, 3000, None) == 1
     assert timing.seq_at(con, item, 3000, -500) == 1
+
+
+def test_cues_between_applies_the_offset_once(con, item):
+    """Cues are stored at 1000-2500, 3000-4500 and 5000-6500; the person sees them moved by the item's offset."""
+    assert timing.cues_between(con, item, 2000, 3500) == [(1000, 2500, "First line"), (3000, 4500, "Second line")]
+    assert timing.cues_between(con, item, 2500, 3000) == []                 # touching is not overlapping
+    con.execute("UPDATE item SET sub_offset_ms = 600 WHERE id = ?", (item,))
+    assert timing.cues_between(con, item, 2000, 3500) == [(1600, 3100, "First line")]   # shown 600 ms later, once
+    assert timing.cues_between(con, item, 2000, 3500, offset_ms=0)[0][0] == 1000         # an explicit offset wins
+    assert timing.cues_between(con, 999, 0, 10_000) == []
