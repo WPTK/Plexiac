@@ -24,11 +24,11 @@ const arrow = document.querySelector("[data-saved-item]") && document.querySelec
 if (arrow) {
   let from = null;
   try { from = new URL(document.referrer); } catch { /* none */ }
-  if (from?.origin === location.origin && from.pathname === arrow.pathname && history.length > 1 && history.state === null) {
+  if (from?.origin === location.origin && from.pathname === arrow.pathname && history.length > 1 && history.state === null && !location.hash) {
     history.replaceState({ fromSaved: true }, "");
   }
   arrow.addEventListener("click", (event) => {
-    if (!history.state?.fromSaved) return;
+    if (!history.state?.fromSaved || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     history.back();
   });
