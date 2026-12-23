@@ -51,6 +51,7 @@ async def site(tmp_path):
     app = create_app(cfg, crawler=FakeCrawler(), searcher_factory=lambda con: FakeSearcher([]),
                      plextv_transport=httpx.MockTransport(_refuse_plex), plex_transport=httpx.MockTransport(_refuse_plex))
     async with app.router.lifespan_context(app):
+        await app.state.renorm_task      # the one-time startup pass writes meta; tests compare the database
         item = _add_item(app.state.con, "Plain Title")
         hostile = _add_item(app.state.con, "<script>alert(7)</script>", show='"><img src=x onerror=alert(8)>')
         connection.save(app.state.con, "http://192.0.2.10:32400", SAVED_TOKEN, {"name": "<b>Box</b>"})
