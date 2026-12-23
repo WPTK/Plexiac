@@ -896,6 +896,9 @@ async def test_the_flush_tasks_are_created_at_start_up_and_forgotten_when_done(s
     turn_on(app.state.con)
     saved = _saved(app, cfg)
     await client.post(f"/api/saved/{saved}/link")
+    # The link's flush is over, though not yet forgotten, a moment before the post returns or after: a delete in that
+    # moment starts a second task. Wait for it, so that the delete's own task is the only one there can be.
+    await asyncio.gather(*app.state.link_tasks)
     await client.delete(f"/api/saved/{saved}")
     assert len(app.state.link_tasks) in (0, 1)
     await asyncio.gather(*app.state.link_tasks)
@@ -965,6 +968,11 @@ async def test_a_failing_flush_is_logged_once_without_the_name_or_the_secret(sit
     saved = _saved(app, cfg)
     await client.post(f"/api/saved/{saved}/link")
     (key,) = bucket.objects
+    # The start-up retry and the flush the link scheduled may not have run yet, or may still be running, when the post
+    # returns. A flush reads the transport when it first runs and goes round again for a later delete: with the bucket's
+    # it deletes the object (no failure is logged), with the one below it can fail twice. Both have to be over first.
+    await app.state.media_links_retry
+    await asyncio.gather(*app.state.link_tasks)
     def explode(request):
         raise RuntimeError(f"boom {key} {SECRET}")
     app.state.links_transport = httpx.MockTransport(explode)
