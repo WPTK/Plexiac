@@ -21,6 +21,8 @@ THUMBNAIL_MAX_HEIGHT = 240          # a still this small or smaller never waits 
                                     # strip builder list 240); it keeps its exact frame
 PLACEBO_TIMEOUT_FACTOR = 3          # the software Vulkan path is slow; give it longer before falling back
 
+NO_FRAME = "received no packets"     # FFmpeg 7: the encoder was given no frame
+
 
 @dataclass(frozen=True)
 class FrameResult:
@@ -97,11 +99,17 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                     args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=exact,
                                             tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
                                             no_tonemap=mode == "none", seek=seek)
-                    await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
+                    try:
+                        await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
+                    except FFmpegError as e:
+                        # A seek that decodes nothing: newer FFmpeg fails here, older exits 0 with no file.
+                        if not (chains.indexless(f) and NO_FRAME in e.stderr_tail):
+                            raise
+                        tails.append(e.stderr_tail)
                     if out.is_file():
                         break
                 if not out.is_file():
-                    log.warning("FFmpeg exited 0 and wrote no picture: %s ... %s",
+                    log.warning("FFmpeg wrote no picture: %s ... %s",
                                 " ".join(_redact(args)), (tails[-1] if tails else "").strip()[-300:])
             except FFmpegError:
                 if i < len(modes) - 1:

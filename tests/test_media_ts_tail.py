@@ -438,3 +438,29 @@ async def test_a_moment_before_a_late_picture_starts_is_not_a_jumping_clock(tmp_
         result = await frames.still(ctx, item, 4_400)
     assert "-copyts" in runs[0] and "timestamps" not in caplog.text
     assert _nearest(_picture(result.path), decoded) == 0
+
+
+@pytest.mark.parametrize("t", [29_000, 29_900])
+async def test_a_quick_seek_that_fails_for_want_of_a_frame_takes_the_exact_seek(tmp_path, ts_sources, t) -> None:
+    """FFmpeg 7.1 (the image's) does not exit 0 when a seek decodes nothing: the encoder gets no packet and it fails."""
+    class Strict(Runner):
+        async def run(self, args, **kwargs):
+            out = await super().run(args, **kwargs)
+            if args[-1].endswith(".jpg") and not Path(args[-1]).is_file():
+                raise FFmpegError(234, "Nothing was written into output file, because at least one of its streams received "
+                                       "no packets.", [])
+            return out
+    ctx, item = make_ctx(tmp_path, ts_sources["h264"], runner=Strict(workers=1))
+    assert (await frames.still(ctx, item, t, accurate=False)).height > 0
+
+
+async def test_a_transport_stream_with_no_frame_at_all_is_still_answered_no_picture(tmp_path, ts_sources) -> None:
+    class Empty(Runner):
+        async def run(self, args, **kwargs):
+            if args[-1].endswith(".jpg"):
+                raise FFmpegError(234, "at least one of its streams received no packets.", [])
+            return await super().run(args, **kwargs)
+    ctx, item = make_ctx(tmp_path, ts_sources["h264"], runner=Empty(workers=1))
+    with pytest.raises(FFmpegError) as raised:
+        await frames.still(ctx, item, 29_000, accurate=False)
+    assert raised.value.returncode == 0          # the route's "no_picture", not "source_unreadable"
