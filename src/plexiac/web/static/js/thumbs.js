@@ -20,11 +20,17 @@ const observer = "IntersectionObserver" in window
     for (const entry of entries) {
       if (!entry.isIntersecting) continue;
       observer.unobserve(entry.target);
-      queue.push(entry.target);
+      enqueue(entry.target);
     }
     pump();
   }, { rootMargin: "400px 0px" })
   : null;
+
+// A queued picture is on its way (app.css pulses its box); one the observer has not reached may never be asked for.
+function enqueue(img) {
+  img.dataset.due = "";
+  queue.push(img);
+}
 
 // Called whenever pictures arrive on or leave the page: nothing starts until the page has been quiet for SETTLE_MS.
 function unsettle() {
@@ -79,7 +85,7 @@ function scan(root) {
   images.push(...(root.querySelectorAll?.("img[data-src]") ?? []));
   if (images.length) unsettle();
   for (const img of images) {
-    if (observer) observer.observe(img); else { queue.push(img); pump(); }
+    if (observer) observer.observe(img); else { enqueue(img); pump(); }
   }
 }
 
