@@ -126,6 +126,20 @@ starts.
 
 Nothing else is needed. If the media or data folder does not exist, Docker creates an empty one, so check the spelling.
 
+### Hardware decoding (optional)
+
+On a Linux machine with an Intel or AMD graphics chip, Plexiac can use it to decode video for stills and clips. It
+takes work off the processor; do not expect pictures to appear much sooner. Nothing else changes: the filters and the
+encoding stay on the processor, and a file the chip cannot read is decoded on the processor as before. Docker Desktop
+on Windows or macOS cannot pass the chip to the container, so leave this off there.
+
+1. Check that the machine has it: `ls /dev/dri` lists a name such as `renderD128`.
+2. Find the number of the group that may use it: `getent group render` prints a line such as `render:x:993:`.
+3. In `compose.yaml`, remove the `#` in front of `devices:`, `group_add:` and the line under each, put your number in
+   place of `993` (and your name from step 1 if it differs), and run `docker compose up -d`.
+
+The Status page then says, under Details, what decodes video. To turn it off again, put the `#` back.
+
 ## 4. Start it
 
 In the setup folder (the one with `compose.yaml`):
@@ -347,6 +361,10 @@ Open **Status** from the menu. What you see:
 - **Search** and **Pictures and clips**: *Ready*, or *Warming up* for a short while after start.
 - **Picture cache**: how much of its size limit is used, and how many pictures are kept. **Clear cache** empties it
   (safe; pictures are cut again when needed).
+- **Decoding**: *Processor* on most machines. *Graphics card* when one was passed to the container
+  ([hardware decoding](#hardware-decoding-optional)) and passed a test at start. *Because the graphics card did not
+  work* means one was passed but the test failed, most often the group number; *kept failing* means it failed on three
+  pictures in a row and is left alone until Plexiac restarts.
 - **Dolby colour**: which path pictures and clips of Dolby Vision profile 5 files take. *Vulkan tone mapping* means
   the image has a software Vulkan device and the filter that handles these files runs. *Basic conversion, colours
   may be off* means it does not, so these pictures are made without tone mapping and are labelled approximate. This

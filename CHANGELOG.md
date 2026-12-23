@@ -17,6 +17,9 @@ plus a "Maintenance" section for upkeep that users do not see.
   - Closed captions: reads the captions hidden in the video of recordings that have no subtitle track.
   - Speech: transcribes titles that have no subtitles at all, with a small model that ships inside the image and
     runs on this machine. It is slow, loses speech under music, and some words will be wrong.
+- Optional hardware decoding on Linux with an Intel or AMD graphics chip: uncomment the device lines in the compose
+  file and stills and clips are decoded on it, with the processor taking over for anything it cannot read. It saves
+  processor time rather than waiting time. The image is larger by the two drivers.
 - The Status page says which colour path Dolby Vision profile 5 titles use.
 - Captions draw Arabic, Hebrew and monochrome emoji with real glyphs, in the right reading order.
 - Captions can use font files you put in a `fonts` folder inside the data folder, so Chinese, Japanese, Korean and

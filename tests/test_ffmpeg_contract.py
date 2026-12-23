@@ -91,6 +91,13 @@ def built_commands() -> list[tuple[str, list[str]]]:
         out.append(("clip", clip.webp_cmd(f, 3000, 4000, "/tmp/o.webp", **timed)))
         out.append(("clip", clip.gif_palette_cmd(f, 3000, 4000, "/tmp/p.png", **timed)))
         out.append(("clip", clip.gif_render_cmd(f, 3000, 4000, "/tmp/p.png", "/tmp/o.gif", **timed)))
+    for f in VARIANTS:                               # hardware decoding (VA-API)
+        hw = dict(shape=SHAPE, crop=None, hw="/dev/dri/renderD128")
+        out.append(("still", chains.still_cmd(f, 5000, "/tmp/o.jpg", height=720, crop=None, hw=hw["hw"])))
+        out.append(("clip", clip.mp4_cmd(f, 3000, 4000, "/tmp/o.mp4", **hw)))
+        out.append(("clip", clip.webp_cmd(f, 3000, 4000, "/tmp/o.webp", **hw)))
+        out.append(("clip", clip.gif_palette_cmd(f, 3000, 4000, "/tmp/p.png", **hw)))
+        out.append(("clip", clip.gif_render_cmd(f, 3000, 4000, "/tmp/p.png", "/tmp/o.gif", **hw)))
     return out
 
 
@@ -105,6 +112,7 @@ async def collect(spy: Spy) -> list[tuple[str, list[str]]]:
     for label, call in (
         ("crop", lambda: probe._sample(runner, facts(), 3)),
         ("selftest", lambda: selftest.dv5_placebo_usable(runner)),
+        ("selftest", lambda: selftest.hwaccel_device(runner, ["/dev/dri/renderD128"])),
         ("probe", lambda: runner.probe_json(["-show_streams", "-show_format", "-i", "/media/film.mkv"])),
     ):
         spy.commands.clear()

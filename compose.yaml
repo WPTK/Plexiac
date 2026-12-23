@@ -32,6 +32,14 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
 
+    # Optional, Linux with an Intel or AMD graphics chip only: decode video on it. Leave this out anywhere else, or the
+    # container will not start. See "Hardware decoding" in docs/install.md. Remove the # in front of the four lines,
+    # and put in the number that "getent group render" prints on this machine (the third field).
+    # devices:
+    #   - /dev/dri/renderD128:/dev/dri/renderD128
+    # group_add:
+    #   - "993"
+
     # Limits: a runaway job cannot take the whole machine.
     mem_limit: 2g
     cpus: 2.0
