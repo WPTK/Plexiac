@@ -68,7 +68,8 @@ def _renormalise(con: sqlite3.Connection, engine: Any, stop: Callable[[], bool],
             continue
         with transaction(con):
             locked = time.monotonic()
-            changed[0] += store.reindex_if_changed(con, engine, item_id, gap_ms=gap_ms)      # looks again under the lock
+            written = store.reindex_if_changed(con, engine, item_id, gap_ms=gap_ms)      # looks again under the lock
+        changed[0] += written       # counted once committed: a stop can abandon the commit itself
         held += time.monotonic() - locked
         if held >= HOLD_S:
             time.sleep(TURN_S)

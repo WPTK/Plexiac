@@ -32,6 +32,9 @@ DEFAULT_TARGET = "plexiac.subtitles.parse:parse"
 # container; the quadratic pattern costs about 15 minutes on 1 MB. 15 s is several times the slowest honest file, and short
 # enough that a corrupt one does not hold up the queue behind it for long.
 PARSE_LIMIT_S = 15.0
+# Added to that for every MiB of the file, so a big honest file on a slow processor is not stopped. The worst measured file
+# needs 0.4 s per MiB (and short records up to 1.5 s); the largest file gets 63 s.
+LIMIT_S_PER_MIB = 3.0
 START_LIMIT_S = 30.0          # a cold start imports the readers; it is allowed longer than one file
 WATCHDOG_SLACK_S = 5.0        # the process ends itself this long after a request's limit, if the server is gone
 
@@ -41,6 +44,10 @@ WATCHDOG_SLACK_S = 5.0        # the process ends itself this long after a reques
 # 24 MiB of short lines the cues no longer fit MAX_REPLY_BYTES.
 MAX_INPUT_BYTES = 16 * 2**20
 MAX_REPLY_BYTES = 16 * 2**20  # cues as JSON; the text of a file cannot grow much when cleaned
+# The reader's address space (Linux only, which is what the image runs). The input cap does not bound memory: a file of
+# very short records makes one object each. Measured at 16 MiB: MicroDVD 597 MiB, TTML 519, SRT 500, against 246 for
+# ordinary short ASS lines. A file that needs more fails its own title as too large, and the container keeps its memory.
+MAX_CHILD_BYTES = 512 * 2**20
 
 
 class SubtitleReadError(Exception):
@@ -111,12 +118,20 @@ def _forbid() -> None:
     sys.addaudithook(hook)
 
 
+def _limit_memory() -> None:
+    if sys.platform != "win32":
+        import resource
+        with contextlib.suppress(OSError, ValueError):     # a lower limit set from outside stays
+            resource.setrlimit(resource.RLIMIT_AS, (MAX_CHILD_BYTES, MAX_CHILD_BYTES))
+
+
 def serve(target: str) -> None:
     """The reader process: answer requests on the standard streams until the server closes them."""
     import faulthandler
     import importlib
     import tracemalloc
     out, inp = sys.stdout.buffer, sys.stdin.buffer
+    _limit_memory()
     sys.stdout = sys.stderr           # a stray print must not land in the answer stream
     try:
         module, _, name = target.partition(":")
@@ -138,12 +153,15 @@ def serve(target: str) -> None:
             faulthandler.dump_traceback_later(req["limit"] + WATCHDOG_SLACK_S, exit=True, file=sys.__stderr__)  # pyright: ignore[reportArgumentType] - None raises, which is suppressed
         reply: dict[str, Any] = {"status": "ok"}
         body = b""
+        cues = None
         if req["trace"]:
             tracemalloc.start()
         try:
             cues = reader(data, req["codec"], strip_sdh=req["strip_sdh"])
             body = json.dumps([[c.seq, c.start_ms, c.end_ms, c.text] for c in cues],
                               ensure_ascii=False).encode("utf-8", "surrogatepass")
+        except MemoryError:
+            reply = {"status": "memory"}
         except ValueError as e:
             reply = {"status": "value", "detail": str(e)[:200]}
         except Exception as e:
@@ -153,6 +171,7 @@ def serve(target: str) -> None:
             tracemalloc.stop()
         faulthandler.cancel_dump_traceback_later()
         _send(out, json.dumps(reply).encode(), body)
+        data = cues = body = None      # the process waits here for the next file: it keeps nothing of this one
 
 
 # --- the server's side --------------------------------------------------------------------------------------------------
@@ -180,7 +199,7 @@ class ParseWorker:
         for a file that is too large, took too long or broke the reader."""
         if len(data) > MAX_INPUT_BYTES:
             raise TooLarge
-        limit = self.limit_s if limit_s is None else limit_s
+        limit = self.limit_s + len(data) / 2**20 * LIMIT_S_PER_MIB if limit_s is None else limit_s
         with self._lock:
             proc = self._proc if self._proc is not None and self._proc.poll() is None else self._start()
             expired = threading.Event()
@@ -210,6 +229,9 @@ class ParseWorker:
         try:
             reply = json.loads(head)
             peak = reply.get("peak")
+            if reply["status"] == "memory":
+                self._discard(proc)
+                raise TooLarge
             if reply["status"] == "value":
                 raise ValueError(reply["detail"])
             if reply["status"] == "error":

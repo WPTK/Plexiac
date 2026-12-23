@@ -89,7 +89,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 - The server no longer keeps a database connection open for every worker thread it has retired. On a server left
   running, the count of open files and the memory in use grew with every burst of searches.
 - One damaged subtitle file can no longer freeze the whole server. Subtitle files are now read in a separate process
-  with a 15 second limit and a 16 MiB limit; a file over either fails its own job with a plain reason.
+  with limits on time, size (16 MiB) and memory; a file over any of them fails its own job with a plain reason.
 - A very long subtitle line that opens a bracket and never closes it is read in time that grows with its length, not
   with the square of it.
 - Long Chinese, Japanese and Korean captions wrap between characters instead of shrinking to the smallest size.
