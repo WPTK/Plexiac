@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import dataclasses
 import os
 import secrets
 import shutil
@@ -27,6 +28,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from plexiac.media.admission import captions_mb
 from plexiac.media.runner import MEDIA_FORMATS, PROTOCOLS, communicate_tail, ffmpeg_argv, spawn_low_priority
 
 if TYPE_CHECKING:
@@ -153,7 +155,6 @@ async def read_captions(deps: Any, path: Path, track: dict, opts: ReadOpts) -> b
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         raise CaptionsError("ffmpeg was not found on PATH")
-    deadline = time.monotonic() + opts.timeout_s
     folder = tempfile.mkdtemp(prefix="plexiac-cc-")         # private (owner only), never in or beside the media folder
     name = f"cc{secrets.token_hex(8)}"
     link = Path(folder) / name
@@ -163,8 +164,15 @@ async def read_captions(deps: Any, path: Path, track: dict, opts: ReadOpts) -> b
         except OSError as exc:
             raise CaptionsError(f"Could not open the file for reading captions: {exc.strerror or exc}") from exc
         while True:
-            now = opts.now()
-            out = await _run(build_command(ffmpeg, name, demuxer, now), folder, now, opts, deadline)
+            threads = opts.now().threads              # weighed and run with the same count
+
+            async def read(threads: int = threads) -> bytes | None:
+                now = dataclasses.replace(opts.now(), threads=threads)     # the rate is asked when the child starts
+                # each run has the whole limit: a wait for memory and a stopped run are not counted
+                return await _run(build_command(ffmpeg, name, demuxer, now), folder, now, opts,
+                                  time.monotonic() + opts.timeout_s)
+
+            out = await opts.beside(captions_mb(threads), read)
             if out is not None:
                 return merge_roll_up(out)
     finally:
