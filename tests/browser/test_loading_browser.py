@@ -243,13 +243,24 @@ def test_a_result_picture_that_is_slow_shows_the_waiting_tint(page_phone, wall_a
     page.goto(wall_app_url + "/search?q=you")
     wait_wall(page)
     first = page.locator("#wall img").first
-    page.wait_for_function("() => document.querySelector('#wall img').dataset.src !== undefined", timeout=LATE)
+    page.wait_for_function("() => document.querySelector('#wall img').dataset.due !== undefined", timeout=LATE)
     waiting = first.evaluate(BACKGROUND)
     assert first.evaluate("(i) => getComputedStyle(i).animationName") != "none"
     hold.release()
     page.wait_for_function("() => document.querySelector('#wall img').src.startsWith('blob:')", timeout=60_000)
     assert first.evaluate(BACKGROUND) != waiting
     assert first.evaluate("(i) => i.getAnimations().length") == 0
+
+
+def test_a_result_picture_that_was_never_asked_for_does_not_pulse(page_phone, wall_app_url):
+    """Pictures far below the screen are not fetched until scrolled to, so once those in reach have arrived nothing moves."""
+    page = page_phone
+    Hold(page, "**/api/frame*", open=True)
+    page.goto(wall_app_url + "/search?q=the")
+    wait_wall(page)
+    page.wait_for_function("() => document.querySelector('#wall img').src.startsWith('blob:')", timeout=LATE)
+    assert page.locator("#wall img[data-src]").count() > 0, "the wall must hold pictures too far down to be asked for"
+    page.wait_for_function("() => document.getAnimations().length === 0", timeout=LATE)
 
 
 def test_a_saved_thumbnail_that_fails_leaves_the_box_only(page_phone, saved_app_url):
@@ -315,6 +326,7 @@ def test_tiles_below_the_fold_are_not_marked_busy_and_keep_their_description(pag
     assert below > 0, "the wall must hold tiles well below the screen"
     assert page.evaluate("() => [...document.querySelectorAll('#wall .hit img')].some((i) => !i.complete)"), "some pictures have not started"
     assert page.locator("#wall .pic[aria-busy]").count() == 0
+    page.wait_for_function("() => document.getAnimations().length === 0", timeout=LATE)    # nor does it pulse for ever
     last = page.locator("#wall .hit").last
     alt = last.locator("img").get_attribute("alt")
     assert alt

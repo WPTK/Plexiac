@@ -110,14 +110,18 @@
   /* ---- waiting for a picture (one look for every picture box) ----
      A box with aria-busy="true" (set by script only), a Saved tile whose lazy picture has not arrived (data-waiting:
      never announced as busy, see whileLoading in ui.js), or a result picture not yet fetched, takes a tint a little lighter
-     than --pic and, after 400 ms, a slow low-contrast pulse of its background colour, so a quick load never shows it.
+     than --pic. Only a picture that is really on its way (a busy box, or a result picture thumbs.js has queued, data-due)
+     also gets, after 400 ms, a slow low-contrast pulse of its background colour, so a quick load never shows it: a
+     picture far below the screen may never be asked for, and would pulse for ever.
      The pulse is opt-in: under reduced motion the plain tint stays. The picture backdrop (--pic) is black in every
      theme, so the tint is it lightened toward the burned-caption white (--burn); the page text colour is near-black in
      light mode and would show nothing. Nothing here changes size or position. A picture that could not load
      (data-failed) in a picture box is hidden and leaves the box (a content image keeps its description); a result picture never given an address has no broken mark to hide. */
   :is([aria-busy="true"], [data-waiting]):is(figure.pic, .thumbs, .pan, .pic), .hit img[data-src]:not([data-failed]) {
     background-color: color-mix(in srgb, var(--pic) 82%, var(--burn));
-    @media (prefers-reduced-motion: no-preference) { animation: waiting 1.6s ease-in-out .4s infinite; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [aria-busy="true"]:is(figure.pic, .thumbs, .pan, .pic), .hit img[data-src][data-due]:not([data-failed]) { animation: waiting 1.6s ease-in-out .4s infinite; }
   }
   .hit .pic:is([aria-busy="true"], [data-waiting]) img { background: transparent; }   /* the box's tint shows through the unloaded picture */
   @keyframes waiting { 50% { background-color: color-mix(in srgb, var(--pic) 68%, var(--burn)); } }
