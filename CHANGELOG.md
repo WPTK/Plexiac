@@ -8,6 +8,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- Subtitles in other languages can be searched: choose them under Settings, Languages, which shows how many titles each
+  has. English alone stays the default. Press Read all again if older titles contain letters such as ø, ß or æ.
 - Settings has a new section, More ways to read, with three switches. All are off until you turn them on, and each
   reads one title at a time, slowly, after the plain subtitles are done:
   - Picture subtitles: reads English subtitles that are pictures (Blu-ray and DVD) with text recognition on this

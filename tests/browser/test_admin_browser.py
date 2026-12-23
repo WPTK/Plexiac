@@ -163,21 +163,22 @@ def test_settings_works_with_the_keyboard_alone(page_wide, app_url):
           return ring(own) || (a.matches('input[role=switch]') && (ring(track) || ring(getComputedStyle(a, '::before'))
                  || ring(getComputedStyle(a, '::after')) || ring(getComputedStyle(a, '::-webkit-slider-thumb')))); }""")
         assert shown, el
-    assert {"pace-gentle", "pace-normal", "pace-fast", "theme-amber", "theme-contrast"} <= seen
+    assert {"pace-gentle", "pace-normal", "pace-fast", "lang-summary", "theme-amber", "theme-contrast"} <= seen
 
 
 def test_settings_counts_and_words(page_phone, app_url):
     page = page_phone
     page.goto(app_url + "/settings")
     assert page.locator(".btn.main").count() == 0
-    assert page.locator("h2").count() == 7
+    assert page.locator("h2").count() == 8
+    assert page.locator("#sec-languages summary").bounding_box()["height"] >= 44
     assert len(THEMES) == page.locator(".sw").count() == 24
     for box in page.locator("button, a.btn").all():
         if box.is_visible():
             assert box.bounding_box()["height"] >= 44, box.inner_text()
     for row in page.locator("#sec-libraries label").all():            # the whole row is the switch's target
         assert row.bounding_box()["height"] >= 44, row.inner_text()
-    for sw in page.locator("input[role=switch]").all():
+    for sw in page.locator("input[role=switch]:visible").all():     # the languages are folded away
         b = sw.bounding_box()
         assert b["width"] >= 24 and b["height"] >= 16, b
     # no helper sentence under a control, except the one the owner asked for under each of the three optional readers
@@ -470,3 +471,17 @@ def test_choosing_a_reading_pace_saves_and_is_announced(page_wide, scratch_app_u
     expect(page.locator("#pace-gentle")).to_have_attribute("aria-pressed", "true")
     page.locator("#pace-normal").click()
     expect(page.locator("#pace-normal")).to_have_attribute("aria-pressed", "true")
+
+
+def test_a_language_is_chosen_and_the_list_stays_open(page_phone, scratch_app_url):
+    page = page_phone
+    page.goto(scratch_app_url + "/settings")
+    page.locator("#lang-summary").click()
+    for code in ("en", "es"):
+        assert page.locator(f"label[for=lang-{code}]").bounding_box()["height"] >= 44
+    page.locator("#lang-es").click()
+    expect(page.locator("#live")).to_have_text("Languages saved.")
+    expect(page.locator("#lang-es")).to_be_checked()
+    expect(page.locator("#lang-summary")).to_have_text("English, Spanish")
+    page.locator("#lang-es").click()
+    expect(page.locator("#lang-summary")).to_have_text("English")

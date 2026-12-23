@@ -13,6 +13,7 @@ DEFAULTS: dict[str, Any] = {
     "scene_gap_ms": 6000,              # a silence longer than this separates scenes; phrases cannot match across it
     "strip_sdh": False,                # remove sound descriptions and speaker labels when indexing
     "prefer_sdh": False,
+    "subtitle_languages": ["en"],       # read these, first one preferred (subtitles/langs.py)
     # search
     "near_distance": 12,               # "all words close together" fallback: how many tokens apart
     "rank_length_normalisation": 0.15, # BM25 b; low so long films are not penalised against short episodes
@@ -161,6 +162,11 @@ def validate(name: str, value: Any) -> Any:
         from plexiac.crawler.readers import readers_available
         if next(lane for lane, key in READER_SETTING.items() if key == name) not in readers_available():
             raise ValueError("This version cannot read titles this way yet.")
+    if name == "subtitle_languages":
+        from plexiac.subtitles.langs import CODES, in_order
+        if not value or not builtins.all(x in CODES for x in value):
+            raise ValueError("Choose a language.")
+        return list(in_order(value))
     if name == "path_mappings":
         ok = isinstance(value, list) and builtins.all(
             isinstance(m, list | tuple) and len(m) == 2 and builtins.all(isinstance(x, str) and x.strip() for x in m)

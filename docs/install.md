@@ -297,6 +297,15 @@ Subtitles that are *pictures* (the kind DVDs and Blu-rays use) are not text, so 
 read. They are counted and listed on the Status page, and they are read only if you switch on *Picture subtitles* below.
 See troubleshooting problem 4.
 
+**Settings, Languages** chooses which subtitle languages are read; English alone to begin with. A title with several of
+them is read in the first one in the list, English before the others, and one track per title is read. A title with none
+of them is listed as *Other language only*, with the languages it has. The number beside a language is the titles seen
+with it. Changing the choice starts a sync, which reads the titles it affects. Chinese and Japanese are searched
+character by character. Thai is not offered. *Picture subtitles* and *Speech* below understand English only.
+
+After updating from an earlier version, press **Read all again** on Status if older titles have letters such as ø, ß or
+æ, which were stored differently before.
+
 **Settings, More ways to read** has three switches for titles that have no usable subtitle track: *Picture subtitles*,
 *Closed captions* and *Speech*. All three are off, and each says in one sentence what it costs: it is slow, it uses the
 processor of this machine, and the text it makes can contain mistakes (speech is approximate). Nothing leaves the machine
@@ -361,7 +370,7 @@ the list and give it to a separate tool you run yourself (Bazarr is one well-kno
 1. Open **Status**, then the line for the state you want (*No subtitles*, *Picture subtitles only*, *Closed captions
    only*, *Other language only* or *Could not be read*). Choose **Save list**. You get a spreadsheet file with one row
    per title: the video's path below your media folder, the name its subtitle file should have (for example
-   `Films/Some Film (1999).en.srt`), the show, the title, the season and the episode.
+   `Films/Some Film (1999).en.srt`, with the code of your first chosen language), the show, the title, the season and the episode.
 2. Use the list as the scope for that tool. It writes each subtitle file into the same folder as the video, under the
    name in the *sidecar* column. Plex reads a file named like the video, then `.en`, then `.srt`.
 3. Ask Plex to scan the library, then choose **Sync now** on Status. Plexiac sees the new subtitle track and reads it.

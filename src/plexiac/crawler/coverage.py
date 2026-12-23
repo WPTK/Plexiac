@@ -3,8 +3,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import Counter
 from pathlib import Path
 from typing import Any
+
+from plexiac.subtitles.langs import canonical
 
 NO_SOURCE = "none"   # the key used for items with no subtitle source (sub_source is NULL)
 
@@ -28,6 +31,19 @@ def coverage(con: sqlite3.Connection) -> list[dict[str, Any]]:
                     "path_ok": None if lib["path_ok"] is None else bool(lib["path_ok"]),
                     "total": total, "states": states})
     return out
+
+
+def language_counts(con: sqlite3.Connection) -> dict[str, int]:
+    """Titles per subtitle language in the libraries that are turned on: the language of the track that was chosen,
+    or, for a title with none of the wanted ones, each language it has."""
+    counts: Counter[str] = Counter()
+    rows = con.execute("SELECT i.sub_detail FROM item i JOIN library l ON l.id = i.library_id "
+                       "WHERE i.gone = 0 AND l.enabled = 1 AND i.sub_detail IS NOT NULL")
+    for (raw,) in rows:
+        detail = json.loads(raw)
+        chosen = canonical((detail.get("track") or {}).get("language"))
+        counts.update([chosen] if chosen else detail.get("languages") or [])
+    return dict(counts)
 
 
 def bucket_items(con: sqlite3.Connection, library_id: int, sub_state: str, source: str | None = None, *,
@@ -55,7 +71,6 @@ def bucket_items(con: sqlite3.Connection, library_id: int, sub_state: str, sourc
 # ==== The list a separate subtitle downloader can use ===================================================================
 EXPORT_STATES = ("none", "bitmap", "captions", "foreign", "failed")
 EXPORT_HEADER = ("file", "sidecar", "show", "title", "season", "episode")
-SIDECAR_SUFFIX = ".en.srt"   # shortcut: English only, as the rest of the app reads; when the wanted language is a setting, use it here
 _FORMULA_START = ("=", "+", "-", "@", "\t", "\r")
 
 
@@ -70,11 +85,11 @@ def _relative(path: Path, roots: list[str]) -> str:
     return path.name
 
 
-def sidecar_name(file: str) -> str:
-    """The name a subtitle file next to `file` must have for Plex to serve it: the video's name, then `.en.srt`."""
+def sidecar_name(file: str, language: str) -> str:
+    """The name a subtitle file next to `file` must have for Plex to serve it: the video's name, then the language code and `.srt`."""
     head, _, name = file.rpartition("/")
     stem = name.rpartition(".")[0] or name
-    return f"{head}/{stem}{SIDECAR_SUFFIX}" if head else f"{stem}{SIDECAR_SUFFIX}"
+    return f"{head}/{stem}.{language}.srt" if head else f"{stem}.{language}.srt"
 
 
 def safe_cell(value: Any) -> Any:
@@ -91,6 +106,7 @@ def export_chunk(con: sqlite3.Connection, cfg: Any, state: str, library_id: int 
     from plexiac import settings
     from plexiac.plex import sync
     mappings = [tuple(m) for m in settings.get(con, "path_mappings")]
+    language = settings.get(con, "subtitle_languages")[0]
     roots = [str(r) for r in ([cfg.media_root] if getattr(cfg, "media_root", None) else [])] + [t for _, t in mappings]
     sql = ("SELECT i.id, i.title, i.show_title, i.season, i.episode, i.media FROM item i "
            "JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND i.sub_state = ? AND i.id > ?")
@@ -113,6 +129,6 @@ def export_chunk(con: sqlite3.Connection, cfg: Any, state: str, library_id: int 
         if local is None:
             continue
         file = _relative(local, roots)
-        rows.append(tuple(safe_cell(v) for v in (file, sidecar_name(file), r["show_title"], r["title"],
+        rows.append(tuple(safe_cell(v) for v in (file, sidecar_name(file, language), r["show_title"], r["title"],
                                                   r["season"], r["episode"])))
     return rows, last, more

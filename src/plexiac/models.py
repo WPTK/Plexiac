@@ -44,6 +44,7 @@ class TrackChoice:
     track: SubtitleTrack | None
     reason: str                      # one plain sentence, shown in the coverage report
     reader: Literal["ocr", "captions", "speech"] | None = None   # the optional reader that can make text for this title
+    languages: tuple[str, ...] = ()  # state foreign only: the languages there are (subtitles/langs.py codes)
 
 
 @dataclass

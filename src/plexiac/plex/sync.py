@@ -14,6 +14,7 @@ import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 
 from plexiac import settings
@@ -59,6 +60,8 @@ def _fingerprint(item: PlexItem, choice: TrackChoice) -> str:
     parts = [item.file, item.file_size, track, choice.state]
     if choice.reader:       # only a row a reader is set for: every other row keeps the fingerprint it had before readers
         parts.append(choice.reader)
+    if choice.languages:    # likewise: only a foreign row, so that it is decided once more and records them
+        parts.append(choice.languages)
     raw = json.dumps(parts)
     return hashlib.sha1(raw.encode()).hexdigest()
 
@@ -76,7 +79,8 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
     `subtitles.select.choose_track`; they are imported here, not at module load, and tests inject fakes.
     """
     if choose is None:
-        from plexiac.subtitles.select import choose_track as choose
+        from plexiac.subtitles.select import choose_track
+        choose = partial(choose_track, languages=settings.get(con, "subtitle_languages"))
     if remove is None:
         from plexiac.index.store import remove_item as remove
     lib = con.execute("SELECT plex_key, kind FROM library WHERE id = ?", (library_id,)).fetchone()
@@ -146,6 +150,8 @@ def _decide(con: sqlite3.Connection, item_id: int, item: PlexItem, choice: Track
     detail = {"state": choice.state, "reason": choice.reason, "track": asdict(choice.track) if choice.track else None}
     if choice.reader:
         detail["reader"] = choice.reader
+    if choice.languages:
+        detail["languages"] = choice.languages
     con.execute("UPDATE item SET sub_state = ?, sub_source = ?, sub_detail = ?, sub_fingerprint = ? WHERE id = ?",
                 ("pending" if lane and not choice.reader else choice.state, _sub_source(choice), json.dumps(detail),
                  fingerprint, item_id))

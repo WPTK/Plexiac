@@ -511,6 +511,7 @@ async def test_coverage_of_all_libraries_skips_a_library_that_is_turned_off(site
 
 async def test_settings_holds_six_things_each_with_its_current_value(site):
     from plexiac.plex import connection
+    from plexiac.subtitles.langs import NAMES
     from plexiac.web.themes import THEMES
     con = site.app.state.con
     add_library(con)
@@ -518,11 +519,11 @@ async def test_settings_holds_six_things_each_with_its_current_value(site):
     connection.save(con, "http://192.0.2.10:32400", SERVER, {"name": "My Server", "version": "1.2.3"})
     html = clean(await site.get("/settings"))
     page_ok(html)
-    for name in ("Plex", "Libraries", "Reading subtitles", "More ways to read", "Storage", "Look", "Web address"):
+    for name in ("Plex", "Libraries", "Reading subtitles", "Languages", "More ways to read", "Storage", "Look", "Web address"):
         assert f">{name}</h2>" in html
-    assert html.count("<h2") == 7
+    assert html.count("<h2") == 8
     assert "My Server" in html and ">Change</button>" in html
-    assert html.count('role="switch"') == 2 + 3 and html.count(" checked") == 2       # two libraries; the three readers are off
+    assert html.count('role="switch"') == 2 + len(NAMES) + 3 and html.count(" checked") == 3   # two libraries and English; readers off
     assert re.search(r'id="pace-normal"[^>]*aria-pressed="true"', html)
     assert re.search(r'id="size-5000"[^>]*aria-pressed="true"', html) and 'id="size-other"' not in html   # the default is the first choice
     assert re.search(r"<p[^>]*>When Saved is full, the oldest pieces are removed\.</p>", html)
@@ -542,7 +543,7 @@ async def test_every_control_on_settings_and_status_has_a_name(site):
     add_job_item(con, add_library(con, "Harbor Films"), "A", lane=None, state="pending")
     settings_html = (await site.get("/settings")).text
     assert re.search(r'<label for="slib-\d+"><span>Harbor Films</span>', settings_html)
-    assert settings_html.count('role="switch"') == settings_html.count('<label for="slib-') + settings_html.count('<label for="rd-')
+    assert settings_html.count('role="switch"') == settings_html.count('<label for="slib-') + settings_html.count('<label for="rd-') + settings_html.count('<label for="lang-')
     status_html = (await site.get("/status")).text
     assert re.search(r'<label class="field"><span class="vh">Find a title</span>\s*<input[^>]*id="find-q"', status_html)
     assert '<progress max=' in status_html and 'aria-label="Searchable"' in status_html
