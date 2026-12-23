@@ -324,7 +324,7 @@ def shutdown_answer_ok(answer: dict[str, Any]) -> bool:
 
 
 def tail_pictures_ok(answers: list[tuple[int, int, bytes]]) -> tuple[bool, str]:
-    """(t in ms, status, body) of a preview picture asked for in the last stretch of a transport stream: every one must be a
+    """(t in ms, status, body) of a picture asked for in the last stretch of a transport stream: every one must be a
     JPEG. A 502, or a 200 that is not a picture, is the seek that found no keyframe."""
     bad = [f"t={t}: {st}" if st != 200 else f"t={t}: not a JPEG" for t, st, body in answers if st != 200 or body[:2] != b"\xff\xd8"]
     return (bool(answers) and not bad), "; ".join(bad) or f"{len(answers)} pictures in the last 50 ms"
@@ -812,13 +812,15 @@ class Gate:
         self.ok("meme_renders", st == 200 and body[:2] == b"\xff\xd8", f"status {st}, {len(body)} bytes, {dt:.2f} s")
 
     def ts_tail(self) -> None:
-        """A preview picture in the last 50 ms of the transport-stream fixture is a picture (its seek has no index to aim at)."""
+        """A picture in the last 50 ms of the transport-stream fixture is a picture, as a preview and as an exact render
+        (neither seek has an index to aim at)."""
         item = self.item("interlaced_mpeg2.ts")
         end = int(self.files["interlaced_mpeg2.ts"]["duration"] * 1000)
         answers = []
-        for t in (end - 49, end - 19, end - 1):
-            st, _, body, _ = self.get(f"/api/frame?item={item}&t={t}&accurate=false")
-            answers.append((t, st, body))
+        for accurate in ("false", "true"):
+            for t in (end - 49, end - 19, end - 1):
+                st, _, body, _ = self.get(f"/api/frame?item={item}&t={t}&accurate={accurate}")
+                answers.append((t, st, body))
         self.ok("ts_tail_picture", *tail_pictures_ok(answers))
 
     def shapes(self) -> None:

@@ -99,7 +99,7 @@ def _graph(f: MediaFacts, shape: Shape, *, crop: str | None, tonemap: str, dv5_p
 
 def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list[str], *,
             hybrid: bool = True, device: list[str] | None = None,
-            keyframe_s: float | None = None) -> tuple[list[str], list[str]]:
+            seek: chains.TsSeek | None = None) -> tuple[list[str], list[str]]:
     """(arguments up to the last input, output-side seek arguments) so a hybrid seek's second `-ss` follows every input.
 
     The input carries `-t` (the decoder run-in, the clip and `INPUT_MARGIN_MS`), so no pass can read more than half
@@ -107,15 +107,16 @@ def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list
     leaves the fps filter the frames its last output frames repeat. The exact length is the output `-frames:v`, and
     for the palette a `trim` in the graph. The run-in is the part the output-side `-ss` discards.
 
-    A transport stream is the exception to the output side: `chains.seek_args` keeps its clock and the graph trims.
+    A transport stream is the exception to the output side: `chains.seek_args` keeps its clock and the graph trims
+    (unless that clock jumps).
     Its run-in is what lies between the seek and the start.
     """
-    if chains.indexless(f):
-        before, after = chains.seek_args(f, start_ms, keyframe_s=keyframe_s)
-        lead = start_ms + round(((f.start_s or 0) - f.origin_s) * 1000) - chains.input_seek_ms(f, keyframe_s)
-        run_in_ms = max(0, lead)
+    if chains.on_file_clock(f, seek):
+        before, after = chains.seek_args(f, start_ms, seek=seek)
+        run_in_ms = max(0, start_ms - chains.input_seek_ms(f, start_ms, seek.keyframe_s if seek else None))
     else:
-        before, after = chains.seek_args(f, start_ms) if hybrid else (["-ss", _secs(max(0, start_ms))], [])
+        before, after = (chains.seek_args(f, start_ms, seek=seek) if hybrid
+                         else (["-ss", _secs(max(0, start_ms))], []))
         run_in_ms = int(float(after[1]) * 1000) if after else 0
     return [*before, "-t", _secs(run_in_ms + dur_ms + INPUT_MARGIN_MS), *chains.input_threads(threads), *(device or []),
             "-i", f.path, *extra], after
@@ -149,14 +150,14 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
             tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False, caption_png: str | None = None,
             maxrate_kbps: int | None = None, no_tonemap: bool = False, sound: bool = False,
             audio_kbps: int = AUDIO_KBPS,
-            keyframe_s: float | None = None) -> list[str]:
+            seek: chains.TsSeek | None = None) -> list[str]:
     head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png),
-                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), keyframe_s=keyframe_s)
+                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), seek=seek)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap,
-                   start_at=chains.picture_time(f, start_ms))
+                   start_at=chains.picture_time(f, start_ms, seek))
     cmd = [*head, *after, "-filter_complex", graph, "-map", "[o]", *_sound_args(dur_ms, shape, audio_kbps, sound, after[1] if after else None,
-                                                        chains.picture_time(f, start_ms)),
+                                                        chains.picture_time(f, start_ms, seek)),
            "-sn", "-dn", "-frames:v", _frames(dur_ms, shape),
            "-c:v", "libx264", "-preset", "medium", "-crf", "23"]
     if maxrate_kbps:
@@ -167,12 +168,12 @@ def mp4_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape
 def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shape, crop: str | None,
              tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
              caption_png: str | None = None, no_tonemap: bool = False,
-            keyframe_s: float | None = None) -> list[str]:
+            seek: chains.TsSeek | None = None) -> list[str]:
     head, after = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png),
-                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), keyframe_s=keyframe_s)
+                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), seek=seek)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap,
-                   start_at=chains.picture_time(f, start_ms))
+                   start_at=chains.picture_time(f, start_ms, seek))
     return [*head, *after, "-filter_complex", graph, "-map", "[o]", "-an", "-sn", "-dn",
            "-frames:v", _frames(dur_ms, shape),
             "-c:v", "libwebp_anim", "-lossless", "0", "-quality", "60", "-loop", "0", *chains.output_threads(threads), "-y", out]
@@ -181,7 +182,7 @@ def webp_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out: str, *, shape: Shap
 def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, shape: Shape, crop: str | None,
                     tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
                     caption_png: str | None = None, no_tonemap: bool = False,
-            keyframe_s: float | None = None) -> list[str]:
+            seek: chains.TsSeek | None = None) -> list[str]:
     """Pass 1: one palette image, written to disk.
 
     Plain input seek, never the hybrid run-in: palettegen emits its single frame at the end of the stream with an
@@ -190,10 +191,10 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
     the clip's exact length is a `trim` in the graph, before `palettegen`; the input bound only has its margin.
     """
     head, _ = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png), hybrid=False,
-                    device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), keyframe_s=keyframe_s)
+                    device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), seek=seek)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap,
-                   start_at=chains.picture_time(f, start_ms))
+                   start_at=chains.picture_time(f, start_ms, seek))
     graph += f";[o]trim=duration={_secs(dur_ms)},palettegen=stats_mode=diff:max_colors={shape.colors}[p]"
     return [*head, "-filter_complex", graph, "-map", "[p]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
             "-frames:v", "1", "-update", "1", *chains.output_threads(threads), "-y", out_png]
@@ -202,13 +203,13 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
 def gif_render_cmd(f: MediaFacts, start_ms: int, dur_ms: int, palette: str, out: str, *, shape: Shape,
                    crop: str | None, tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
                    caption_png: str | None = None, no_tonemap: bool = False,
-            keyframe_s: float | None = None) -> list[str]:
+            seek: chains.TsSeek | None = None) -> list[str]:
     """Pass 2: the media and the palette file as two inputs (the caption is a third). Never a `split` graph."""
     head, after = _inputs(f, start_ms, dur_ms, threads, [*chains.input_threads(1), "-i", palette, *_caption_input(caption_png)],
-                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), keyframe_s=keyframe_s)
+                         device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap), seek=seek)
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=2 if caption_png else None, no_tonemap=no_tonemap,
-                   start_at=chains.picture_time(f, start_ms))
+                   start_at=chains.picture_time(f, start_ms, seek))
     graph += ";[o][1:v]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle[g]"
     return [*head, *after, "-filter_complex", graph, "-map", "[g]", "-an", "-sn", "-dn",
            "-frames:v", _frames(dur_ms, shape),
@@ -325,12 +326,12 @@ async def _encode_pictures(ctx: MediaContext, args: list[str], *, weight_mb: int
 
 async def _encode(ctx: MediaContext, plan: _Plan, fmt: str, work: Path, start_ms: int, dur_ms: int, shape: Shape,
                   caption_png: Path | None, mode: str, preset: Preset, sound: bool = False,
-                  keyframe_s: float | None = None) -> Path:
+                  seek: chains.TsSeek | None = None) -> Path:
     """One encode of `fmt` at `shape`; returns the file inside `work`."""
     f = plan.facts
     common = dict(shape=shape, crop=plan.crop, tonemap=plan.tonemap, threads=plan.threads,
                   dv5_placebo=mode == "placebo", no_tonemap=mode == "none",
-                  caption_png=str(caption_png) if caption_png else None, keyframe_s=keyframe_s)
+                  caption_png=str(caption_png) if caption_png else None, seek=seek)
     timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
     out = work / f"clip-{shape.width}x{shape.height}-{shape.fps}-{shape.colors}.{fmt}"
     weight = admission.estimate_mb(f, kind="clip", threads=plan.threads,
@@ -452,8 +453,8 @@ async def _render(ctx: MediaContext, plan: _Plan, key: str, fmt: str, preset: Pr
         modes = chains.render_modes(f.hdr, placebo)
         step = 0
         attempt = 0
-        keyframe_s = (await probe.keyframe_before(ctx.runner, f, start, timeout_s=plan.timeout_s)
-                      if chains.indexless(f) else None)
+        seek = (await probe.keyframe_before(ctx.runner, f, start, timeout_s=plan.timeout_s)
+                if chains.indexless(f) else None)
         while True:
             attempt += 1
             png = None
@@ -463,7 +464,7 @@ async def _render(ctx: MediaContext, plan: _Plan, key: str, fmt: str, preset: Pr
             while True:
                 try:
                     out = await _encode(ctx, plan, fmt, work, start, dur_ms, shape, png, modes[step], preset, sound,
-                                        keyframe_s)
+                                        seek)
                     break
                 except FFmpegError:
                     if step == len(modes) - 1:

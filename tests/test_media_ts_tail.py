@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import math
 import shutil
 import subprocess
 import sys
@@ -154,7 +155,7 @@ async def test_a_preview_away_from_the_tail_keeps_the_quick_seek(tmp_path, ts_so
     assert len(runs) == 1 and runs[0][:3] == ["-noaccurate_seek", "-ss", "15.000"]
     runs.clear()
     await frames.still(ctx, item, 29_000, accurate=False)
-    assert len(runs) == 2 and runs[1][:3] == ["-ss", "19.000", "-copyts"]   # empty, then the keyframe at 20 s
+    assert len(runs) == 2 and runs[1][:3] == ["-ss", "9.000", "-copyts"]    # empty, then a keyframe back from the last
 
 
 # --- exactness: a recording has sound, and FFmpeg's clock after a seek into it cannot be relied on -------------------
@@ -173,6 +174,19 @@ def _nearest(frame: bytes, frames_: list[bytes]) -> int:
     return min(range(len(frames_)), key=lambda i: sum(abs(a - b) for a, b in zip(frame, frames_[i], strict=True)))
 
 
+def _video_delay(path: Path) -> float:
+    """Seconds the picture starts after the file does."""
+    out = json.loads(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+                                     "stream=start_time:format=start_time", "-of", "json", str(path)],
+                                    check=True, capture_output=True).stdout)
+    return float(out["streams"][0]["start_time"]) - float(out["format"]["start_time"])
+
+
+def _wanted(t_ms: int, delay: float, fps: float) -> int:
+    """The first picture at or after `t_ms` of the file."""
+    return max(0, math.ceil((t_ms / 1000 - delay) * fps - 1e-3))
+
+
 @pytest.fixture(scope="module")
 def recordings(tmp_path_factory) -> dict[str, tuple[Path, list[bytes]]]:
     root = tmp_path_factory.mktemp("rec")
@@ -186,26 +200,27 @@ def recordings(tmp_path_factory) -> dict[str, tuple[Path, list[bytes]]]:
                     *sound, "-t", "20", "-vf", "interlace=scan=tff,format=yuv420p", "-c:v", "mpeg2video", "-flags",
                     "+ildct+ilme", "-b:v", "6M", "-g", "15", "-bf", "2", "-c:a", "mp2", "-f", "mpegts", str(mpeg2)],
                    check=True, capture_output=True)
-    return {"h264": (h264, _grey_frames(h264)), "mpeg2": (mpeg2, _grey_frames(mpeg2, "bwdif=mode=send_frame,"))}
+    return {"h264": (h264, _grey_frames(h264), _video_delay(h264)),
+            "mpeg2": (mpeg2, _grey_frames(mpeg2, "bwdif=mode=send_frame,"), _video_delay(mpeg2))}
 
 
 @pytest.mark.parametrize("name", ["h264", "mpeg2"])
 @pytest.mark.parametrize("t", [0, 5_000, 10_483, 19_900])
 async def test_an_accurate_still_of_a_recording_is_the_frame_asked_for(tmp_path, recordings, name, t) -> None:
-    source, decoded = recordings[name]
+    source, decoded, delay = recordings[name]
     ctx, item = make_ctx(tmp_path, source)
     result = await frames.still(ctx, item, t)
     got = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(result.path), "-vf", "scale=64:36,format=gray",
                           "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
-    wanted = -(-t * 30000 // 1_001_000)           # the first frame at or after t
-    assert _nearest(got, decoded) == wanted
+    assert _nearest(got, decoded) == _wanted(t, delay, 30000 / 1001)
 
 
 async def test_a_clip_of_a_recording_starts_at_the_frame_asked_for_and_keeps_its_sound(tmp_path, recordings) -> None:
-    source, decoded = recordings["h264"]
+    source, decoded, delay = recordings["h264"]
     ctx, item = make_ctx(tmp_path, source)
     result = await clip.render_clip(ctx, item, 10_483, 12_483, fmt="mp4", preset="full", sound=True)
-    assert _nearest(_grey_frames(result.path)[0], decoded) in (315, 316)    # 24 pictures a second from 29.97
+    first = _wanted(10_483, delay, 30000 / 1001)
+    assert _nearest(_grey_frames(result.path)[0], decoded) in (first, first + 1)    # 24 pictures a second from 29.97
     out = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,duration",
                                      "-of", "json", str(result.path)], check=True, capture_output=True).stdout)
     for stream in out["streams"]:
@@ -233,3 +248,127 @@ async def test_an_empty_clip_is_an_error_and_is_not_cached(tmp_path, ts_sources)
     con = ctx.connect()
     assert con.execute("SELECT count(*) FROM cache_entry WHERE kind = 'clip'").fetchone()[0] == 0
     con.close()
+
+
+def _ff(*args: str) -> None:
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", *args], check=True, capture_output=True)
+
+
+def _clip_ts(out: Path, *extra: str, seconds: int = 10, video: str = "testsrc2=size=320x180:rate=25",
+             codec: tuple[str, ...] = ("-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-pix_fmt", "yuv420p")) -> Path:
+    _ff("-f", "lavfi", "-i", video, "-f", "lavfi", "-i", "sine", "-t", str(seconds), *codec, "-c:a", "aac", *extra,
+        "-f", "mpegts", str(out))
+    return out
+
+
+def _picture(path: Path) -> bytes:
+    return subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-vf", "scale=64:36,format=gray",
+                           "-frames:v", "1", "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
+
+
+@pytest.fixture(scope="module")
+def late_picture(tmp_path_factory) -> tuple[Path, list[bytes], float]:
+    """Sound from the start, the picture a second later."""
+    path = tmp_path_factory.mktemp("late") / "late.ts"
+    _ff("-itsoffset", "1", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-f", "lavfi", "-i", "sine", "-t", "12",
+        "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-f", "mpegts", str(path))
+    return path, _grey_frames(path), _video_delay(path)
+
+
+@pytest.mark.parametrize("t", [500, 5_000, 8_200, None])
+async def test_a_picture_that_starts_after_the_sound_is_timed_from_the_start_of_the_file(tmp_path, late_picture, t) -> None:
+    source, decoded, delay = late_picture
+    assert delay > 0.9
+    ctx, item = make_ctx(tmp_path, source)
+    duration = (await facts_of(ctx, item)).duration_ms
+    t = duration - 1 if t is None else t
+    wanted = min(_wanted(min(t, duration - 81), delay, 25), len(decoded) - 1)
+    exact = await frames.still(ctx, item, t)
+    assert _nearest(_picture(exact.path), decoded) == wanted
+    preview = await frames.still(ctx, item, t, accurate=False)
+    assert abs(_nearest(_picture(preview.path), decoded) - wanted) <= 50            # the nearest keyframe
+
+
+async def test_a_clip_of_a_picture_that_starts_late_is_timed_the_same_way(tmp_path, late_picture) -> None:
+    source, decoded, delay = late_picture
+    ctx, item = make_ctx(tmp_path, source)
+    result = await clip.render_clip(ctx, item, 5_000, 6_000, fmt="mp4", preset="full")
+    first = _wanted(5_000, delay, 25)
+    assert _nearest(_grey_frames(result.path)[0], decoded) in (first, first + 1)
+
+
+@pytest.fixture(scope="module")
+def spliced(tmp_path_factory) -> dict[str, Path]:
+    """Two recordings joined byte for byte: the clock leaps forward, or back, at the join."""
+    root = tmp_path_factory.mktemp("spliced")
+    early = _clip_ts(root / "a.ts")
+    later = _clip_ts(root / "b.ts", "-output_ts_offset", "1000", video="testsrc=size=320x180:rate=25")
+    jump, back = root / "jump.ts", root / "back.ts"
+    jump.write_bytes(early.read_bytes() + later.read_bytes())
+    back.write_bytes(later.read_bytes() + early.read_bytes())
+    return {"a": early, "jump": jump, "back": back}
+
+
+@pytest.mark.parametrize("name,t", [("jump", 15_000), ("jump", 500_000), ("back", 15_000), ("back", 500_000)])
+async def test_a_stream_whose_clock_jumps_still_gives_a_picture(tmp_path, spliced, name, t) -> None:
+    ctx, item = make_ctx(tmp_path, spliced[name])
+    assert (await frames.still(ctx, item, t)).height > 0
+    runs: list[list[str]] = []
+    real = ctx.runner.run
+
+    async def record(args, **kwargs):
+        runs.append(args)
+        return await real(args, **kwargs)
+    ctx.runner.run = record
+    assert (await frames.still(ctx, item, t + 40)).height > 0
+    assert all("-copyts" not in args for args in runs)          # the file's clock cannot be addressed
+
+
+async def test_the_keyframe_lookup_reads_a_bounded_number_of_packets(tmp_path, spliced) -> None:
+    asked: list[list[str]] = []
+
+    class Recording(Runner):
+        async def probe_json(self, args, **kwargs):
+            asked.append(args)
+            data = await super().probe_json(args, **kwargs)
+            assert len(data.get("packets", [])) < 20_000
+            return data
+    ctx, item = make_ctx(tmp_path, spliced["jump"], runner=Recording(workers=1))
+    await frames.still(ctx, item, 500_000)
+    intervals = [a[a.index("-read_intervals") + 1] for a in asked if "-read_intervals" in a]
+    assert intervals and all("%+#" in i for i in intervals)
+
+
+async def test_an_intra_refresh_stream_is_decoded_from_a_full_period_back(tmp_path) -> None:
+    source = tmp_path / "ir.ts"
+    _ff("-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-t", "20", "-c:v", "libx264", "-preset", "ultrafast",
+        "-x264-params", "intra-refresh=1:keyint=75:min-keyint=75", "-pix_fmt", "yuv420p", "-f", "mpegts", str(source))
+    decoded = _grey_frames(source)
+    ctx, item = make_ctx(tmp_path, source)
+    result = await frames.still(ctx, item, 12_050)
+    assert _nearest(_picture(result.path), decoded) == _wanted(12_050, 0.0, 25)
+
+
+async def test_an_interlaced_mpeg2_stream_keeps_its_ten_second_run_in(tmp_path, ts_sources, recordings) -> None:
+    source, _, _ = recordings["mpeg2"]
+    runs: list[list[str]] = []
+
+    class Recording(Runner):
+        async def run(self, args, **kwargs):
+            runs.append(args)
+            return await super().run(args, **kwargs)
+    ctx, item = make_ctx(tmp_path, source, runner=Recording(workers=1))
+    await frames.still(ctx, item, 15_000)
+    assert float(runs[0][runs[0].index("-ss") + 1]) <= 5.0
+
+
+async def test_a_transport_stream_whose_video_has_no_start_time_still_renders(tmp_path, ts_sources) -> None:
+    class NoStart(Runner):
+        async def probe_json(self, args, **kwargs):
+            data = await super().probe_json(args, **kwargs)
+            for stream in data.get("streams", []):
+                stream.pop("start_time", None)
+            return data
+    ctx, item = make_ctx(tmp_path, ts_sources["h264"], runner=NoStart(workers=1))
+    assert (await frames.still(ctx, item, 15_000)).height > 0

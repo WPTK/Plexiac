@@ -575,6 +575,7 @@ def test_the_gate_asks_for_pictures_in_the_last_50_ms_of_the_transport_stream(ma
     monkeypatch.setattr(g, "get", get)
     g.ts_tail()
     assert g.c["ts_tail_picture"]["ok"] is True
-    assert [p.split("&t=")[1].split("&")[0] for p in asked] == ["2954", "2984", "3002"]
-    assert all("accurate=false" in p and "item=7" in p for p in asked)
+    assert [(p.split("&t=")[1].split("&")[0], p.split("accurate=")[1]) for p in asked] == [
+        (t, accurate) for accurate in ("false", "true") for t in ("2954", "2984", "3002")]
+    assert all("item=7" in p for p in asked)
     assert "ts_tail_picture" in gate.CHECKS

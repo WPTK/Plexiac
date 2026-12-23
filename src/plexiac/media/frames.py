@@ -83,8 +83,7 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
         # A transport stream is sought by its keyframes. A preview takes the quick seek first and pays for the lookup
         # only when that gave no picture.
         passes = [False, True] if chains.indexless(f) and not accurate else [accurate]
-        keyframe_s: float | None = None
-        looked = False
+        seek: chains.TsSeek | None = None
         for i, mode in enumerate(modes):
             out.unlink(missing_ok=True)
             timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
@@ -93,12 +92,11 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                                            placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
                 tails: list[str] = []
                 for exact in passes:
-                    if exact and chains.indexless(f) and not looked:
-                        keyframe_s = await probe.keyframe_before(ctx.runner, f, t_ms, timeout_s=plan.timeout_s)
-                        looked = True
+                    if exact and chains.indexless(f) and seek is None:
+                        seek = await probe.keyframe_before(ctx.runner, f, t_ms, timeout_s=plan.timeout_s)
                     args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=exact,
                                             tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
-                                            no_tonemap=mode == "none", keyframe_s=keyframe_s)
+                                            no_tonemap=mode == "none", seek=seek)
                     await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
                     if out.is_file():
                         break
