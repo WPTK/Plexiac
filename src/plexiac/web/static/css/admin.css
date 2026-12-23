@@ -25,7 +25,8 @@
   /* ---- the rest of Status, Settings and setup ---- */
   .plain .note { display: flex; margin: var(--space-2) 0 0; }
   .plain .note:empty { display: none; }
-  .plain .picks label > span:has(.dim) { display: flex; flex-direction: column; }
+  .plain .picks label > span:has(.dim) { display: flex; flex-direction: column; padding: var(--space-2) 0; }
+  .plain .picks label > span > .n { margin-left: 0; }     /* under the name, not pushed to the far side */
   .plain .find { margin: 0 0 var(--space-2); }
   .plain .facts.finds { margin: var(--space-2) 0 var(--space-4); }
   .plain .finds li { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
@@ -36,6 +37,8 @@
   .plain .dim, .plain .num.dim { color: var(--muted); }
   .plain .num { font-variant-numeric: tabular-nums; }
   .plain details[open] > summary { margin-bottom: var(--space-2); }
+  .plain summary .fold { flex: none; margin-left: auto; }
+  .plain details[open] > summary .fold { transform: rotate(180deg); }
   .plain details .acts { flex-wrap: wrap; margin: var(--space-3) 0 0; }
   .plain details h2 { margin-top: var(--space-5); }
   .plain .keys { display: grid; grid-template-columns: minmax(0, max-content) minmax(0, 1fr); gap: var(--space-2) var(--space-4);
