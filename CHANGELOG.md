@@ -8,6 +8,9 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- Subtitles in other languages can be searched: choose them under Settings, Languages, which shows how many titles each
+  has. English alone stays the default.
+  Titles already read are brought up to date by themselves at the first start.
 - A GIF or video can show each subtitle line while it is spoken (Options, Captions). One caption stays the default.
 - A title's black bars can be detected again, or never cropped, from Options in the editor.
 - Settings has a new section, More ways to read, with three switches. All are off until you turn them on, and each

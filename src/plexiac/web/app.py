@@ -75,6 +75,7 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         app.state.sync_library = sync_library or _default_sync_library
         app.state.sync = {"running": False, "error": None, "stats": None}
         app.state.sync_task = None
+        app.state.language_changes = 0
         app.state.rebuild = {"running": False, "done": 0, "total": 0, "error": None, "stop": False}
         app.state.rebuild_task = None
         # 4. the searcher: per-thread read connections, warmed up in the background
@@ -95,6 +96,19 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         warm_thread.start()
         crawler_task = None
         media_started = False
+        stopping = threading.Event()
+
+        def renormalise() -> None:      # once after an update that changed how words are stored
+            from plexiac.index import maintenance
+            try:
+                con = con_factory()
+                try:
+                    maintenance.renormalise(con, stop=stopping.is_set)
+                finally:
+                    con.close()
+            except Exception:
+                log.exception("Could not update the stored words; Status, Read all again does it too")
+        app.state.renorm_task = asyncio.create_task(asyncio.to_thread(renormalise))
         try:
             # 5. the media pipeline
             app.state.media_ready = False
@@ -110,6 +124,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         finally:
             app.state.media_ready = False
             app.state.rebuild["stop"] = True          # the rebuild stops at its next chunk; running it again finishes it
+            stopping.set()                            # likewise: the next start carries on
+            await app.state.renorm_task
             for task in (crawler_task, app.state.sync_task, app.state.rebuild_task):
                 if task is not None:
                     task.cancel()
