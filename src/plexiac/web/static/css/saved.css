@@ -3,6 +3,8 @@
 @layer components {
   /* ---- the grid ---- */
   .p-saved main > .note { margin: 0; padding: 0 var(--space-2); }   /* "Removed" lines up with the tiles' left edge */
+  /* on a phone the line sits close under the bar: the 44px box of .note (not a control) left a wide gap above the word */
+  @media (max-width: 699.98px) { .p-saved main > .note { display: block; min-height: 0; padding-bottom: var(--space-2); } }
   @media (min-width: 700px) { .p-saved main > .note { padding-inline: var(--space-4); } }
   /* The box is reserved before the thumbnail arrives, and stays when a piece has none. */
   :where(.p-saved .hit) .pic { aspect-ratio: 16 / 9; background: var(--pic); border-radius: 6px; }   /* :where: the waiting tint (app.css) wins */

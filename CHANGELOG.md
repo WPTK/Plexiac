@@ -59,6 +59,9 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- Result cards in one row now end their title row at the same height.
+- Saving a setting now shows "Saved." beside its heading, and removing a piece shows "Removed" above the Saved
+  wall, where before only a screen reader heard it. The Look section shows the new look instead.
 - Large and portrait MP4 clips now count their real memory use, so they no longer let more work run at once than the memory budget allows.
 - As a result, MP4 clips 640 or 720 wide made from 1080p video, landscape as well as portrait, can now wait in the queue behind other work instead of starting at once.
 - MP4 encoding now uses at most four threads, so a higher FFmpeg thread setting no longer makes it take more memory than planned.
