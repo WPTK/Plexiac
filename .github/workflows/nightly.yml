@@ -9,7 +9,7 @@ on:
     inputs:
       minutes:
         description: Soak length in minutes
-        default: "20"
+        default: "60"
       fuzz_seconds:
         description: Fuzz length in seconds
         default: "300"
@@ -25,7 +25,7 @@ jobs:
   soak:
     name: soak (2 GB, memory and open files)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v7.0.1
       - name: Build the image
@@ -63,7 +63,7 @@ jobs:
           test "$(docker inspect -f '{{.State.Health.Status}}' plexiac-soak)" = healthy
       - name: Soak
         env:
-          SOAK_MINUTES: ${{ inputs.minutes || '20' }}
+          SOAK_MINUTES: ${{ inputs.minutes || '60' }}
         run: |
           case "$SOAK_MINUTES" in ''|*[!0-9]*) echo "minutes must be a whole number"; exit 2 ;; esac
           python3 scripts/soak.py http://127.0.0.1:7590 plexiac-soak soak-out --minutes "$SOAK_MINUTES" --seed "$GITHUB_RUN_ID"
