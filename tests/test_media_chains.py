@@ -29,11 +29,11 @@ def facts(**changes) -> MediaFacts:
     ({}, 65_500, False, (["-noaccurate_seek", "-ss", "65.500"], [])),
     ({"interlaced": True}, 65_500, False, (["-noaccurate_seek", "-ss", "65.500"], [])),   # preview ignores hybrid
     ({}, -5, True, (["-ss", "0.000"], [])),
-    # a transport stream has no seek index: both paths aim ten seconds early, never at the time itself
-    ({"container": "mpegts"}, 65_500, False, (["-ss", "55.500"], ["-ss", "10.000"])),
+    # a transport stream has no seek index: an exact request aims ten seconds early; a preview keeps the quick seek
+    ({"container": "mpegts"}, 65_500, False, (["-noaccurate_seek", "-ss", "65.500"], [])),
     ({"container": "mpegts"}, 65_500, True, (["-ss", "55.500"], ["-ss", "10.000"])),
-    ({"container": "mpegts", "codec": "hevc"}, 599_999, False, (["-ss", "589.999"], ["-ss", "10.000"])),
-    ({"container": "mpegts"}, 4_000, False, (["-ss", "0.000"], ["-ss", "4.000"])),
+    ({"container": "mpegts", "codec": "hevc"}, 599_999, True, (["-ss", "589.999"], ["-ss", "10.000"])),
+    ({"container": "mpegts"}, 4_000, True, (["-ss", "0.000"], ["-ss", "4.000"])),
     # other containers keep their commands
     ({"container": "matroska,webm"}, 65_500, False, (["-noaccurate_seek", "-ss", "65.500"], [])),
     ({"container": "mov,mp4,m4a,3gp,3g2,mj2"}, 65_500, True, (["-ss", "65.500"], [])),
@@ -157,7 +157,7 @@ def test_from_start_reads_the_whole_file_and_drops_the_lead_in_after_the_input()
 
 
 def test_a_transport_stream_still_command_orders_threads_before_the_input_and_the_guard_pair_stays() -> None:
-    cmd = chains.still_cmd(facts(container="mpegts"), 65_500, "o.jpg", height=None, crop=None, accurate=False)
+    cmd = chains.still_cmd(facts(container="mpegts"), 65_500, "o.jpg", height=None, crop=None, accurate=True)
     i = cmd.index("-i")
     assert cmd[:4] == ["-ss", "55.500", "-threads", "4"] and cmd[i + 1] == "/media/x.mkv"
     assert cmd[i + 2:i + 4] == ["-ss", "10.000"] and "-noaccurate_seek" not in cmd

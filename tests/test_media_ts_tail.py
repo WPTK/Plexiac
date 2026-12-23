@@ -138,3 +138,20 @@ async def test_an_empty_render_of_another_container_is_not_repeated_from_the_sta
         await frames.still(ctx, item, 1000)
     assert caught.value.returncode == 0
     assert len(runs) == 1
+
+
+async def test_a_preview_away_from_the_tail_keeps_the_quick_seek(tmp_path, ts_sources) -> None:
+    """The run-in decodes up to ten seconds, far too slow for scrubbing a large picture: a preview pays it only when the
+    quick seek found no keyframe."""
+    runs: list[list[str]] = []
+
+    class Recording(Runner):
+        async def run(self, args, **kwargs):
+            runs.append(args)
+            return await super().run(args, **kwargs)
+    ctx, item = make_ctx(tmp_path, ts_sources["h264"], runner=Recording(workers=1))
+    await frames.still(ctx, item, 15_000, accurate=False)
+    assert len(runs) == 1 and runs[0][:3] == ["-noaccurate_seek", "-ss", "15.000"]
+    runs.clear()
+    await frames.still(ctx, item, 29_000, accurate=False)
+    assert len(runs) == 2 and runs[1][:2] == ["-ss", "19.000"]       # the empty quick seek, then the run-in

@@ -70,6 +70,16 @@ def _result(path: Path) -> FrameResult:
     return FrameResult(path, width, height, path.name.endswith(APPROX_SUFFIX))
 
 
+def _seeks(f: MediaFacts, accurate: bool) -> list[tuple[bool, bool]]:
+    """The (accurate, from_start) seeks to try for one still, cheapest first; each next one runs only when FFmpeg
+    exited 0 with no picture, which means the seek found no keyframe. Only a transport stream's seek can miss: any other
+    file with no picture fails at once, not after a second read of the whole file."""
+    if not chains.indexless(f):
+        return [(accurate, False)]
+    quick = [] if accurate else [(False, False)]
+    return [*quick, (True, False), (True, True)]
+
+
 async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: int, accurate: bool,
                    placebo: bool) -> Path:
     """The whole render for one cache key: runs once however many callers wait for it. Returns the cached file."""
@@ -87,17 +97,13 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                 weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
                                            placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
                 tails: list[str] = []
-                # Only a transport stream's seek can miss; any other file with no picture fails at once, not after a
-                # second read of the whole file.
-                for from_start in ((False, True) if chains.indexless(f) else (False,)):
-                    args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=accurate,
+                for exact, from_start in _seeks(f, accurate):
+                    args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=exact,
                                             tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
                                             no_tonemap=mode == "none", from_start=from_start)
                     await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
                     if out.is_file():
                         break
-                    # A transport stream, FFmpeg exited 0 with no picture: the seek found no keyframe. The same request
-                    # made the slow sure way (from the start of the file) is the answer, not a tolerance.
                 if not out.is_file():
                     log.warning("FFmpeg exited 0 and wrote no picture: %s ... %s",
                                 " ".join(_redact(args)), (tails[-1] if tails else "").strip()[-300:])

@@ -40,9 +40,11 @@ def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True, from_start: bo
     """Arguments to place before `-i` and after it. The one place that decides whether a seek before the input
     can be trusted for this file.
 
-    Transport streams, interlaced, MPEG-2 and VC-1 sources get a ten-second decoder run-in: the seek before the input
-    aims ten seconds early and the rest is decoded and dropped after it, so a transport stream's seek never aims at its
-    tail and a picture at `t_ms` is exact. Scrub previews of any other source take the nearest keyframe instead.
+    Exact requests of transport streams, interlaced, MPEG-2 and VC-1 sources get a ten-second decoder run-in: the seek
+    before the input aims ten seconds early and the rest is decoded and dropped after it, so a transport stream's seek
+    never aims at its tail or lands past the keyframe before `t_ms`. Scrub previews (`accurate=False`) take the nearest
+    keyframe instead; where that gives a transport stream no picture, the caller asks again with `accurate=True`
+    (frames.py).
     `from_start` reads from the start of the file and drops everything before `t_ms`: slow, and the same for every
     container; it answers a request whose seek found no keyframe.
     """
@@ -52,10 +54,10 @@ def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True, from_start: bo
     # shortcut: a transport stream whose keyframes are further apart than RUN_IN_MS can still land past the last one.
     # A still then repeats the request with from_start (frames.py); a clip does not and is empty or fails. Upgrade: the last keyframe time
     # from the probe, when a clip is asked for in the tail of such a file.
-    if indexless(f) or (accurate and (f.interlaced or f.codec in HYBRID_CODECS)):
-        return ["-ss", _seconds(max(0, t_ms - RUN_IN_MS))], ["-ss", _seconds(min(t_ms, RUN_IN_MS))]
     if not accurate:
         return ["-noaccurate_seek", "-ss", _seconds(t_ms)], []
+    if indexless(f) or f.interlaced or f.codec in HYBRID_CODECS:
+        return ["-ss", _seconds(max(0, t_ms - RUN_IN_MS))], ["-ss", _seconds(min(t_ms, RUN_IN_MS))]
     return ["-ss", _seconds(t_ms)], []
 
 
