@@ -964,6 +964,8 @@ async def test_a_failing_flush_is_logged_once_without_the_name_or_the_secret(sit
     turn_on(app.state.con)
     saved = _saved(app, cfg)
     await client.post(f"/api/saved/{saved}/link")
+    # the link schedules a flush of its own: let it end, or it may start late and fail as well, which logs a second line
+    await asyncio.gather(*app.state.link_tasks)
     (key,) = bucket.objects
     def explode(request):
         raise RuntimeError(f"boom {key} {SECRET}")
