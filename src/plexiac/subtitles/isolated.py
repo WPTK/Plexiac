@@ -222,7 +222,7 @@ class ParseWorker:
 
     def _start(self) -> subprocess.Popen:
         paths = json.dumps([p for p in sys.path if p])
-        proc = subprocess.Popen([sys.executable, "-P", "-B", "-c", _BOOT, paths, self.target], stdin=subprocess.PIPE,
+        proc = subprocess.Popen([sys.executable, "-P", "-B", "-c", _BOOT, paths, self.target], stdin=subprocess.PIPE,  # noqa: S603 - argument list built by our own code, no shell
                                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, close_fds=True)
         self._proc = proc
         self.last_pid = proc.pid

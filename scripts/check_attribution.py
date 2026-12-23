@@ -26,7 +26,7 @@ PATTERNS = [
 
 
 def git(*args: str) -> str:
-    return subprocess.run(["git", *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout
+    return subprocess.run(["git", *args], check=True, capture_output=True, text=True, encoding="utf-8", errors="replace").stdout  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
 
 
 def findings(label: str, text: str) -> list[str]:
