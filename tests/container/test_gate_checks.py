@@ -580,3 +580,31 @@ def test_the_gate_fails_an_image_whose_vulkan_self_test_never_passes(make_gate, 
     assert g.c["vulkan_tone_mapping_usable"]["ok"] is False
     assert "no usable Vulkan device" in g.c["vulkan_tone_mapping_usable"]["detail"]
     assert "vulkan_tone_mapping_usable" in gate.CHECKS              # so a run that never reached the check fails too
+
+
+# ---- a preview picture at the end of a transport stream ------------------------------------------------------------------
+
+def test_the_tail_check_fails_a_502_and_a_body_that_is_not_a_picture(gate):
+    jpg = b"\xff\xd8rest"
+    assert gate.tail_pictures_ok([(2954, 200, jpg), (3002, 200, jpg)])[0] is True
+    ok, detail = gate.tail_pictures_ok([(2954, 200, jpg), (2984, 502, b"{}")])
+    assert ok is False and "t=2984: 502" in detail
+    assert gate.tail_pictures_ok([(2984, 200, b"{}")])[0] is False
+    assert gate.tail_pictures_ok([])[0] is False                    # a run that asked for nothing is not a pass
+
+
+def test_the_gate_asks_for_pictures_in_the_last_50_ms_of_the_transport_stream(make_gate, gate, monkeypatch):
+    g = make_gate()
+    g.ids["interlaced_mpeg2.ts"] = 7
+    g.files = {"interlaced_mpeg2.ts": {"duration": 3.003}}
+    asked = []
+
+    def get(path, **kw):
+        asked.append(path)
+        return 200, {}, b"\xff\xd8x", 0.1
+    monkeypatch.setattr(g, "get", get)
+    g.ts_tail()
+    assert g.c["ts_tail_picture"]["ok"] is True
+    assert [p.split("&t=")[1].split("&")[0] for p in asked] == ["2954", "2984", "3002"]
+    assert all("accurate=false" in p and "item=7" in p for p in asked)
+    assert "ts_tail_picture" in gate.CHECKS

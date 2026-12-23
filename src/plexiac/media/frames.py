@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -11,9 +12,10 @@ from plexiac.media import admission, chains, knobs, probe
 from plexiac.media.cache import Pins
 from plexiac.media.context import MediaContext
 from plexiac.media.flight import together
-from plexiac.media.runner import FFmpegError
+from plexiac.media.runner import FFmpegError, _redact
 from plexiac.models import MediaFacts
 
+log = logging.getLogger("plexiac.frames")
 APPROX_SUFFIX = ".approx.jpg"       # the cached file's name records that the colours are approximate
 THUMBNAIL_MAX_HEIGHT = 240          # a still this small or smaller never waits for black-bar detection (search page 180,
                                     # strip builder list 240); it keeps its exact frame
@@ -80,21 +82,30 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
         modes = chains.render_modes(f.hdr, placebo)
         for i, mode in enumerate(modes):
             out.unlink(missing_ok=True)
-            args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=accurate,
-                                    tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
-                                    no_tonemap=mode == "none")
             timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
             try:
                 weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
                                            placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
-                await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout)
+                tails: list[str] = []
+                for from_start in (False, True):
+                    args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=accurate,
+                                            tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
+                                            no_tonemap=mode == "none", from_start=from_start)
+                    await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
+                    if out.is_file():
+                        break
+                    # FFmpeg exited 0 with no picture: the seek found no keyframe. The same request made the slow sure
+                    # way (from the start of the file) is the answer, not a tolerance.
+                if not out.is_file():
+                    log.warning("FFmpeg exited 0 and wrote no picture, also from the start of the file: %s ... %s",
+                                " ".join(_redact(args)), (tails[-1] if tails else "").strip()[-300:])
             except FFmpegError:
                 if i < len(modes) - 1:
                     continue            # any failure of a special path: retry with the next, plainer chain
                 raise
             break
         if not out.is_file():
-            raise FFmpegError(0, "FFmpeg wrote no frame", [])
+            raise FFmpegError(0, "FFmpeg wrote no picture", _redact(args))
         approximate = f.hdr == "DV5" and mode != "placebo"
         return await asyncio.to_thread(ctx.cache.put, key, "still" if accurate else "preview", out,
                                        APPROX_SUFFIX if approximate else ".jpg")

@@ -83,12 +83,20 @@ def facts_from_ffprobe(data: dict, *, path: str, fingerprint: str, fallback_dura
         sar=_ratio(video.get("sample_aspect_ratio"), 1.0),
         hdr=classify_hdr(video.get("color_transfer"), dv),
         fingerprint=fingerprint,
+        container=data.get("format", {}).get("format_name", ""),
     )
 
 
 def _fingerprint(path: Path) -> str:
     st = os.stat(path)
     return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+
+
+def _row_key(fingerprint: str) -> str:
+    """What the `probe.fingerprint` column holds: the file's fingerprint and the layout of `facts`. Raise the number when
+    `MediaFacts` changes. A row of another layout is probed again, by this version and by an older one after a roll back
+    (which cannot read a field it does not know)."""
+    return f"{fingerprint}/2"
 
 
 def _lookup(ctx: MediaContext, item_id: int) -> tuple[MediaFacts | None, Path, str, int]:
@@ -103,7 +111,7 @@ def _lookup(ctx: MediaContext, item_id: int) -> tuple[MediaFacts | None, Path, s
             raise FileNotFoundError(f"item {item_id} has no readable media file")
         fingerprint = _fingerprint(path)
         row = con.execute("SELECT fingerprint, facts FROM probe WHERE item_id = ?", (item_id,)).fetchone()
-        cached = MediaFacts(**json.loads(row["facts"])) if row is not None and row["fingerprint"] == fingerprint else None
+        cached = MediaFacts(**json.loads(row["facts"])) if row is not None and row["fingerprint"] == _row_key(fingerprint) else None
         return cached, path, fingerprint, item["duration_ms"]
     finally:
         con.close()
@@ -114,8 +122,10 @@ def _store(ctx: MediaContext, item_id: int, fingerprint: str, found: MediaFacts)
     try:
         con.execute("INSERT INTO probe(item_id, fingerprint, facts, crop, probed_at) VALUES (?, ?, ?, NULL, ?) "
                     "ON CONFLICT(item_id) DO UPDATE SET fingerprint = excluded.fingerprint, facts = excluded.facts, "
-                    "crop = NULL, probed_at = excluded.probed_at",
-                    (item_id, fingerprint, json.dumps(asdict(found)), int(time.time())))
+                    # the same file probed again for a new layout keeps the crop already detected for it
+                    "crop = CASE WHEN probe.fingerprint IN (excluded.fingerprint, ?) THEN probe.crop END, "
+                    "probed_at = excluded.probed_at",
+                    (item_id, _row_key(fingerprint), json.dumps(asdict(found)), int(time.time()), fingerprint))
     finally:
         con.close()
 
@@ -216,7 +226,7 @@ def _stored_crop(ctx: MediaContext, item_id: int, fingerprint: str) -> str | Non
     con = ctx.connect()
     try:
         row = con.execute("SELECT crop FROM probe WHERE item_id = ? AND fingerprint = ?",
-                          (item_id, fingerprint)).fetchone()
+                          (item_id, _row_key(fingerprint))).fetchone()
         return row["crop"] if row is not None else None
     finally:
         con.close()
@@ -226,7 +236,7 @@ def _save_crop(ctx: MediaContext, item_id: int, fingerprint: str, found: str | N
     con = ctx.connect()
     try:
         con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ?",
-                    (found or NO_CROP, item_id, fingerprint))
+                    (found or NO_CROP, item_id, _row_key(fingerprint)))
     finally:
         con.close()
 

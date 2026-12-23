@@ -106,7 +106,7 @@ def _inputs(f: MediaFacts, start_ms: int, dur_ms: int, threads: int, extra: list
     leaves the fps filter the frames its last output frames repeat. The exact length is the output `-frames:v`, and
     for the palette a `trim` in the graph. The run-in is the part the output-side `-ss` discards.
     """
-    before, after = chains.seek_args(f, start_ms) if hybrid else (["-ss", _secs(max(0, start_ms))], [])
+    before, after = chains.seek_args(f, start_ms) if hybrid or chains.indexless(f) else (["-ss", _secs(max(0, start_ms))], [])
     run_in_ms = int(float(after[1]) * 1000) if after else 0
     return [*before, "-t", _secs(run_in_ms + dur_ms + INPUT_MARGIN_MS), *chains.input_threads(threads), *(device or []),
             "-i", f.path, *extra], after
@@ -169,11 +169,13 @@ def gif_palette_cmd(f: MediaFacts, start_ms: int, dur_ms: int, out_png: str, *, 
     start do not matter for a palette. A filter that emits only at end of stream never sees an output-side limit, so
     the clip's exact length is a `trim` in the graph, before `palettegen`; the input bound only has its margin.
     """
-    head, _ = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png), hybrid=False,
+    head, run_in = _inputs(f, start_ms, dur_ms, threads, _caption_input(caption_png), hybrid=False,
                     device=chains.device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap))
     graph = _graph(f, shape, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                    caption_input=1 if caption_png else None, no_tonemap=no_tonemap)
-    graph += f";[o]trim=duration={_secs(dur_ms)},palettegen=stats_mode=diff:max_colors={shape.colors}[p]"
+    # A transport stream's seek still carries the run-in (`chains.seek_args`): the trim, not an output-side `-ss`, drops it.
+    skip = f"start={run_in[1]}:" if run_in else ""
+    graph += f";[o]trim={skip}duration={_secs(dur_ms)}{',setpts=PTS-STARTPTS' if run_in else ''},palettegen=stats_mode=diff:max_colors={shape.colors}[p]"
     return [*head, "-filter_complex", graph, "-map", "[p]", "-an", "-sn", "-dn", "-t", _secs(dur_ms),
             "-frames:v", "1", "-update", "1", *chains.output_threads(threads), "-y", out_png]
 

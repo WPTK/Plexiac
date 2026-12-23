@@ -30,17 +30,32 @@ def _seconds(ms: int) -> str:
     return f"{ms / 1000:.3f}"
 
 
-def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True) -> tuple[list[str], list[str]]:
-    """Arguments to place before `-i` and after it.
+def indexless(f: MediaFacts) -> bool:
+    """True for a transport stream: it has no seek index, so a seek before the input that aims at the end of the file
+    can land after the last keyframe, where the decoder makes no picture and FFmpeg still exits 0."""
+    return "mpegts" in f.container.split(",")
 
-    Interlaced, MPEG-2 and VC-1 sources get a ten-second decoder run-in so the frame at `t_ms` is exact.
-    Scrub previews take the nearest keyframe instead.
+
+def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True, from_start: bool = False) -> tuple[list[str], list[str]]:
+    """Arguments to place before `-i` and after it. The one place that decides whether a seek before the input
+    can be trusted for this file.
+
+    Transport streams, interlaced, MPEG-2 and VC-1 sources get a ten-second decoder run-in: the seek before the input
+    aims ten seconds early and the rest is decoded and dropped after it, so a transport stream's seek never aims at its
+    tail and a picture at `t_ms` is exact. Scrub previews of any other source take the nearest keyframe instead.
+    `from_start` reads from the start of the file and drops everything before `t_ms`: slow, and the same for every
+    container; it answers a request whose seek found no keyframe.
     """
     t_ms = max(0, t_ms)
+    if from_start:
+        return [], ["-ss", _seconds(t_ms)]
+    # shortcut: a transport stream whose keyframes are further apart than RUN_IN_MS can still land past the last one.
+    # A still then repeats the request with from_start (frames.py); a clip does not and is empty or fails. Upgrade: the last keyframe time
+    # from the probe, when a clip is asked for in the tail of such a file.
+    if indexless(f) or (accurate and (f.interlaced or f.codec in HYBRID_CODECS)):
+        return ["-ss", _seconds(max(0, t_ms - RUN_IN_MS))], ["-ss", _seconds(min(t_ms, RUN_IN_MS))]
     if not accurate:
         return ["-noaccurate_seek", "-ss", _seconds(t_ms)], []
-    if f.interlaced or f.codec in HYBRID_CODECS:
-        return ["-ss", _seconds(max(0, t_ms - RUN_IN_MS))], ["-ss", _seconds(min(t_ms, RUN_IN_MS))]
     return ["-ss", _seconds(t_ms)], []
 
 
@@ -96,9 +111,9 @@ def output_threads(n: int) -> list[str]:
 
 def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: str | None, accurate: bool = True,
               tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
-              no_tonemap: bool = False) -> list[str]:
+              no_tonemap: bool = False, from_start: bool = False) -> list[str]:
     """Arguments for one JPEG frame. The media path appears only after `-i`."""
-    before, after = seek_args(f, t_ms, accurate=accurate)
+    before, after = seek_args(f, t_ms, accurate=accurate, from_start=from_start)
     vf = video_filters(f, height=height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
                        no_tonemap=no_tonemap)
     return [*before, *input_threads(threads), *device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap),
