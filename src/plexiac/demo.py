@@ -169,7 +169,7 @@ def plan(episodes: int = 3, limit: int | None = None) -> list[Spec]:
 
 def dialogue(spec: Spec, seed: int = 7) -> list[Cue]:
     """40 to 80 invented lines in three or four scenes, with catch-phrases repeated inside the item."""
-    rng = random.Random(f"{seed}:{spec.show}:{spec.season}:{spec.episode}:{spec.title}")
+    rng = random.Random(f"{seed}:{spec.show}:{spec.season}:{spec.episode}:{spec.title}")  # noqa: S311 - seeded so the demo dialogue is repeatable, not for secrets
     n = rng.randint(40, 76)
     own = FLAVOUR.get(spec.show or spec.title, [])
     pool = rng.sample(COMMON, len(COMMON)) + own * 2
@@ -234,14 +234,14 @@ def _ffmpeg_args(spec: Spec, out: Path, seconds: int) -> list[str]:
 
 def _make_file(spec: Spec, folder: Path, seconds: int) -> None:
     out = folder / spec.file
-    result = subprocess.run(_ffmpeg_args(spec, out, seconds), capture_output=True, text=True)
+    result = subprocess.run(_ffmpeg_args(spec, out, seconds), capture_output=True, text=True)  # noqa: S603 - argument list built by our own code, no shell
     if result.returncode != 0 and spec.variant == "hdr10":
         # shortcut: FFmpeg builds without libx265 get a plain 8-bit file here; upgrade when CI needs an HDR file
         spec.variant, spec.hdr = None, "SDR"
         out.unlink(missing_ok=True)
         spec.file = Path(spec.file).with_suffix(".mp4").name
         out = folder / spec.file
-        result = subprocess.run(_ffmpeg_args(spec, out, seconds), capture_output=True, text=True)
+        result = subprocess.run(_ffmpeg_args(spec, out, seconds), capture_output=True, text=True)  # noqa: S603 - argument list built by our own code, no shell
     if result.returncode != 0:
         raise RuntimeError(f"FFmpeg could not make {spec.file}: {result.stderr.strip()[-300:]}")
     spec.media = {"container": out.suffix[1:] if out.suffix != ".mkv" else "mkv", "size": out.stat().st_size, "file": f"{PLEX_PREFIX}/{spec.file}",
@@ -258,7 +258,7 @@ def _make_file(spec: Spec, folder: Path, seconds: int) -> None:
 def _probe(path: Path) -> dict[str, Any]:
     """Duration, size and shape of a real file through ffprobe; empty when ffprobe is missing."""
     try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries",  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
                               "stream=codec_name,width,height,field_order:format=duration,format_name", "-of", "json", str(path)],
                              capture_output=True, text=True, timeout=60, check=True).stdout
         data = json.loads(out)
@@ -283,7 +283,7 @@ def _sidecar(video: Path) -> Path | None:
 def _keyframes(path: Path) -> list[float]:
     """Keyframe times of the first video stream, ascending; empty when ffprobe is missing."""
     try:
-        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries",
+        out = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-skip_frame", "nokey", "-show_entries",  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
                               "frame=pts_time", "-of", "csv=p=0", str(path)], capture_output=True, text=True, timeout=300, check=True).stdout
     except (OSError, subprocess.SubprocessError):
         return []
@@ -294,7 +294,7 @@ def _cut(video: Path, start: float, length: float, out: Path) -> None:
     """A stream copy of one range: no re-encode, so it takes a moment and the picture is untouched."""
     args = ["ffmpeg", "-v", "error", "-y", "-ss", f"{start:.3f}", "-i", str(video), "-t", f"{length:.3f}", "-map", "0:v:0", "-map", "0:a:0?",
             "-c", "copy", "-avoid_negative_ts", "make_zero", "-movflags", "+faststart", str(out)]
-    result = subprocess.run(args, capture_output=True, text=True)
+    result = subprocess.run(args, capture_output=True, text=True)  # noqa: S603 - argument list built by our own code, no shell
     if result.returncode != 0:
         raise RuntimeError(f"FFmpeg could not cut {out.name}: {result.stderr.strip()[-300:]}")
 

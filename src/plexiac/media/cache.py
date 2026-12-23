@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -13,6 +14,8 @@ import uuid
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+
+log = logging.getLogger(__name__)
 
 
 class Pins:
@@ -213,7 +216,7 @@ class DiskCache:
             if self.usage()["bytes"] > self.cap_bytes:
                 self.evict()
         except Exception:                       # a sweep is best effort; the next put or unpin tries again
-            pass
+            log.warning("cache sweep failed", exc_info=True)
 
     @contextmanager
     def pinned(self, *keys: str) -> Iterator[None]:
