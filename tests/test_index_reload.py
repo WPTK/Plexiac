@@ -11,6 +11,7 @@ from plexiac import db
 from plexiac.index import store
 from plexiac.index.facets import ItemFacets
 from plexiac.index.search import Searcher
+from plexiac.index.speller import Speller
 from plexiac.index.sqlite_engine import SqliteTextIndex
 from plexiac.web.threads import ThreadConnections
 from test_index_support import add_item, add_library, index, say
@@ -316,3 +317,135 @@ def test_a_match_made_before_a_swap_is_not_kept_after_it(rig, monkeypatch):
     assert not t.is_alive() and out[0].total_items == 3     # A, B and warm-up: what that search read
     rig.tick()
     assert rig.search().total_items == 4          # not the held search's stale match
+
+
+# The spelling index follows the same rule: after a vocabulary refresh the old one answers until the new one is ready.
+
+class SpellerLoads:
+    """Instruments `Speller.load`: the first load runs, later ones wait for `gate`."""
+
+    def __init__(self, monkeypatch):
+        self.calls, self.fail = 0, set()
+        self.entered, self.gate = threading.Event(), threading.Event()
+        self.threads = []
+        original = Speller.load
+
+        def load(cls, con, *args, **kwargs):
+            self.calls += 1
+            number = self.calls
+            self.threads.append(threading.current_thread())
+            if number > 1:
+                self.entered.set()
+                assert self.gate.wait(WAIT), "test never released the speller load"
+            if number in self.fail:
+                raise RuntimeError("load failed")
+            return original(con, *args, **kwargs)
+        monkeypatch.setattr(Speller, "load", classmethod(load))
+
+
+@pytest.fixture
+def loads(rig, monkeypatch):
+    held = SpellerLoads(monkeypatch)
+    yield held
+    held.gate.set()
+    rig.searcher.close()
+
+
+def words(rig, *lines):
+    """Two items with these lines (the speller ignores a word found in only one) and a vocabulary refresh."""
+    for n in range(2):
+        item_id = add_item(rig.con, rig.lib, f"{lines[0]} {n}")
+        index(rig.con, rig.engine, item_id, say(*lines))
+    store.refresh_vocab(rig.con, rig.engine)
+
+
+def ask(rig, text):
+    out = []
+    t = threading.Thread(target=lambda: out.append(rig.searcher.search(text, {})), daemon=True)
+    t.start()
+    t.join(2.0)
+    assert not t.is_alive(), "the search waited for the speller load"
+    return out[0]
+
+
+def test_search_after_a_vocabulary_refresh_does_not_wait_for_the_speller(rig, loads):
+    words(rig, "breakfast")
+    rig.searcher.warm()
+    assert loads.calls == 1 and loads.threads == [threading.current_thread()]       # startup still loads on the spot
+    words(rig, "lighthouse")
+    rig.tick()
+    try:
+        assert ask(rig, "breakfst").used_text == "breakfast"      # the old speller answers
+        assert loads.entered.wait(WAIT)
+        assert ask(rig, "lighthuse").mode == "none"               # it does not know the new word yet
+        assert loads.calls == 2                                   # one load at a time
+    finally:
+        loads.gate.set()
+    assert rig.searcher.wait_speller(WAIT)
+    assert ask(rig, "lighthuse").used_text == "lighthouse"        # the old speller's "none" was not kept
+    assert loads.calls == 2
+
+
+def test_a_correction_made_by_the_old_speller_is_not_kept_after_the_swap(rig, loads, monkeypatch):
+    words(rig, "breakfast")
+    rig.searcher.warm()
+    words(rig, "lighthouse")
+    rig.tick()
+    computed, release, first = threading.Event(), threading.Event(), [True]
+    original = Speller.suggest
+
+    def held(self, *args, **kwargs):
+        out = original(self, *args, **kwargs)
+        if first[0]:
+            first[0] = False
+            computed.set()
+            assert release.wait(WAIT), "the test never released the held search"
+        return out
+    monkeypatch.setattr(Speller, "suggest", held)
+    out = []
+    t = threading.Thread(target=lambda: out.append(rig.searcher.search("lighthuse", {})), daemon=True)
+    t.start()
+    try:
+        assert computed.wait(WAIT)                   # the old speller has answered: no suggestion
+        loads.gate.set()
+        assert rig.searcher.wait_speller(WAIT)       # swapped
+    finally:
+        loads.gate.set()
+        release.set()
+        t.join(WAIT)
+    assert out[0].mode == "none"
+    assert ask(rig, "lighthuse").used_text == "lighthouse"
+
+
+def test_a_failed_speller_load_keeps_the_old_one_and_is_retried_later(rig, loads):
+    words(rig, "breakfast")
+    rig.searcher.warm()
+    words(rig, "lighthouse")
+    loads.fail = {2}
+    loads.gate.set()
+    rig.tick()
+    assert ask(rig, "breakfst").used_text == "breakfast"
+    assert rig.searcher.wait_speller(WAIT) and loads.calls == 2
+    ask(rig, "breakfsat")
+    assert rig.searcher.wait_speller(WAIT) and loads.calls == 2       # not on every search
+    rig.tick()
+    ask(rig, "brekfast")
+    assert rig.searcher.wait_speller(WAIT) and loads.calls == 3
+    assert ask(rig, "lighthuse").used_text == "lighthouse"
+
+
+def test_an_empty_speller_is_reloaded_on_the_spot_and_close_stops_the_thread(rig, loads):
+    rig.searcher.warm()                              # before the first sync: an empty vocabulary
+    loads.gate.set()
+    words(rig, "breakfast")
+    rig.tick()
+    assert ask(rig, "breakfst").used_text == "breakfast"
+    words(rig, "lighthouse")
+    rig.tick()
+    ask(rig, "lighthuse")
+    assert rig.searcher.wait_speller(WAIT)
+    background = loads.threads[-1]
+    assert background.name == "speller-reload"
+    rig.searcher.close()
+    assert not background.is_alive()
+
