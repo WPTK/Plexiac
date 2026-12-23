@@ -77,6 +77,13 @@ class Searcher:
         self._epoch = 0                         # counts the times the cache was dropped (under _lock)
         self._speller: Speller | None = None
         self._speller_generation = -1
+        self._speller_swaps = 0                 # counts background replacements of the speller (under _lock)
+        self._speller_started = float("-inf")   # clock() when the latest background load was asked for
+        self._speller_loading = False           # one is queued or running (under _lock)
+        self._speller_idle = threading.Event()
+        self._speller_idle.set()
+        self._speller_wake = threading.Event()
+        self._speller_thread: threading.Thread | None = None
         self._reloading = False                 # a background facet reload is queued or running (under _lock)
         self._reload_idle = threading.Event()
         self._reload_idle.set()
@@ -175,6 +182,36 @@ class Searcher:
         """Wait until no background reload is queued or running; False on timeout."""
         return self._reload_idle.wait(timeout)
 
+    def _speller_loop(self) -> None:
+        """Like `_reload_loop`, for the speller. The vocabulary generation is read before the load, so a refresh
+        during the load is picked up by a later search."""
+        while True:
+            self._speller_wake.wait()
+            self._speller_wake.clear()    # before the check, so a wake from close() is never erased
+            if self._closing.is_set():
+                return
+            try:
+                con = self._connections()
+                generation = vocab_generation(con)
+                speller = Speller.load(con)
+            except Exception:
+                log.exception("Reloading the speller failed; the old one stays in use")
+            else:
+                with self._lock:
+                    self._speller, self._speller_generation = speller, generation
+                    # A cached "corrected", "near" or "none" may be the old speller's answer. Pinned matches are
+                    # words that were found, which no speller touches.
+                    self._speller_swaps += 1
+                    self._cache.clear()
+            finally:
+                with self._lock:
+                    self._speller_loading = False
+                    self._speller_idle.set()
+
+    def wait_speller(self, timeout: float) -> bool:
+        """Wait until no background speller load is queued or running; False on timeout."""
+        return self._speller_idle.wait(timeout)
+
     def _drop_matches(self) -> None:
         """Forget every cached match. Call with `_lock` held."""
         self._cache.clear()
@@ -197,20 +234,22 @@ class Searcher:
         return self._warm_idle.wait(timeout)
 
     def close(self) -> None:
-        """Stop the warm-up thread (before the read connections are closed)."""
+        """Stop the warm-up and speller threads (before the read connections are closed)."""
         self._closing.set()
         self._warm_wake.set()
-        thread = self._warm_thread
-        if thread is not None and thread is not threading.current_thread():
-            thread.join(10)
+        self._speller_wake.set()
+        for thread in (self._warm_thread, self._speller_thread):
+            if thread is not None and thread is not threading.current_thread():
+                thread.join(10)
         self._warm_idle.set()
+        self._speller_idle.set()
 
     def _warm_loop(self) -> None:
         while True:
             self._warm_wake.wait()
+            self._warm_wake.clear()    # before the check, so a wake from close() is never erased
             if self._closing.is_set():
                 return
-            self._warm_wake.clear()
             try:
                 self._warm_pass()
             except Exception:
@@ -279,8 +318,8 @@ class Searcher:
                     self._pinned[((term,), False, near_distance, vocab_gen, exact)] = match
 
     def _cached(self, key: tuple, compute: Callable[[], _Match]) -> _Match:
-        """The cached match for `key`, or a new one. A match is kept only when the cache was not dropped while it
-        was being computed (one made from the index as it was before a swap must not outlive the swap) and only when
+        """The cached match for `key`, or a new one. A match is kept only when the cache was not dropped and the
+        speller not replaced while it was being computed (one made from the index as it was before a swap must not outlive the swap) and only when
         it is complete (an answer cut short by a time limit belongs to that request, not to the next one)."""
         with self._lock:
             if key in self._pinned:
@@ -288,21 +327,36 @@ class Searcher:
             if key in self._cache:
                 self._cache.move_to_end(key)
                 return self._cache[key]
-            epoch = self._epoch
+            epoch, swaps = self._epoch, self._speller_swaps
         match = compute()
         with self._lock:
-            if epoch == self._epoch and not match.incomplete:
+            if epoch == self._epoch and swaps == self._speller_swaps and not match.incomplete:
                 self._cache[key] = match
                 if len(self._cache) > CACHE_SIZE:
                     self._cache.popitem(last=False)
         return match
 
     def _get_speller(self) -> Speller:
+        """The speller to answer with. As with the facets (see `_refresh`), the first one is loaded on the spot and
+        a vocabulary refresh after that starts one background load, at most every `index_refresh_s` seconds, while
+        the old speller keeps answering. It also loads on the spot with no connection factory, or when the old one is
+        empty."""
         with self._lock:
             generation = vocab_generation(self.con)
-            if self._speller is None or generation != self._speller_generation:
+            stale = generation != self._speller_generation
+            if self._speller is None or (stale and (self._connections is None or len(self._speller) == 0)):
                 self._speller = Speller.load(self.con)
                 self._speller_generation = generation
+            elif (stale and not self._speller_loading and not self._closing.is_set()
+                  and self._clock() - self._speller_started >= settings.get(self.con, "index_refresh_s")):
+                self._speller_started = self._clock()
+                self._speller_loading = True
+                self._speller_idle.clear()
+                if self._speller_thread is None or not self._speller_thread.is_alive():
+                    self._speller_thread = threading.Thread(target=self._speller_loop, name="speller-reload",
+                                                            daemon=True)
+                    self._speller_thread.start()
+                self._speller_wake.set()
             return self._speller
 
     def _resolve(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False,
