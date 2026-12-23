@@ -450,7 +450,7 @@ DONE_TEXT = {"started": "Reading started.", "paused": "Paused.", "resumed": "Rea
 FIND_LIMIT = 8
 
 
-def describe_indexer(crawler: dict[str, Any]) -> dict[str, str]:
+def describe_indexer(crawler: dict[str, Any]) -> dict[str, Any]:
     """Plain words for what the indexer is doing: a short title, and the reason when there is one."""
     state, reason = crawler.get("state", "unknown"), crawler.get("reason") or ""
     low = reason.lower()

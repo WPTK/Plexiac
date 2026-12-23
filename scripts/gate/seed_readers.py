@@ -73,7 +73,7 @@ def main() -> int:
                                   "'movie', 1, ?, 1)", (LIBRARY_KEY, json.dumps([demo.PLEX_PREFIX]))).lastrowid
         else:
             lib = row["id"]
-        asyncio.run(sync_library(con, StandIn([item_from(f, n) for n, f in enumerate(files)]), lib))
+        asyncio.run(sync_library(con, StandIn([item_from(f, n) for n, f in enumerate(files)]), lib))  # pyright: ignore[reportArgumentType] - a stand-in for Plex; lib is set either way
         connection.save(con, NOWHERE, "gate", {"name": "gate"})
         ids = {r["rating_key"]: r["id"] for r in con.execute("SELECT id, rating_key FROM item WHERE library_id = ?", (lib,))}
         jobs = {r["item_id"]: r["lane"] for r in con.execute("SELECT item_id, lane FROM job")}

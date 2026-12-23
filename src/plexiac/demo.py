@@ -21,7 +21,7 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from plexiac import db, settings
 from plexiac.config import Config
@@ -338,7 +338,7 @@ def _from_dir(source: Path, folder: Path | None = None) -> tuple[list[Spec], Pat
             notes = json.loads((source / name).read_text(encoding="utf-8"))
             break
     split = folder is not None and any(n.get("episodes") for n in notes.values())
-    if split:
+    if split and folder:
         folder.mkdir(parents=True, exist_ok=True)
     specs: list[Spec] = []
     for video in sorted(p for p in source.iterdir() if p.suffix.lower() in VIDEO_SUFFIXES):
@@ -350,8 +350,8 @@ def _from_dir(source: Path, folder: Path | None = None) -> tuple[list[Spec], Pat
         cues = parse(srt_file.read_bytes(), "srt")
         total_ms = int((probe.get("duration_s") or (cues[-1].end_ms / 1000 + 5 if cues else DURATION_S)) * 1000)
         ranges = note.get("episodes") or []
-        if not (split and ranges):
-            if split:
+        if folder is None or not (split and ranges):
+            if split and folder:
                 video = _place(video, folder)
             specs.append(_spec(len(specs), video, cues, note, probe, total_ms))
             continue
@@ -368,7 +368,7 @@ def _from_dir(source: Path, folder: Path | None = None) -> tuple[list[Spec], Pat
             specs.append(_spec(len(specs), out, part, ep_note, {**probe, **_probe(out)}, int((end - start) * 1000)))
     if not specs:
         raise SystemExit(f"No video files with a matching .srt were found in {source}.")
-    return specs, (folder if split else source)
+    return specs, (folder if split and folder else source)
 
 
 def build(data_dir: Path | str, *, episodes: int = 3, limit: int | None = None, from_dir: Path | str | None = None,
@@ -414,7 +414,7 @@ def _write(con: sqlite3.Connection, specs: list[Spec], folder: Path) -> None:
         for key, title, kind in (("demo-shows", "TV Shows", "show"), ("demo-films", "Films", "movie")):
             if any((s.kind == "episode") == (kind == "show") for s in specs):
                 libs[kind] = con.execute("INSERT INTO library(plex_key, title, kind, enabled, locations, path_ok, synced_at) VALUES (?, ?, ?, 1, ?, 1, ?)",
-                                         (key, title, kind, json.dumps([PLEX_PREFIX]), BASE_TIME + 3600)).lastrowid
+                                         (key, title, kind, json.dumps([PLEX_PREFIX]), BASE_TIME + 3600)).lastrowid or 0  # always set after an INSERT
         for s in specs:
             facets: dict[str, Any] = {"genre": s.genres, "actor": s.actors, "director": s.directors, "collection": s.collections}
             if s.studio:
@@ -429,7 +429,7 @@ def _write(con: sqlite3.Connection, specs: list[Spec], folder: Path) -> None:
                  BASE_TIME + s.index * 43200 if s.index % 3 == 0 else None, int(s.index % 3 == 0), json.dumps(facets, sort_keys=True),
                  "SD" if (s.media.get("height") or 0) < 720 else "720p", s.hdr, json.dumps(s.media, sort_keys=True),
                  json.dumps({"state": "api", "reason": "demo sidecar", "track": None}), fingerprint))
-            item_id = cur.lastrowid
+            item_id = cast(int, cur.lastrowid)  # set by the INSERT above
             index_item(con, engine, item_id, s.cues, gap_ms=gap)
         con.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                     ("setting:path_mappings", json.dumps([[PLEX_PREFIX, str(folder)]])))

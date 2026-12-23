@@ -42,7 +42,7 @@ def main() -> int:
     ap.add_argument("--range", help="commit range to check, for example origin/main..HEAD")
     args = ap.parse_args()
     for stream in (sys.stdout, sys.stderr):
-        stream.reconfigure(encoding="utf-8", errors="replace")
+        stream.reconfigure(encoding="utf-8", errors="replace")  # pyright: ignore[reportAttributeAccessIssue] - the standard streams are TextIOWrapper
     bad: list[str] = []
 
     for path in git("ls-files", "-z").split("\0"):

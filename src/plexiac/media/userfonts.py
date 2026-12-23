@@ -87,7 +87,7 @@ def faces() -> tuple[int, list[str]]:
             info = folder.lstat() if folder else None
         except OSError:
             info = None
-        if info is None or not stat.S_ISDIR(info.st_mode):    # missing, or a link to somewhere else
+        if folder is None or info is None or not stat.S_ISDIR(info.st_mode):    # missing, or a link to somewhere else
             if _faces:
                 _faces, _generation = {}, _generation + 1
             _seen = None

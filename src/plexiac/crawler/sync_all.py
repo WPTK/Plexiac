@@ -13,7 +13,7 @@ SyncLibrary = Callable[[sqlite3.Connection, Any, int], Awaitable[Any]]
 
 
 def _plain(stats: Any) -> Any:
-    return dataclasses.asdict(stats) if dataclasses.is_dataclass(stats) else stats
+    return dataclasses.asdict(stats) if dataclasses.is_dataclass(stats) and not isinstance(stats, type) else stats
 
 
 async def sync_libraries(con: sqlite3.Connection, client: Any, sync_library: SyncLibrary) -> dict[str, Any]:

@@ -15,7 +15,7 @@ from collections import deque
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 from plexiac import settings
 from plexiac.config import Config
@@ -153,7 +153,7 @@ class Crawler:
         self._cfg = cfg
         self._con_factory = con_factory
         self._client_factory = client_factory
-        self._deps = deps
+        self._deps = cast(Deps, deps)          # None only until run() fills it in, before any job
         self._backoff = backoff
         self._tick_s = tick_s
         self._con: sqlite3.Connection | None = None

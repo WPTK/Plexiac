@@ -64,7 +64,11 @@ async def web_address_page(request: Request) -> HTMLResponse:
 @router.post("/settings/web")
 async def web_address_save(request: Request) -> Response:
     raw = await request.form()
-    form = {key: (raw.get(key) if isinstance(raw.get(key), str) else "") for key in ("hosts", "proxies", "path")}
+    def text(key: str) -> str:                          # an uploaded file where words belong counts as nothing
+        value = raw.get(key)
+        return value if isinstance(value, str) else ""
+
+    form = {key: text(key) for key in ("hosts", "proxies", "path")}
     checks = {"hosts": lambda v: list(config.parse_allowed_hosts(v, strict=True)),
               "proxies": lambda v: list(config.parse_trusted_proxies(v, strict=True)),
               "path": config.normalise_root_path}
@@ -72,7 +76,7 @@ async def web_address_save(request: Request) -> Response:
     errors: dict[str, str] = {}
     sent = {name: field for name, field in LINK_FORM.items() if field in raw}     # a form without these leaves them alone
     for field in sent.values():
-        form[field] = raw.get(field) if isinstance(raw.get(field), str) else ""
+        form[field] = text(field)
     forget = raw.get("forget_secret") is not None
     for key, check in checks.items():
         if len(form[key]) > MAX_FIELD:

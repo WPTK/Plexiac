@@ -192,7 +192,7 @@ def save(out: Path, seed: int, n: int, data: bytes, hint: str | None, strip_sdh:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--seconds", type=float, default=300.0)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--max-inputs", type=int, default=None)
