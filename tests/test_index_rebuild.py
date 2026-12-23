@@ -16,6 +16,7 @@ from plexiac.crawler.worker import Crawler, Deps, open_connection
 from plexiac.index import maintenance, store
 from plexiac.index.sqlite_engine import SqliteTextIndex
 from plexiac.media import history
+from plexiac.models import READER_STATE
 from plexiac.plex.client import PlexClient
 from plexiac.plex.sync import sync_library
 from plexiac.web.app import create_app
@@ -24,6 +25,8 @@ from test_integration_m1 import FakeServer, until_idle
 
 # The states an item can be in (the schema's own list is checked below, so a new one fails this file).
 SUB_STATES = ("pending", "indexed", "none", "bitmap", "captions", "foreign", "failed")
+SOURCES = ("sidecar", "plex", "embedded", "ocr", "captions", "speech")
+LANES = ("api", "embedded", "ocr", "captions", "speech")
 JOB_STATES = ("pending", "running", "done", "failed")
 
 
@@ -76,6 +79,17 @@ def test_the_states_this_file_covers_are_every_state_the_schema_allows(con):
     assert allowed == set(SUB_STATES)
 
 
+def _allowed(con, table: str, column: str) -> set[str]:
+    sql = con.execute("SELECT sql FROM sqlite_master WHERE name = ?", (table,)).fetchone()[0]
+    return set(sql.split(f"{column} IN (")[1].split(")")[0].replace("'", "").replace(" ", "").split(","))
+
+
+def test_the_sources_and_lanes_this_file_covers_are_every_one_the_schema_allows(con):
+    """A fifth source or a sixth lane makes this fail, so the invariant tests below cannot silently miss one."""
+    assert _allowed(con, "item", "sub_source") == set(SOURCES)
+    assert _allowed(con, "job", "lane") == set(LANES)
+
+
 async def test_rebuild_keeps_search_results_and_saved_pictures(tmp_path, monkeypatch):
     cfg = Config(tmp_path, tmp_path, "127.0.0.1", 0)
     server = FakeServer()
@@ -108,7 +122,9 @@ async def test_rebuild_keeps_search_results_and_saved_pictures(tmp_path, monkeyp
     assert con.execute("SELECT count(*) FROM cue").fetchone()[0] == 0
     assert con.execute("SELECT count(*) FROM doc_docsize").fetchone()[0] == 0
     assert con.execute("SELECT count(*) FROM item WHERE sub_state = 'indexed'").fetchone()[0] == 0
-    assert con.execute("SELECT count(*) FROM job WHERE state = 'pending'").fetchone()[0] == 4
+    # four titles are read again; the one with no subtitle track waits for the speech reader, which is switched off
+    assert con.execute("SELECT count(*) FROM job WHERE state = 'pending' AND lane IN ('api', 'embedded')").fetchone()[0] == 4
+    assert con.execute("SELECT lane FROM job WHERE state = 'pending' AND lane NOT IN ('api', 'embedded')").fetchall()[0][0] == "speech"
     assert _owner_dump(con) == owner
     assert settings.get(con, "prefer_sdh") is True
 
@@ -185,7 +201,7 @@ def test_orphan_index_rows_are_removed(con):
 
 @pytest.mark.parametrize("state", SUB_STATES)
 @pytest.mark.parametrize("track", [True, False])
-@pytest.mark.parametrize("source", [None, "sidecar", "plex", "embedded"])
+@pytest.mark.parametrize("source", [None, *SOURCES])
 @pytest.mark.parametrize("job", [None, *JOB_STATES])
 @pytest.mark.parametrize("gone", [0, 1])
 def test_no_item_is_left_read_with_no_text_and_no_job(con, state, track, source, job, gone):
@@ -209,7 +225,12 @@ def test_no_item_is_left_read_with_no_text_and_no_job(con, state, track, source,
     if row["sub_state"] == "pending" and not row["gone"]:
         assert pending_job == 1 or row["sub_fingerprint"] is None       # a job reads it, or the next sync decides it
     if track and not gone and state in ("indexed", "none", "failed", "pending"):
+        if source in READER_STATE and state == "none":
+            return                  # a title the reader found nothing in (or one never decided for it) is not read again
         lane = con.execute("SELECT lane FROM job WHERE item_id = ?", (item,)).fetchone()[0]
+        if source in READER_STATE:          # text that a reader made is read by that reader again
+            assert (row["sub_state"], lane) == (READER_STATE[source], source) and pending_job == 1
+            return
         assert row["sub_state"] == "pending" and pending_job == 1
         assert lane == ("embedded" if job or source == "embedded" else "api")
     if state in ("bitmap", "captions", "foreign"):
@@ -230,3 +251,50 @@ def test_a_rebuild_keeps_an_inferred_reading_started_flag(con):
     con.execute("INSERT INTO job(item_id, lane, state, updated_at) VALUES (?, 'api', 'done', 1)", (item,))
     maintenance.rebuild_index(con)
     assert settings.reading_started(con) is True
+
+
+@pytest.mark.parametrize("gone", [0, 1])
+@pytest.mark.parametrize("reader", ["ocr", "captions", "speech"])
+def test_no_reader_item_is_left_read_with_no_text_and_no_job(con, reader, gone):
+    """Every state and every source of an item whose text comes from an optional reader, with every job it can have:
+    after a rebuild nothing is marked as read without text, and what was read, failed or was waiting is read again by
+    the reader's own lane, in the state the coverage report shows."""
+    from plexiac.models import READER_STATE
+    lib = add_library(con)
+    engine = SqliteTextIndex(con)
+    detail = json.dumps({"state": READER_STATE[reader], "reason": "why", "track": {"index": 3, "codec": "pgs"}, "reader": reader})
+    made = []
+    for state in SUB_STATES:
+        for source in (None, *SOURCES):
+            for job in (None, *JOB_STATES):
+                item = add_item(con, lib, f"{state}-{source}-{job}", sub_state=state, sub_source=source, sub_detail=detail,
+                                sub_fingerprint="fp", gone=gone)
+                if state == "indexed":
+                    with db.transaction(con):
+                        index(con, engine, item, say("some words"))
+                if job:
+                    con.execute("INSERT INTO job(item_id, lane, state, updated_at) VALUES (?, ?, ?, 1)", (item, reader, job))
+                made.append((item, state, job))
+    before = {i: tuple(con.execute("SELECT lane, state FROM job WHERE item_id = ?", (i,)).fetchone() or ()) for i, _, _ in made}
+    maintenance.rebuild_index(con)
+    for item, state, job in made:
+        row = con.execute("SELECT sub_state, sub_fingerprint, n_cues, sub_detail FROM item WHERE id = ?", (item,)).fetchone()
+        now = con.execute("SELECT lane, state FROM job WHERE item_id = ?", (item,)).fetchone()
+        label = (state, job, gone)
+        assert row["n_cues"] == 0 and (gone or row["sub_state"] != "indexed"), label
+        if gone:
+            assert tuple(now or ()) == before[item], label          # a title that is gone is left as it was
+        elif state in ("indexed", "failed", "pending"):
+            assert (row["sub_state"], tuple(now)) == (READER_STATE[reader], (reader, "pending")), label
+            assert json.loads(row["sub_detail"])["state"] == READER_STATE[reader] and json.loads(row["sub_detail"])["reader"] == reader
+        else:       # waiting for the reader, or found empty by it: neither is read again by a rebuild
+            assert row["sub_state"] == state and tuple(now or ()) == before[item], label
+
+
+def test_a_title_the_reader_found_nothing_in_is_not_read_again(con):
+    lib = add_library(con)
+    detail = json.dumps({"state": "bitmap", "reason": "Read the pictures and found no text.", "track": {"index": 3}, "reader": "ocr"})
+    item = add_item(con, lib, "Empty", sub_state="bitmap", sub_detail=detail)
+    con.execute("INSERT INTO job(item_id, lane, state, updated_at) VALUES (?, 'ocr', 'done', 1)", (item,))
+    assert maintenance.rebuild_index(con)["queued"] == 0
+    assert con.execute("SELECT state FROM job WHERE item_id = ?", (item,)).fetchone()[0] == "done"

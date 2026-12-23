@@ -144,6 +144,21 @@ async def test_start_names_the_reading_progress_while_titles_wait(site):
     assert numbers and int(numbers.group(2).replace(",", "")) >= int(numbers.group(1).replace(",", ""))
 
 
+async def test_a_title_waiting_for_a_switched_off_reader_does_not_make_a_finished_library_look_unfinished(site, monkeypatch):
+    from plexiac import settings
+    from plexiac.crawler import readers
+    con = site.app.state.con
+    assert "Still reading subtitles" not in (await site.get("/")).text
+    item = con.execute("SELECT id FROM item LIMIT 1").fetchone()[0]
+    con.execute("UPDATE job SET lane = 'speech', state = 'pending' WHERE item_id = ?", (item,))
+    con.commit()
+    assert "Still reading subtitles" not in (await site.get("/")).text            # the reader is off: the job waits
+    monkeypatch.setitem(readers.READERS, "speech", readers.read_embedded)
+    settings.set(con, "read_speech", True)
+    con.commit()
+    assert "Still reading subtitles" in (await site.get("/")).text                # switched on, it is work to do
+
+
 async def test_start_names_the_reading_progress_when_nothing_is_read_yet(site):
     con = site.app.state.con
     site.app.state.crawler.pause()

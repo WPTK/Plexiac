@@ -194,7 +194,7 @@ class RecordingRunner(Runner):
 
 @pytest.mark.parametrize("fmt", ["mp4", "webp", "gif"])
 async def test_no_caption_word_is_in_any_argument_the_runner_gets(tmp_path, sources, fmt) -> None:
-    """Invariant I19: words reach FFmpeg only as pixels. Every argument of every call, filter graph and file names
+    """Invariant I20: words reach FFmpeg only as pixels. Every argument of every call, filter graph and file names
     included, is searched, for lines and for static boxes."""
     if shutil.which("ffmpeg") is None:
         pytest.skip("ffmpeg is not installed")

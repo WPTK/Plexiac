@@ -10,6 +10,13 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 - A GIF or video can show each subtitle line while it is spoken (Options, Captions). One caption stays the default.
 - A title's black bars can be detected again, or never cropped, from Options in the editor.
+- Settings has a new section, More ways to read, with three switches. All are off until you turn them on, and each
+  reads one title at a time, slowly, after the plain subtitles are done:
+  - Picture subtitles: reads English subtitles that are pictures (Blu-ray and DVD) with text recognition on this
+    machine, so those titles become searchable. Expect a few wrong letters.
+  - Closed captions: reads the captions hidden in the video of recordings that have no subtitle track.
+  - Speech: transcribes titles that have no subtitles at all, with a small model that ships inside the image and
+    runs on this machine. It is slow, loses speech under music, and some words will be wrong.
 - The Status page says which colour path Dolby Vision profile 5 titles use.
 - Captions draw Arabic, Hebrew and monochrome emoji with real glyphs, in the right reading order.
 - Captions can use font files you put in a `fonts` folder inside the data folder, so Chinese, Japanese, Korean and
@@ -29,6 +36,14 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
+- The database moves to version 4 on first start. Going back to an older version afterwards means restoring the
+  backup taken before the update.
+- The image is about 150 MB larger: it now carries Tesseract with English data (picture subtitles) and the speech
+  program with its model. Both are built in or installed when the image is made; nothing is downloaded when
+  Plexiac runs.
+- A rebuild sends titles whose text came from one of the optional readers back to that reader, and does not repeat
+  a read that found nothing.
+- The Status page names both titles when a plain subtitle job and a reader job run together.
 - Dolby Vision profile 5 pictures and clips go through FFmpeg's Vulkan tone-mapping filter. The image now carries a
   software Vulkan device for it (about 12 MB). Where no device works, the earlier conversion is used as before.
 - Typing a search no longer reads a word's whole list of items to check spelling; the count comes from the stored
@@ -41,6 +56,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- The Start page no longer says reading is unfinished because titles wait for a reader that is switched off.
 - A search repeated just after items were removed or changed no longer answers from the previous result while the index reloads.
 - The GIF editor no longer replaces "Making GIF" or "Cancelled" with a late length announcement for screen readers.
 - Going Back while a search is still loading no longer flashes "Could not reach the server" in Safari.
@@ -72,6 +88,10 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Maintenance
 
+- The three new readers are tested against the real programs inside the built image: Tesseract on a hand-made
+  Blu-ray picture subtitle track, FFmpeg on generated closed captions, and the speech program on a short recording.
+  The container gate also runs each reader through the app inside the 2 GB container and checks the text it read,
+  the search hit, its temporary folders and its memory.
 - The manual browser pass is now eleven browser tests that run at phone and wide size in both engines and write a
   report with pictures. The review rules are written down in CONTRIBUTING.
 - One script, `scripts/release_gate.py`, collects every release check into one report and refuses to call a release
