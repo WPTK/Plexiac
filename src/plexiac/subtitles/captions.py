@@ -27,6 +27,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from plexiac.media.admission import captions_mb
 from plexiac.media.runner import MEDIA_FORMATS, PROTOCOLS, communicate_tail, ffmpeg_argv, spawn_low_priority
 
 if TYPE_CHECKING:
@@ -163,8 +164,11 @@ async def read_captions(deps: Any, path: Path, track: dict, opts: ReadOpts) -> b
         except OSError as exc:
             raise CaptionsError(f"Could not open the file for reading captions: {exc.strerror or exc}") from exc
         while True:
-            now = opts.now()
-            out = await _run(build_command(ffmpeg, name, demuxer, now), folder, now, opts, deadline)
+            async def read() -> bytes | None:       # the pace is asked when the child starts, after any wait
+                now = opts.now()
+                return await _run(build_command(ffmpeg, name, demuxer, now), folder, now, opts, deadline)
+
+            out = await opts.room.beside(captions_mb(opts.now().threads), read, deadline - time.monotonic())
             if out is not None:
                 return merge_roll_up(out)
     finally:

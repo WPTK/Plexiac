@@ -9,10 +9,11 @@ each, by the steps that build them.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from plexiac.media.admission import DEFAULT_BUDGET_MB, Admission
 from plexiac.models import READER_SETTING
 from plexiac.subtitles.captions import read_captions
 from plexiac.subtitles.ocr import read_pictures
@@ -33,11 +34,13 @@ class ReadNow:
 class ReadOpts:
     """What a read may use. `readrate` slows reading of the file while someone watches (times real time, None: as fast
     as the disk allows). `threads` is how many the reader may use (one while reading is slowed). A reader starts its
-    child processes at low priority (`media.runner.spawn_low_priority`)."""
+    child processes at low priority (`media.runner.spawn_low_priority`), and runs each inside `room.beside`, the
+    renders' memory budget."""
     readrate: float | None
     timeout_s: float
     threads: int = 1
     live: Callable[[], ReadNow] | None = None
+    room: Admission = field(default_factory=lambda: Admission(DEFAULT_BUDGET_MB, 1))     # the app passes the renders' own
 
     def now(self) -> ReadNow:
         """The pace allowed right now. A reader that runs for minutes or hours asks again between its steps, so a

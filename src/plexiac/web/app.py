@@ -116,7 +116,8 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             media_started = True
             app.state.media_ready = True
             # 6. the crawler
-            app.state.crawler = crawler or Crawler(cfg, con_factory, client_factory, deps=Deps.default())
+            app.state.crawler = crawler or Crawler(cfg, con_factory, client_factory, deps=Deps.default(),
+                                                    room=app.state.media.runner.admission)
             if not settings.reading_started(app.state.con):       # a fresh install reads only once the person says so
                 app.state.crawler.pause(WAITING_FOR_START)
             crawler_task = asyncio.create_task(app.state.crawler.run())

@@ -13,12 +13,16 @@ It is admitted when the estimate fits in what is free and fewer than `max_jobs` 
    budget, so nothing ever runs beside it.
 4. A job larger than the whole budget is clamped to the budget: it waits until nothing else runs and then runs alone: nothing, small jobs included, starts beside it.
    It is never rejected for its size.
+5. Background work (`beside`: the crawler's optional readers) borrows from the same budget. It takes no worker, stands
+   in no line and is lent memory only while no job waits. When the memory it holds is all that keeps the job at the head
+   of the line out, its work is stopped and started again later: a render never waits for a reader.
 """
 from __future__ import annotations
 
 import asyncio
 import math
 from collections import deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 
 from plexiac.media import chains
@@ -66,6 +70,11 @@ BIG_FRAME_THREADS = 2             # 2160p: about 30% less memory than 4 threads 
 TEN_BIT_LIKELY = frozenset({"hevc", "av1", "vp9"})
 PROBE_MB = 40                     # ffprobe
 SELFTEST_MB = 300                 # the start-up self-test: a software Vulkan device is its own heavy library
+# The optional readers (`Admission.beside`)
+AUDIO_MB = 110                    # FFmpeg decoding one audio stream: nothing but BASE_MB, times SAFETY
+SPEECH_MB = 300                   # the speech program; the container gate's limit for the reader (200 MiB measured)
+OCR_MB = 150                      # FFmpeg and Tesseract together; the container gate's limit (103 MiB measured)
+                                  # shortcut: measured on a 320x180 track; measure a 1080p and a 4K canvas and raise it
 
 
 UNKNOWN_SIZE = (3840, 2160)       # a probe that reports no frame size is assumed to be the largest class
@@ -134,6 +143,13 @@ def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False
     return got
 
 
+def captions_mb(threads: int) -> int:
+    """The closed-caption reader's FFmpeg decodes the whole picture: the largest it takes, 1080p, as 10-bit."""
+    worst = MediaFacts(path="", duration_ms=0, width=1920, height=1080, fps=30.0, codec="hevc", interlaced=False,
+                       sar=1.0, hdr="SDR", fingerprint="")
+    return estimate_mb(worst, kind="crop", threads=threads)
+
+
 # --- the budget --------------------------------------------------------------------------------------------------
 
 @dataclass
@@ -142,6 +158,13 @@ class _Waiter:
     granted: bool = False
     passed: int = 0
     wake: asyncio.Event = field(default_factory=asyncio.Event)
+
+
+@dataclass(eq=False)
+class _Loan:
+    weight: int
+    granted: asyncio.Event = field(default_factory=asyncio.Event)
+    recall: asyncio.Event = field(default_factory=asyncio.Event)
 
 
 class Admission:
@@ -157,13 +180,15 @@ class Admission:
         self.whole_budget = 0              # running jobs holding the whole budget (every oversize job is clamped to it)
         self.peak_mb = 0
         self._line: deque[_Waiter] = deque()
+        self._borrowers: deque[_Loan] = deque()     # background work waiting for memory
+        self._loans: list[_Loan] = []               # and holding it; counted in used_mb
 
     def waiting(self) -> int:
         return len(self._line)
 
-    def _fits(self, w: _Waiter) -> bool:
+    def _fits(self, w: _Waiter, freed_mb: int = 0) -> bool:
         reserve = SMALL_JOB_MB if w.weight <= SMALL_JOB_MB and not self.whole_budget else 0
-        return self.running < self.max_jobs and self.used_mb + w.weight <= self.budget_mb + reserve
+        return self.running < self.max_jobs and self.used_mb - freed_mb + w.weight <= self.budget_mb + reserve
 
     def _grant(self, w: _Waiter) -> None:
         w.granted = True
@@ -174,6 +199,64 @@ class Admission:
         w.wake.set()
 
     def _pump(self) -> None:
+        self._admit()
+        self._settle_loans()
+
+    def _settle_loans(self) -> None:
+        """Lend to background work while no job waits; call it in when only its memory keeps the head job out."""
+        if self._line:
+            if self._loans and self._fits(self._line[0], sum(loan.weight for loan in self._loans)):
+                for loan in self._loans:
+                    loan.recall.set()
+            return
+        while self._borrowers and self.used_mb + self._borrowers[0].weight <= self.budget_mb:
+            loan = self._borrowers.popleft()
+            self._loans.append(loan)
+            self.used_mb += loan.weight
+            self.peak_mb = max(self.peak_mb, self.used_mb)
+            loan.granted.set()
+
+    def _repay(self, loan: _Loan) -> None:
+        if loan in self._loans:
+            self._loans.remove(loan)
+            self.used_mb -= loan.weight
+        else:
+            self._borrowers.remove(loan)
+        self._pump()
+
+    async def beside[T](self, weight_mb: int, work: Callable[[], Awaitable[T]], wait_s: float) -> T:
+        """Run background `work` holding `weight_mb` of the budget (rule 5). `work` must stop its child processes when
+        it is cancelled. When a job needs the room it is cancelled, and called again from the start once there is
+        room. Raises TimeoutError when there was no room for `wait_s` seconds."""
+        while True:
+            loan = _Loan(max(1, min(int(weight_mb), self.budget_mb)))
+            self._borrowers.append(loan)
+            self._pump()
+            tasks: list[asyncio.Future] = []
+            try:
+                try:
+                    await asyncio.wait_for(loan.granted.wait(), wait_s)
+                except TimeoutError:
+                    raise TimeoutError("there was no memory free for reading in time") from None
+                task = asyncio.ensure_future(work())
+                recalled = asyncio.ensure_future(loan.recall.wait())
+                tasks = [task, recalled]
+                await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+                if not task.done():
+                    task.cancel()
+                    await asyncio.wait({task})
+                if not task.cancelled():
+                    return task.result()
+            finally:
+                for t in tasks:
+                    t.cancel()
+                try:
+                    if tasks:
+                        await asyncio.wait(tasks)      # the child is gone before its memory is someone else's
+                finally:
+                    self._repay(loan)
+
+    def _admit(self) -> None:
         """Admit what can start now, in the order the rules give."""
         while self._line:
             head = self._line[0]

@@ -22,6 +22,7 @@ from plexiac.config import Config
 from plexiac.crawler.readers import HEAVY, LANE_SETTING, READERS, ReadNow, ReadOpts
 from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
+from plexiac.media.admission import DEFAULT_BUDGET_MB, Admission
 from plexiac.models import READER_LANES, READER_STATE
 from plexiac.subtitles.isolated import ReaderFailed
 
@@ -149,7 +150,8 @@ def default_client_factory(cfg: Config, con_factory: Callable[[], sqlite3.Connec
 class Crawler:
     def __init__(self, cfg: Config, con_factory: Callable[[], sqlite3.Connection], client_factory: Callable[[], Any],
                  *, deps: Deps | None = None,
-                 backoff: tuple[float, ...] = (30.0, 120.0), tick_s: float = 2.0):
+                 backoff: tuple[float, ...] = (30.0, 120.0), tick_s: float = 2.0, room: Admission | None = None):
+        self.room = room or Admission(DEFAULT_BUDGET_MB, 1)     # memory the optional readers' children share with renders
         self._cfg = cfg
         self._con_factory = con_factory
         self._client_factory = client_factory
@@ -627,7 +629,7 @@ class Crawler:
             threads = 2 if lane in HEAVY and self._decision(s).action == "full" else 1
             # A heavy reader is slowed while it runs (`ReadOpts.live`), so its limit is the stale sweep's: the slowest pace.
             limit = lane_limit_s(lane, SLOWEST_RATE if lane in HEAVY else readrate, row["duration_ms"] or 0)
-            data = await reader(self._deps, path, {**track, "media": media}, ReadOpts(readrate, limit, threads, self._read_now))
+            data = await reader(self._deps, path, {**track, "media": media}, ReadOpts(readrate, limit, threads, self._read_now, self.room))
             source = lane
         codec = track.get("codec") if lane == "api" else "srt"        # every other reader hands back SRT
         # off the loop, and in the reader process: a file that hangs the parser fails this job, not the server

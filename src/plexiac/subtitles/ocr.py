@@ -18,7 +18,7 @@ import shutil
 import tempfile
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,6 +26,7 @@ from typing import Any
 import numpy as np
 from PIL import Image
 
+from plexiac.media.admission import OCR_MB
 from plexiac.media.chains import input_threads, output_threads
 from plexiac.media.runner import ffmpeg_argv, spawn_low_priority
 from plexiac.subtitles.extract import ExtractError
@@ -59,7 +60,7 @@ class Frame:
 
 # Seams: tests give fakes for both. `render(argv)` yields the frames of the track; `recognise(argv, threads)` returns
 # the text Tesseract wrote to stdout.
-Render = Callable[[list[str]], AsyncIterator[Frame]]
+Render = Callable[[list[str]], AsyncGenerator[Frame, None]]
 Recognise = Callable[[list[str], int], Awaitable[str]]
 
 
@@ -76,7 +77,7 @@ def recognise_command(tesseract: str, list_file: Path) -> list[str]:
     return [tesseract, str(list_file), "stdout", "--psm", "6", "-l", "eng"]
 
 
-async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
+async def render_frames(argv: list[str]) -> AsyncGenerator[Frame, None]:
     """Run FFmpeg and yield its frames in order. Frames and `showinfo` lines are one to one, so the n-th line describes
     the n-th frame. The process is stopped when the generator is closed, on an error or when the job is cancelled."""
     proc = await spawn_low_priority(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
@@ -237,23 +238,24 @@ async def read_track(path: Path, stream_index: int, opts: Any, *, ffmpeg: str, t
         batch.clear()
 
     last = b""
-    async for frame in render(argv):
-        if frame.gray == last:
-            continue                 # FFmpeg repeats the picture on screen one tick before it changes: not a new cue
-        last = frame.gray
-        if open_cue is not None:
-            open_cue[1] = frame.pts_us if frame.pts_us < NO_END_US else None
-            open_cue = None
-        if frame.pts_us >= NO_END_US or frame.pts_us < 0:
-            continue
-        crop = crop_picture(np.frombuffer(frame.gray, dtype=np.uint8).reshape(frame.height, frame.width))
-        if crop is None:
-            continue
-        open_cue = [frame.pts_us, None, ""]
-        cues.append(open_cue)
-        batch.append((len(cues) - 1, crop))
-        if len(batch) >= BATCH or sum(c.nbytes for _, c in batch) >= BATCH_BYTES:
-            await flush()
+    async with contextlib.aclosing(render(argv)) as frames:     # closed here, so a cancelled read takes FFmpeg with it
+        async for frame in frames:
+            if frame.gray == last:
+                continue                 # FFmpeg repeats the picture on screen one tick before it changes: not a new cue
+            last = frame.gray
+            if open_cue is not None:
+                open_cue[1] = frame.pts_us if frame.pts_us < NO_END_US else None
+                open_cue = None
+            if frame.pts_us >= NO_END_US or frame.pts_us < 0:
+                continue
+            crop = crop_picture(np.frombuffer(frame.gray, dtype=np.uint8).reshape(frame.height, frame.width))
+            if crop is None:
+                continue
+            open_cue = [frame.pts_us, None, ""]
+            cues.append(open_cue)
+            batch.append((len(cues) - 1, crop))
+            if len(batch) >= BATCH or sum(c.nbytes for _, c in batch) >= BATCH_BYTES:
+                await flush()
     await flush()
     spans = [(a, b if b is not None and b > a else a + FIXED_US, text) for a, b, text in cues]
     return write_srt(spans)
@@ -269,6 +271,9 @@ async def read_pictures(deps: Any, path: Path, track: dict, opts: Any) -> bytes:
         raise ExtractError("ffmpeg was not found on PATH")
     if tesseract is None:
         raise ExtractError("tesseract was not found on PATH")
-    async with asyncio.timeout(opts.timeout_s):
+    async def read() -> bytes:       # one share for the two programs: FFmpeg waits on its pipe while Tesseract reads
         return await read_track(path, int(track["index"]), opts, ffmpeg=ffmpeg, tesseract=tesseract,
                                 render=render_frames, recognise=run_tesseract)     # looked up now, so tests can replace them
+
+    async with asyncio.timeout(opts.timeout_s):
+        return await opts.room.beside(OCR_MB, read, opts.timeout_s)

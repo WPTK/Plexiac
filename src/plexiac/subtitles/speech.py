@@ -20,6 +20,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from plexiac.media.admission import AUDIO_MB, SPEECH_MB
 from plexiac.media.chains import input_threads, output_threads
 from plexiac.media.runner import communicate_tail, ffmpeg_argv, spawn_low_priority
 
@@ -142,14 +143,19 @@ async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run =
     start = 0
     while True:
         now = opts.now()
-        code, pcm, err = await run(audio_command(ffmpeg, path, audio_index, start, now.readrate), None, _left(deadline))
+        audio = audio_command(ffmpeg, path, audio_index, start, now.readrate)
+        code, pcm, err = await opts.room.beside(AUDIO_MB, lambda audio=audio: run(audio, None, _left(deadline)),
+                                                _left(deadline))
         if code != 0:
             raise SpeechError(f"ffmpeg exited with {code}: {_tail(err, path)}")
         samples = len(pcm) // 2
         if samples == 0:
             break
-        code, out, err = await run(speech_command(now.threads), wav_of(pcm), _left(deadline))
+        argv, wav = speech_command(now.threads), wav_of(pcm)
         del pcm
+        code, out, err = await opts.room.beside(SPEECH_MB, lambda argv=argv, wav=wav: run(argv, wav, _left(deadline)),
+                                                _left(deadline))
+        del wav
         if code != 0:
             raise SpeechError(f"the speech program exited with {code}: {_tail(err, path)}")
         text = out.decode("utf-8", "replace")
