@@ -300,6 +300,21 @@ def test_removing_goes_back_to_saved_says_removed_and_the_piece_is_gone(page_pho
     assert gone.status == 404
 
 
+def test_removed_is_not_said_again_when_the_page_comes_back_from_the_cache(page_phone, saved_app_url):
+    page = page_phone
+    made = start(page, saved_app_url)
+    page.goto(f"{saved_app_url}/saved/{made['picture']}")
+    page.locator("a[data-open-sheet=remove]").click()
+    page.locator("#remove").get_by_role("button", name="Remove").click()
+    page.wait_for_url(re.compile(r"/saved$"))
+    expect(page.locator(".note")).to_have_text("Removed")
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: false }))")
+    expect(page.locator(".note")).to_have_text("Removed")
+    # a restored page keeps its old elements; the test browser has no back-forward cache, so the event is sent by hand
+    page.evaluate("window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }))")
+    expect(page.locator(".note")).to_have_count(0)
+
+
 def test_the_remove_page_works_without_script(browser, saved_app_url):
     context = browser.new_context(viewport=PHONE, java_script_enabled=False)
     page = context.new_page()

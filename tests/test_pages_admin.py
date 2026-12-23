@@ -1029,7 +1029,7 @@ async def test_a_reader_this_version_has_can_be_switched_on_and_the_waiting_coun
     assert not re.search(r'id="rd-ocr"[^>]*disabled', section) and re.search(r'id="rd-captions"[^>]*disabled', section)
     assert "3 titles waiting" in section and "1 title waiting" in section
     r = await site.post("/settings/readers", data={"ocr": "1"}, headers={"hx-request": "true"})
-    assert r.status_code == 200 and "Choices saved." in r.text and "problem" not in r.text
+    assert r.status_code == 200 and '<p class="note">Choices saved.</p>' in r.text and "problem" not in r.text
     assert settings.get(con, "read_pictures") is True and settings.get(con, "read_captions") is False
     assert re.search(r'id="rd-ocr"[^>]*checked', _readers_html(r.text))
     status = clean(await site.get("/status"))                 # a finished library is not made to look unfinished

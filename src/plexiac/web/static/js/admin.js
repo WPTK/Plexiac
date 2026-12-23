@@ -27,6 +27,8 @@ document.body.addEventListener("htmx:beforeRequest", (event) => {
   }
   if (el instanceof HTMLFormElement) {
     actions += 1;
+    // the word beside a heading is about the save before this one: it must not be left there if this one fails
+    el.closest("section")?.querySelector(".head .note")?.remove();
     for (const b of el.querySelectorAll("button[type=submit]")) b.setAttribute("aria-busy", "true");
   }
 });

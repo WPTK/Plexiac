@@ -135,6 +135,45 @@ def test_reading_pace_and_a_library_switch_save_when_made(page_phone, scratch_ap
     expect(page.locator("#live")).to_have_text("Libraries saved.")
 
 
+def test_the_reader_switches_show_the_words_they_say(page_phone, scratch_app_url, monkeypatch):
+    from plexiac.crawler import readers
+    monkeypatch.setitem(readers.READERS, "ocr", readers.read_embedded)
+    page = page_phone
+    page.goto(scratch_app_url + "/settings")
+    switch = page.locator("#rd-ocr")
+    switch.click()
+    expect(page.locator("#live")).to_have_text("Choices saved.")
+    expect(page.locator("#sec-readers .note")).to_have_text("Choices saved.")
+    switch.click()                                              # leave the shared server as found
+    expect(switch).not_to_be_checked()
+    expect(page.locator("#sec-readers .note")).to_have_text("Choices saved.")
+
+
+@pytest.mark.parametrize("section, control", [("storage", "#size-5000"), ("reading", "#pace-gentle"),
+                                              ("libraries", "#sec-libraries input[role=switch]"), ("readers", "#rd-ocr")])
+def test_a_save_that_fails_does_not_keep_the_word_from_the_save_before(page_phone, scratch_app_url, monkeypatch, section, control):
+    from plexiac.crawler import readers
+    monkeypatch.setitem(readers.READERS, "ocr", readers.read_embedded)
+    page = page_phone
+    page.goto(scratch_app_url + "/settings")
+    pick = page.locator(control).first
+    note = page.locator(f"#sec-{section} .note")
+    with page.expect_response(lambda r: r.url.endswith(f"/settings/{section}")):
+        pick.click()
+    expect(note).to_be_visible()
+    page.route(f"**/settings/{section}", lambda route: route.abort())
+    with page.expect_event("requestfailed"):
+        pick.click()
+    expect(note).to_have_count(0)
+    assert all("htmx:" in p or "ERR_FAILED" in p for p in page.guard.problems), page.guard.problems
+    page.guard.problems.clear()                                   # the refused request is the point of this test
+    page.unroute(f"**/settings/{section}")                        # then leave the shared server as found
+    page.reload()
+    if section != "storage":
+        with page.expect_response(lambda r: r.url.endswith(f"/settings/{section}")):
+            page.locator("#pace-normal" if section == "reading" else control).first.click()
+
+
 def test_a_look_is_worn_at_once_and_kept_for_every_visit(page_wide, scratch_app_url):
     page = page_wide
     page.goto(scratch_app_url + "/settings")
