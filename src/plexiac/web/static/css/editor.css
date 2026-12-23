@@ -16,6 +16,14 @@
   figure.pic { position: relative; margin: 0; background: var(--pic); container-type: inline-size; aspect-ratio: 16 / 9; max-height: 34dvh; width: 100%; }
   figure.pic img { display: block; width: 100%; height: 100%; object-fit: contain; }
   figure.pic img:not([src]) { visibility: hidden; }
+  /* the picture on screen dims while its replacement is on the way (after 300 ms, so a quick answer never flickers).
+     Opt-in: under reduced motion the delay would be dropped and every quick answer would flash, so the old picture
+     stays as it is and the box is still marked busy. */
+  @media (prefers-reduced-motion: no-preference) {
+    figure.pic[aria-busy="true"] #pic { opacity: .7; transition: opacity .15s .3s; }
+  }
+  /* a small frame shows only once it has loaded, so a failed one leaves the strip's own tint and no broken mark */
+  .thumbs img:not([data-ready]), .pan img:not([data-ready]) { visibility: hidden; }
   .scrub { padding: var(--space-1) var(--space-2) var(--space-2); }
   .clock { display: flex; align-items: center; justify-content: center; }
   .clock.two { justify-content: space-between; }
@@ -150,6 +158,8 @@
   /* one column and under 640 px high (landscape, 200 % zoom, small phones): nothing is pinned, the stage scrolls with the page */
   @media (max-width: 999px) and (max-height: 639.98px) {
     .stage { position: static; }
+    /* under 440 px high the send row would sit below the first view: the picture takes less (the same height as while typing) */
+    @media (max-height: 439.98px) { figure.pic { max-height: 24dvh; } }
   }
 
   /* one column, 640 px or taller: the picture, the scrubber, the caption and the buttons stay; the script scrolls under them.
@@ -179,7 +189,9 @@
     .lines { grid-column: 2; grid-row: 1 / span 2; padding: 0; position: sticky; top: 76px; max-height: calc(100dvh - 92px);
       overflow-y: auto; overscroll-behavior: contain; }
     .script li { scroll-margin-block: var(--space-5); }
-    figure.pic { background: none; max-height: 58dvh; }
+    /* the picture gives way to what grows under it (a three-line caption, the hold line), so the page never scrolls for them */
+    figure.pic { background: none; max-height: min(58dvh, calc(100dvh - 408px)); }
+    .make .cap textarea { max-height: calc(3lh + 22px); overflow-y: auto; }
     figure.pic img { border-radius: 8px; }
     .scrub, .panels { padding-left: 0; padding-right: 0; }
     [data-scrub-gif] .track { margin-inline: 44px; }

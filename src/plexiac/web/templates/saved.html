@@ -2,7 +2,7 @@
 {% from "_ui.html" import page_bar %}
 
 {% macro cell(e) -%}
-<div class="hit"><a class="go" href="{{ url('/saved/' ~ e.id) }}"><span class="pic">{% if e.thumb_url %}<img src="{{ url(e.thumb_url) }}" alt="{{ e.alt }}" width="320" height="180" loading="lazy" decoding="async">{% else %}<span class="vh">{{ e.alt }}</span>{% endif %}{% if e.moving %}<span class="kind">GIF</span>{% endif %}</span></a></div>
+<div class="hit"><a class="go" href="{{ url('/saved/' ~ e.id) }}"><span class="pic">{% if e.thumb_url %}<span class="fit"><img src="{{ url(e.thumb_url) }}" alt="{{ e.alt }}" width="320" height="180" loading="lazy" decoding="async">{% if e.moving %}<span class="kind">GIF</span>{% endif %}</span>{% else %}<span class="vh">{{ e.alt }}</span>{% if e.moving %}<span class="kind">GIF</span>{% endif %}{% endif %}</span></a></div>
 {%- endmacro %}
 
 {% block css %}<link rel="stylesheet" href="{{ static('css/saved.css') }}">{% endblock %}

@@ -27,6 +27,8 @@
   h1, h2, h3, p, ul, ol, figure, dl, dd { margin: 0; }
   button, input, textarea, select { font: inherit; color: inherit; letter-spacing: inherit; }
   button { cursor: pointer; }
+  /* a fast second tap on an arrow or a button presses it again; it does not zoom the page (pan and pinch stay) */
+  a, button, summary, label, .chip, .step { touch-action: manipulation; }
   button:disabled { cursor: not-allowed; }
   [hidden] { display: none !important; }
   svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round;
@@ -45,6 +47,9 @@
   :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
   main:focus { outline: none; }
   .vh { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+  /* The announcer sits after the page. Absolute, its 1 px box reached below a page that fills the window exactly and made it scroll
+     by 1 px; fixed, it takes no part in the page's length. */
+  #live { position: fixed; }
   .skip-link { position: absolute; left: var(--space-2); top: var(--space-2); z-index: 10; padding: var(--space-3) var(--space-4);
     border-radius: var(--radius); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-2);
     text-decoration: none; transform: translateY(-200%); }
@@ -101,6 +106,26 @@
   .picks .n { margin-left: auto; color: var(--muted); font-variant-numeric: tabular-nums; }
   .row { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 48px; margin: 0; }
   .acts { display: flex; align-items: center; gap: var(--space-2); margin: 0; }
+
+  /* ---- waiting for a picture (one look for every picture box) ----
+     A box with aria-busy="true" (set by script only), a Saved tile whose lazy picture has not arrived (data-waiting:
+     never announced as busy, see whileLoading in ui.js), or a result picture not yet fetched, takes a tint a little lighter
+     than --pic. Only a picture that is really on its way (a busy box, or a result picture thumbs.js has queued, data-due)
+     also gets, after 400 ms, a slow low-contrast pulse of its background colour, so a quick load never shows it: a
+     picture far below the screen may never be asked for, and would pulse for ever.
+     The pulse is opt-in: under reduced motion the plain tint stays. The picture backdrop (--pic) is black in every
+     theme, so the tint is it lightened toward the burned-caption white (--burn); the page text colour is near-black in
+     light mode and would show nothing. Nothing here changes size or position. A picture that could not load
+     (data-failed) in a picture box is hidden and leaves the box (a content image keeps its description); a result picture never given an address has no broken mark to hide. */
+  :is([aria-busy="true"], [data-waiting]):is(figure.pic, .thumbs, .pan, .pic), .hit img[data-src]:not([data-failed]) {
+    background-color: color-mix(in srgb, var(--pic) 82%, var(--burn));
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    [aria-busy="true"]:is(figure.pic, .thumbs, .pan, .pic), .hit img[data-src][data-due]:not([data-failed]) { animation: waiting 1.6s ease-in-out .4s infinite; }
+  }
+  .hit .pic:is([aria-busy="true"], [data-waiting]) img { background: transparent; }   /* the box's tint shows through the unloaded picture */
+  @keyframes waiting { 50% { background-color: color-mix(in srgb, var(--pic) 68%, var(--burn)); } }
+  :is(.thumbs, .pan, .hit, figure.pic) img[data-failed][src] { visibility: hidden; }
 
   /* ---- the bar: the page's own header row ---- */
   .bar { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: var(--space-2);
@@ -180,7 +205,10 @@
     .seg button { border: 1px solid transparent; }
     .seg button[aria-pressed="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -3px; }
     .btn:disabled, .btn[aria-disabled="true"] { border-color: GrayText; color: GrayText; }
-    .tabs button[aria-pressed="true"] { text-decoration: underline 3px; text-underline-offset: 8px; }
+    .tabs button { border: 1px solid ButtonText; }
+    .tabs button[aria-pressed="true"] { border-color: Highlight; outline: 2px solid Highlight; outline-offset: -3px; }
     .sheet { border: 1px solid CanvasText; }
+    /* backgrounds are dropped: a waiting box is an outline instead */
+    :is([aria-busy="true"], [data-waiting]):is(figure.pic, .thumbs, .pan, .pic), .hit img[data-src]:not([data-failed]) { outline: 1px dashed GrayText; outline-offset: -1px; }
   }
 }

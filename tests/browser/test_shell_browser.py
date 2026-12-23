@@ -144,3 +144,23 @@ def test_motion_is_off_when_the_device_asks_for_less(browser, app_url):
         assert durations == ["0s", "none"], durations
     finally:
         context.close()
+
+
+def test_in_forced_colours_the_mode_tabs_have_borders_and_the_pressed_one_differs(browser, app_url):
+    """A tab with no border is only text; the pressed one has to differ by more than an underline."""
+    context = browser.new_context(viewport={"width": 390, "height": 664}, forced_colors="active", device_scale_factor=1)
+    page = context.new_page()
+    try:
+        page.goto(f"{app_url}/edit/2?t=5000", wait_until="domcontentloaded")
+        page.locator(".tabs button").first.wait_for()
+        seen = page.evaluate("""() => [...document.querySelectorAll('.bar.edit .tabs button')].map((b) => {
+          const s = getComputedStyle(b);
+          return { name: b.textContent.trim(), pressed: b.getAttribute('aria-pressed') === 'true', border: s.borderTopWidth,
+                   colour: s.borderTopColor, outline: s.outlineStyle };
+        })""")
+        assert len(seen) == 3 and all(t["border"] != "0px" for t in seen), seen
+        pressed = [t for t in seen if t["pressed"]]
+        others = [t for t in seen if not t["pressed"]]
+        assert len(pressed) == 1 and all(pressed[0]["colour"] != t["colour"] or pressed[0]["outline"] != t["outline"] for t in others), seen
+    finally:
+        context.close()

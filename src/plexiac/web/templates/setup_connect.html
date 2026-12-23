@@ -20,12 +20,12 @@
 {% endif %}
 <details{% if manual_open %} open{% endif %}>
   <summary>Connect by address</summary>
-  <form class="form" method="post" action="{{ url('/setup/connect/manual') }}">
+  <form class="form" method="post" action="{{ url('/setup/connect/manual') }}" novalidate>
     <label class="field"><span>Server address</span>
-      <input id="m-url" name="url" type="url" inputmode="url" required autocomplete="off" spellcheck="false" value="{{ address }}"{% if errors.url %} aria-invalid="true" aria-describedby="m-url-err"{% endif %}></label>
+      <input id="m-url" name="url" type="url" inputmode="url" autocomplete="off" spellcheck="false" value="{{ address }}"{% if errors.url %} aria-invalid="true" aria-describedby="m-url-err" autofocus{% endif %}></label>
     {% if errors.url %}<p class="problem" id="m-url-err"><span class="vh">Error: </span>{{ errors.url }}</p>{% endif %}
     <label class="field"><span>Plex token</span>
-      <input id="m-token" name="token" type="password" required autocomplete="off" spellcheck="false" autocapitalize="off"{% if errors.token %} aria-invalid="true" aria-describedby="m-token-err"{% endif %}></label>
+      <input id="m-token" name="token" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"{% if errors.token %} aria-invalid="true" aria-describedby="m-token-err"{% if not errors.url %} autofocus{% endif %}{% endif %}></label>
     {% if errors.token %}<p class="problem" id="m-token-err"><span class="vh">Error: </span>{{ errors.token }}</p>{% endif %}
     <div class="acts"><button class="btn" type="submit">Connect</button></div>
   </form>

@@ -2,23 +2,25 @@
 {% from "_ui.html" import page_bar %}
 {% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/admin.css') }}">{% endblock %}
 {% block bar %}{{ page_bar("Web address", url('/settings')) }}{% endblock %}
+{% set first = namespace(name=none) %}
+{% for name in ["hosts", "proxies", "path", "endpoint", "bucket", "key_id", "secret", "public_url"] if errors[name] and not first.name %}{% set first.name = name %}{% endfor %}
 {% macro links_field(id, label, type="text", placeholder="", autocomplete="off") -%}
     <label class="field"><span>{{ label }}</span>
-      <input id="l-{{ id }}" name="{{ id }}" type="{{ type }}" autocomplete="{{ autocomplete }}" spellcheck="false" autocapitalize="none" placeholder="{{ placeholder }}"{% if type != "password" %} value="{{ values[id] }}"{% endif %}{% if errors[id] %} aria-invalid="true" aria-describedby="l-{{ id }}-err"{% endif %}></label>
+      <input id="l-{{ id }}" name="{{ id }}" type="{{ type }}" autocomplete="{{ autocomplete }}" spellcheck="false" autocapitalize="none" placeholder="{{ placeholder }}"{% if type != "password" %} value="{{ values[id] }}"{% endif %}{% if errors[id] %} aria-invalid="true" aria-describedby="l-{{ id }}-err"{% endif %}{% if first.name == id %} autofocus{% endif %}></label>
     {% if errors[id] %}<p class="problem" id="l-{{ id }}-err"><span class="vh">Error: </span>{{ errors[id] }}</p>{% endif %}
 {%- endmacro %}
 {% block main %}
 <div class="plain">
   {% if saved %}<p class="note" id="web-saved" role="status" data-announce="Saved.">Saved.</p>{% endif %}
-  <form class="form" method="post" action="{{ url('/settings/web') }}">
+  <form class="form" method="post" action="{{ url('/settings/web') }}" novalidate>
     <label class="field"><span>Extra names</span>
-      <input id="w-hosts" name="hosts" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="plexiac.example, .example.org" value="{{ values.hosts }}"{% if errors.hosts %} aria-invalid="true" aria-describedby="w-hosts-err"{% endif %}></label>
+      <input id="w-hosts" name="hosts" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="plexiac.example, .example.org" value="{{ values.hosts }}"{% if errors.hosts %} aria-invalid="true" aria-describedby="w-hosts-err"{% endif %}{% if first.name == "hosts" %} autofocus{% endif %}></label>
     {% if errors.hosts %}<p class="problem" id="w-hosts-err"><span class="vh">Error: </span>{{ errors.hosts }}</p>{% endif %}
     <label class="field"><span>Proxy address</span>
-      <input id="w-proxies" name="proxies" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="192.168.1.10" value="{{ values.proxies }}"{% if errors.proxies %} aria-invalid="true" aria-describedby="w-proxies-err"{% endif %}></label>
+      <input id="w-proxies" name="proxies" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="192.168.1.10" value="{{ values.proxies }}"{% if errors.proxies %} aria-invalid="true" aria-describedby="w-proxies-err"{% endif %}{% if first.name == "proxies" %} autofocus{% endif %}></label>
     {% if errors.proxies %}<p class="problem" id="w-proxies-err"><span class="vh">Error: </span>{{ errors.proxies }}</p>{% endif %}
     <label class="field"><span>Path</span>
-      <input id="w-path" name="path" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="/plexiac" value="{{ values.path }}"{% if errors.path %} aria-invalid="true" aria-describedby="w-path-err"{% endif %}></label>
+      <input id="w-path" name="path" type="text" autocomplete="off" spellcheck="false" autocapitalize="none" placeholder="/plexiac" value="{{ values.path }}"{% if errors.path %} aria-invalid="true" aria-describedby="w-path-err"{% endif %}{% if first.name == "path" %} autofocus{% endif %}></label>
     {% if errors.path %}<p class="problem" id="w-path-err"><span class="vh">Error: </span>{{ errors.path }}</p>{% endif %}
     <h2 id="links-head">Links</h2>
     {{ links_field("endpoint", "Bucket address", "url") }}

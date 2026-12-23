@@ -225,7 +225,13 @@ DROP TABLE job_v3;
 CREATE INDEX job_pick ON job(state, lane, priority DESC);
 """
 
-MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4]
+SCHEMA_V5 = """
+-- The size of a saved piece's thumbnail, counted toward the saved limit with the piece. 0 for a piece saved before
+-- thumbnails were counted: the limit keeps what it kept, and nothing is removed because of the upgrade.
+ALTER TABLE saved ADD COLUMN thumb_bytes INTEGER NOT NULL DEFAULT 0;
+"""
+
+MIGRATIONS: list[str] = [SCHEMA_V1, SCHEMA_V2, SCHEMA_V3, SCHEMA_V4, SCHEMA_V5]
 
 # Every table belongs to exactly one class (tests/test_index_rebuild.py checks that against the live schema, so a
 # migration that adds a table must add it here).

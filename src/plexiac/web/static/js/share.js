@@ -233,11 +233,17 @@ export function sendRow(root) {
     }
   });
 
+  // Two presses of Save must save once. A press is ignored while the first is still fetching the file (`saving`) and while
+  // Save still reads its success word (data-flash): the word is the proof the file is already on its way to the disk. The
+  // press this handler makes itself to start the download (`resaving`) passes, though the word is already showing by then.
   let resaving = false;
+  let saving = false;
   save?.addEventListener("click", async (event) => {
+    if (!resaving && (saving || save.hasAttribute("data-flash"))) { event.preventDefault(); return; }
     if (!resaving) { unflash(save); fire("save"); }
     if (objectUrl || (root.dataset.url && save.getAttribute("href") === root.dataset.url)) { announce("Saved"); flash(save); return; }
     event.preventDefault();                                    // no file in hand yet: wait for it, then download
+    saving = true;
     try {
       await source.load();
       pointSave();
@@ -250,6 +256,8 @@ export function sendRow(root) {
     } catch {
       resaving = false;
       report("Couldn't save this");
+    } finally {
+      saving = false;
     }
   });
 
@@ -257,7 +265,7 @@ export function sendRow(root) {
     setSource(next) { source = { ...source, ...next }; show(); },
     changed() { dropUrl(); pointSave(); show(); },
     /** The file in hand is out of date (an edit is on its way): Save waits for the next one. */
-    stale() { dropUrl(); save?.setAttribute("href", "#"); },
+    stale() { dropUrl(); save?.setAttribute("href", "#"); unflash(save); },   // an edit makes a new file: its Save is not a second press
     onAct(fn) { handlers.push(fn); },
     /** The saved id of the file in hand (a number or a promise of one), or null when it has none. */
     setSaved(id) { savedId = id ?? null; show(); },

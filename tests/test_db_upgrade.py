@@ -17,6 +17,7 @@ FROZEN = {
     2: "3c8a93bed7bb97914a4a2c394dfa01e6e18f6928b7c3ebd78166865053e42523",
     3: "3f32e37659df5fe9d58b831dc373302306940905abcac0aa3de7f0f173236af2",
     4: "bc2f65b779e10e62cd4b7a6a8d8330f4acf016e3d8a6f1bd68a3b8a72736d579",
+    5: "4e8dcf600c6c04e8573cd61192c1c350a02c6547724d5ef74c46d5befa06e95e",
 }
 
 
@@ -151,7 +152,7 @@ def _many_items(con: sqlite3.Connection, n: int) -> None:
         con.execute("INSERT INTO job(item_id, lane, state, updated_at) VALUES (?, 'api', 'done', 1)", (i,))
 
 
-def test_a_crash_in_the_middle_of_the_newest_step_leaves_the_old_version(tmp_path):
+def test_a_crash_in_the_middle_of_the_readers_step_leaves_the_old_version(tmp_path):
     path = tmp_path / "old.db"
     old = _build(path, 3)
     before = _fill(old, 3)
@@ -174,11 +175,11 @@ def test_a_crash_in_the_middle_of_the_newest_step_leaves_the_old_version(tmp_pat
         assert [tuple(r) for r in con.execute(f"SELECT * FROM {table} ORDER BY 1")] == rows, table
     con.close()
     again = db.open_database(path)                      # the real step then runs cleanly
-    assert again.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert again.execute("PRAGMA user_version").fetchone()[0] == len(db.MIGRATIONS)
     again.close()
 
 
-def test_a_full_disk_in_the_newest_step_leaves_the_old_version_and_can_be_retried(tmp_path):
+def test_a_full_disk_in_the_readers_step_leaves_the_old_version_and_can_be_retried(tmp_path):
     path = tmp_path / "old.db"
     old = _build(path, 3)
     _many_items(old, 300)
@@ -194,7 +195,7 @@ def test_a_full_disk_in_the_newest_step_leaves_the_old_version_and_can_be_retrie
     assert con.execute("SELECT count(*) FROM job").fetchone()[0] == 300
     assert con.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
     con.execute("PRAGMA max_page_count=1000000")
-    assert db.migrate(con) == 4
+    assert db.migrate(con) == len(db.MIGRATIONS)
     assert con.execute("SELECT count(*) FROM item").fetchone()[0] == 300
     con.close()
 
@@ -206,7 +207,7 @@ def test_the_upgrade_keeps_ids_settings_and_saved_pictures_and_takes_the_new_nam
     old.close()
     con = db.open_database(path)
     try:
-        assert [tuple(r) for r in con.execute("SELECT * FROM saved ORDER BY 1")] == before["saved"]
+        assert [tuple(r) for r in con.execute("SELECT * FROM saved ORDER BY 1")] == [(*r, 0) for r in before["saved"]]   # thumb_bytes
         assert [tuple(r) for r in con.execute("SELECT * FROM meta ORDER BY 1")] == before["meta"]
         assert [r[0] for r in con.execute("SELECT id FROM item ORDER BY id")] == [7, 8, 12]
         con.execute("UPDATE item SET sub_source = 'ocr' WHERE id = 7")
@@ -233,12 +234,12 @@ def test_an_older_image_refuses_the_database_with_the_existing_message(tmp_path)
     db.MIGRATIONS = real[:3]               # what the previous release knew
     try:
         problem = db.schema_problem(path)
-        assert problem and "database is version 4" in problem and "understands up to 3" in problem
+        assert problem and f"database is version {len(real)}" in problem and "understands up to 3" in problem
         assert "restore the backup" in problem
         with pytest.raises(db.NewerSchema, match="restore the backup"):
             db.open_database(path)
     finally:
         db.MIGRATIONS = real
     con = sqlite3.connect(path)
-    assert con.execute("PRAGMA user_version").fetchone()[0] == 4      # the refusal changed nothing
+    assert con.execute("PRAGMA user_version").fetchone()[0] == len(real)      # the refusal changed nothing
     con.close()

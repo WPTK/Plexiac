@@ -2,7 +2,7 @@
 // sheet. Without this file every one of them still works as a plain link or form.
 
 import { fetchText } from "./net.js";
-import { announce } from "./ui.js";
+import { announce, whileLoading } from "./ui.js";
 import "./share.js";                              // wires the send row of the page of one piece
 
 const MAX_LOADS = 30;                             // as MAX_THROUGH_PAGES in pages_saved.py
@@ -19,6 +19,12 @@ if (new URLSearchParams(location.search).has("deleted")) {
 // The Remove link is a page (?confirm=1) for browsers without script; with script ui.js opens its sheet instead.
 document.querySelector("a[data-open-sheet]")?.addEventListener("click", (event) => event.preventDefault());
 
+// Each tile's box waits (app.css) until its picture has loaded or failed.
+function watch(root) {
+  for (const image of root.querySelectorAll(".pic img")) whileLoading(image.closest(".pic"), image);
+}
+if (wall) watch(wall);
+
 // Looked up when pressed, so nothing holds on to a removed element.
 document.addEventListener("click", async (event) => {
   const more = event.target instanceof Element ? event.target.closest("#more") : null;
@@ -32,6 +38,7 @@ document.addEventListener("click", async (event) => {
     const doc = new DOMParser().parseFromString(html, "text/html");
     const cells = [...doc.querySelectorAll("#wall > .hit")].map((cell) => document.adoptNode(cell));
     wall.append(...cells);
+    for (const cell of cells) watch(cell);
     announce(`${cells.length} more`);
     const next = doc.getElementById("more");
     if (next) {

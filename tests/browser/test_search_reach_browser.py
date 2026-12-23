@@ -229,3 +229,41 @@ def test_nothing_for_a_very_long_word_stays_inside_the_window(browser, wall_app_
         assert got["inside"], f"the message runs outside the window: box {got['box']} in {got['window']}"
     finally:
         context.close()
+
+
+# ---- results are not tappable while the next answer is on its way ----------------------------------------------------------
+
+def test_results_cannot_be_tapped_while_the_next_answer_is_awaited(browser, wall_app_url):
+    context, page = desktop(browser, 1280, 800)
+    try:
+        tiny_frames(page)
+        page.goto(wall_app_url + "/search?q=the")
+        wait_wall(page)
+        held: list = []
+        page.route("**/search?*prefix=1*", lambda route: held.append(route))      # the answer to a typed letter, kept back
+        page.locator("#q").press_sequentially("r", delay=0)
+        page.wait_for_function("() => document.getElementById('results-region').getAttribute('aria-busy') === 'true'")
+        for _ in range(100):
+            if held:
+                break
+            page.wait_for_timeout(50)
+        assert held, "the typed letter asked for an answer"
+        region = page.locator("#results-region")
+        assert region.evaluate("(el) => getComputedStyle(el).pointerEvents") == "none"
+        card = page.locator("#wall .hit a.go").first
+        box = card.bounding_box()
+        before = page.url
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        page.wait_for_timeout(400)
+        assert page.url == before, "a tap on an old result went to its page while a new answer was awaited"
+        page.unroute("**/search?*prefix=1*")
+        held[-1].continue_()
+        page.wait_for_function("() => document.getElementById('results-region').getAttribute('aria-busy') !== 'true'")
+        wait_wall(page)
+        assert region.evaluate("(el) => getComputedStyle(el).pointerEvents") != "none"
+        box = page.locator("#wall .hit a.go").first.bounding_box()
+        with page.expect_navigation():
+            page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        assert "/edit/" in page.url
+    finally:
+        context.close()
