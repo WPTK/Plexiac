@@ -39,6 +39,15 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- A search repeated just after items were removed or changed no longer answers from the previous result while the index reloads.
+- The GIF editor no longer replaces "Making GIF" or "Cancelled" with a late length announcement for screen readers.
+- Going Back while a search is still loading no longer flashes "Could not reach the server" in Safari.
+- The server no longer keeps a database connection open for every worker thread it has retired. On a server left
+  running, the count of open files and the memory in use grew with every burst of searches.
+- One damaged subtitle file can no longer freeze the whole server. Subtitle files are now read in a separate process
+  with a 15 second limit and a 4 MiB limit; a file over either fails its own job with a plain reason.
+- A very long subtitle line that opens a bracket and never closes it is read in time that grows with its length, not
+  with the square of it.
 - Long Chinese, Japanese and Korean captions wrap between characters instead of shrinking to the smallest size.
 - A subtitle read that was left half-recorded is picked up again after minutes, not hours, for an ordinary-length
   title.
@@ -61,6 +70,11 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Maintenance
 
+- The manual browser pass is now eleven browser tests that run at phone and wide size in both engines and write a
+  report with pictures. The review rules are written down in CONTRIBUTING.
+- One script, `scripts/release_gate.py`, collects every release check into one report and refuses to call a release
+  ready while any part is missing or only partly done. CI keeps the files it reads: the dependency audit, the image
+  scan, the container gate's figures and the browser pass.
 - The container gate fails an image whose Vulkan tone-mapping self-test does not pass.
 - Property tests check search, cue lookup, typo correction and subtitle parsing against simple reference answers, and
   send generated input to every route.
@@ -68,6 +82,8 @@ plus a "Maintenance" section for upkeep that users do not see.
   title separately from the speed limits, and never reports a check it could not run as passed.
 - A nightly run soaks the built image under its 2 GB limit, watching memory and open files, and fuzzes the subtitle
   readers. A red night opens an issue.
+- The fuzz run now runs each input in the reader process: an input that hangs is saved, named and fails the run. It
+  used to wait in silence until the job's time ran out.
 - `bench/rebuild_bench.py` times a rebuild of a generated index and the searches that run meanwhile.
 - Every FFmpeg start now fixes its own thread counts (decode, filter, encode) instead of following the machine's
   processor count, so a render uses the same few threads on a small machine and a large one. The container gate

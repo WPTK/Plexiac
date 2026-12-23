@@ -611,6 +611,33 @@ def test_cancel_stops_the_request_and_returns_to_make_gif_with_focus_on_it(page_
     page.unroute("**/api/clip")
 
 
+def test_a_step_then_cancel_at_once_still_ends_on_cancelled(page_wide, app_url):
+    page = page_wide
+    page.route("**/api/clip", lambda route: None)                    # held: the request never answers
+    open_gif(page, app_url, t=2000)
+    page.locator("#gif-start").focus()
+    page.keyboard.press("ArrowRight")
+    page.locator("#make-gif").click()
+    page.locator("#cancel-gif").click()
+    expect(page.locator("#make-gif")).to_be_visible()
+    page.wait_for_timeout(800)                                       # past the 500 ms the length line used to wait
+    assert page.locator("#live").text_content() == "Cancelled"
+    page.unroute("**/api/clip")
+
+
+def test_a_step_then_make_gif_at_once_still_says_making_gif(page_wide, app_url):
+    page = page_wide
+    page.route("**/api/clip", lambda route: None)
+    open_gif(page, app_url, t=2000)
+    page.locator("#gif-start").focus()
+    page.keyboard.press("ArrowRight")
+    page.locator("#make-gif").click()
+    expect(page.locator("#cancel-gif")).to_be_visible()
+    page.wait_for_timeout(800)
+    assert page.locator("#live").text_content() == "Making GIF"
+    page.unroute("**/api/clip")
+
+
 def test_a_change_while_it_is_made_drops_the_request_and_no_stale_file_arrives_late(page_wide, app_url):
     page = page_wide
     held: list = []
