@@ -42,12 +42,6 @@ def states(path, table="job", col="state"):
         c.close()
 
 
-@pytest.fixture(autouse=True)
-def no_pressure_file(monkeypatch):
-    """The machine running the tests is not the one being measured: the pressure file reads as absent unless a test sets it."""
-    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: None)
-
-
 @pytest.fixture
 def path(tmp_path, con):
     return tmp_path / "plexiac.db"

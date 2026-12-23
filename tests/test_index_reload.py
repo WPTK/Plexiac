@@ -291,8 +291,10 @@ def test_a_match_made_before_a_swap_is_not_kept_after_it(rig, monkeypatch):
     assert rig.search().total_items == 2
     rig.film("warm-up")                           # empty the cache through one ordinary swap
     rig.tick()
+    rig.gate.clear()                              # the reload is held, so this search's own match is made before the swap
     rig.search()
-    assert rig.searcher.wait_reload(WAIT)
+    rig.gate.set()
+    assert rig.searcher.wait_reload(WAIT)         # swapped: that match is gone, and the held search below must compute
     computed, release, first = threading.Event(), threading.Event(), [True]
     original = SqliteTextIndex.match_phrase
 

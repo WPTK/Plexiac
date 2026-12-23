@@ -116,7 +116,11 @@ if (field() && results()) {
     lastAnswer = answer;
   });
 
+  // The error box hides what was there instead of removing it, so that it can be taken back, pictures and all. An element
+  // with its own trigger (the warming poll) is removed instead: hidden, it would still fire and write over the box.
+  let takeBack = null;       // takes back the box that is up; does nothing once a swap has replaced it
   const showError = (message) => {
+    takeBack?.();
     region()?.removeAttribute("aria-busy");
     const box = document.createElement("div");
     box.className = "empty";
@@ -130,10 +134,48 @@ if (field() && results()) {
     retry.dataset.retry = "";
     retry.textContent = "Try again";
     box.append(line, retry);
-    results().replaceChildren(box);
+    const polls = [...results().querySelectorAll("[hx-trigger]")].map((node) => {
+      window.htmx.trigger(node, "htmx:abort");     // and a request of its own already on the way is ended
+      const place = document.createComment("");
+      node.replaceWith(place);
+      return [place, node];
+    });
+    const hidden = [...results().children].filter((node) => !node.hidden);
+    for (const node of hidden) node.hidden = true;
+    results().prepend(box);
+    takeBack = () => {
+      takeBack = null;
+      if (!box.isConnected) return false;
+      box.remove();
+      for (const node of hidden) node.hidden = false;
+      for (const [place, node] of polls) {
+        const fresh = node.cloneNode(true);        // htmx does not restart an element it has already set up
+        place.replaceWith(fresh);
+        window.htmx.process(fresh);
+      }
+      return true;
+    };
   };
   document.body.addEventListener("htmx:responseError", () => showError("The search failed."));
   document.body.addEventListener("htmx:sendError", () => showError("Could not reach the server."));
+  // Back and Forward to another document: WebKit fails the request still on its way as a network error, and says so
+  // before it says anything about leaving, so at that moment the two cannot be told apart. The box is therefore taken
+  // back when the page really is left (pagehide; beforeunload also fires for a navigation that never happens). A page
+  // kept in the back/forward cache then comes back with older results, so the field goes back to their query, the one in
+  // the address. Nothing is requested: that would drop the Forward history and what "Show more" had added.
+  let tookBack = false;
+  window.addEventListener("pagehide", () => { if (takeBack?.()) tookBack = true; }, true);
+  window.addEventListener("pageshow", (event) => {
+    if (!tookBack || !event.persisted) return;
+    tookBack = false;
+    // htmx remembers the last value it searched for and ignores it typed again ("changed"), and only a new element
+    // forgets it.
+    const old = field();
+    const fresh = old.cloneNode(true);
+    fresh.value = new URL(location.href).searchParams.get("q") ?? "";
+    old.replaceWith(fresh);
+    window.htmx.process(fresh);
+  });
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "submit-search");
   });
