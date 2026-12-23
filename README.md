@@ -132,7 +132,8 @@ about a proxy, open **Settings, Web address** in the app.
 
 ## Known limits
 
-- Only English subtitles are searched ([#65](https://github.com/WPTK/Plexiac/issues/65)).
+- English subtitles are searched unless you choose other languages in Settings. Thai is not offered. The picture and
+  speech readers understand English only.
 - Subtitles stored as pictures (PGS, VobSub) and closed captions inside the video stream are not read
   ([#30](https://github.com/WPTK/Plexiac/issues/30), [#31](https://github.com/WPTK/Plexiac/issues/31)).
 - Captions are drawn with fonts that do not cover Chinese, Japanese or Korean

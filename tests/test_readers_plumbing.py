@@ -173,7 +173,8 @@ def legacy_choose(tracks, has_cc, prefer_sdh=False) -> TrackChoice:
 
 async def test_an_installed_library_is_not_read_or_decided_again_on_upgrade(tmp_path):
     """An install with read titles, made by the schema before this one, upgrades and syncs: the read titles are not
-    touched, and only the picture, caption and no-track rows (which now have a reader) gain a pending job."""
+    touched; only the picture, caption and no-track rows (which now have a reader) gain a pending job, and the foreign
+    row is decided once more to record its languages."""
     metas = [text(1), embedded(2), embedded(3), forced(4), foreign(5), picture(6), captioned(7), silent(8), silent(9)]
     legacy_db = tmp_path / "legacy.db"
     seed = db.open_database(tmp_path / "seed.db")
@@ -209,16 +210,19 @@ async def test_an_installed_library_is_not_read_or_decided_again_on_upgrade(tmp_
         jobs_before = {r["item_id"]: tuple(r) for r in con.execute("SELECT * FROM job")}
         saved_before = [tuple(r) for r in con.execute("SELECT * FROM saved")]
         stats = await sync_library(con, client_for(metas), 1)
-        assert (stats.added, stats.changed, stats.gone, stats.unchanged) == (0, 4, 0, 5)
+        assert (stats.added, stats.changed, stats.gone, stats.unchanged) == (0, 5, 0, 4)
         for item_id, row in rows_before.items():
             now = tuple(con.execute("SELECT * FROM item WHERE id = ?", (item_id,)).fetchone())
             title = row[con.execute("SELECT * FROM item WHERE id = ?", (item_id,)).fetchone().keys().index("title")]
-            if title in ("Pictures 6", "Captions 7", "Silent 8", "Silent 9"):
+            if title in ("Pictures 6", "Captions 7", "Silent 8", "Silent 9", "Foreign 5"):
                 continue
             assert now == row, title                              # every other row, including every read one, is byte for byte the same
         for item_id, row in jobs_before.items():
             if item_id not in {ids[t] for t in ("Pictures 6", "Captions 7", "Silent 8", "Silent 9")}:
                 assert tuple(con.execute("SELECT * FROM job WHERE item_id = ?", (item_id,)).fetchone()) == row
+        foreign_row = con.execute("SELECT sub_state, sub_detail FROM item WHERE id = ?", (ids["Foreign 5"],)).fetchone()
+        assert foreign_row["sub_state"] == "foreign" and json.loads(foreign_row["sub_detail"])["languages"] == ["fr"]
+        assert con.execute("SELECT count(*) FROM job WHERE item_id = ?", (ids["Foreign 5"],)).fetchone()[0] == 0
         for title, lane in (("Pictures 6", "ocr"), ("Captions 7", "captions"), ("Silent 8", "speech"), ("Silent 9", "speech")):
             job = con.execute("SELECT lane, state FROM job WHERE item_id = ?", (ids[title],)).fetchone()
             assert tuple(job) == (lane, "pending")

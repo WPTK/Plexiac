@@ -189,6 +189,8 @@ async def put_settings(request: Request) -> dict:
     with transaction(con):
         for name, value in clean.items():
             settings.set(con, name, value)
+    if "subtitle_languages" in clean:
+        request.app.state.language_changes += 1      # a sync or rebuild that is running is followed by a sync
     if clean.keys() & set(settings.NETWORK_KEYS):
         request.app.state.network.load(con)     # the host check and proxy rules follow the change at once
     return settings.all(con)
@@ -244,7 +246,10 @@ async def delete_preset(request: Request, preset_id: Whole) -> Response:
 
 @router.post("/api/sync", status_code=202)
 async def start_sync(request: Request) -> dict:
-    app = request.app
+    return begin_sync(request.app)
+
+
+def begin_sync(app: Any) -> dict:
     if app.state.sync["running"]:
         raise ApiError(409, "A sync is already running.")
     if app.state.rebuild["running"]:
@@ -261,7 +266,11 @@ async def start_sync(request: Request) -> dict:
 async def _run_sync(app: Any, client: Any) -> None:
     con = app.state.con_factory()   # its own connection: the sync awaits the network between writes
     try:
-        stats = await sync_libraries(con, client, app.state.sync_library)
+        while True:      # again when the languages were saved meanwhile: libraries already done used the old ones
+            seen = app.state.language_changes
+            stats = await sync_libraries(con, client, app.state.sync_library)
+            if seen == app.state.language_changes:
+                break
         app.state.sync = {"running": False, "error": None, "stats": stats}
     except Exception as e:
         app.state.sync = {"running": False, "error": f"The sync failed: {e}", "stats": None}
