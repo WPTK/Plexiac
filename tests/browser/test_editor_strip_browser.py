@@ -364,7 +364,7 @@ def test_options_in_strip_mode_has_no_file_row(page_phone, app_url):
     expect(page.locator("#options")).to_be_visible()
     words = page.locator("#options").inner_text()
     assert "File" not in words and "Video" not in words
-    assert page.locator("#options .opt:not([hidden]) button").count() == 8
+    assert page.locator("#options .opt:not([hidden]) button").count() == 10
 
 
 # --- Strip: the rules from the design ----------------------------------------------------------------------------------

@@ -58,6 +58,7 @@ class MediaContext:
     flights: Flights = field(default_factory=Flights)          # one render per cache key at a time
     gates: Gates = field(default_factory=Gates)
     crops: BackgroundCrops = field(default_factory=BackgroundCrops)   # black-bar detection after a preview
+    picture_changes: dict[int, int] = field(default_factory=dict)     # per title, how often its black-bar answer was set
 
     @property
     def tmp_dir(self) -> Path:

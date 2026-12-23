@@ -149,6 +149,14 @@ class CaptionBox:
 
 
 @dataclass(frozen=True)
+class TimedCaption:
+    """The boxes shown from `start_ms` to `end_ms`, both relative to the start of the clip."""
+    start_ms: int
+    end_ms: int
+    boxes: tuple[CaptionBox, ...]
+
+
+@dataclass(frozen=True)
 class CaptionStyle:
     font: str = "anton"              # anton | noto
     fill: str = "#ffffff"

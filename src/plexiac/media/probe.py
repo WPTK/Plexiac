@@ -223,9 +223,10 @@ def _stored_crop(ctx: MediaContext, item_id: int, fingerprint: str) -> str | Non
 
 
 def _save_crop(ctx: MediaContext, item_id: int, fingerprint: str, found: str | None) -> None:
+    """A detection fills an empty answer only; one the person set while it ran stands."""
     con = ctx.connect()
     try:
-        con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ?",
+        con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ? AND crop IS NULL",
                     (found or NO_CROP, item_id, fingerprint))
     finally:
         con.close()
@@ -259,7 +260,8 @@ async def crop(ctx: MediaContext, item_id: int) -> str | None:
 async def _detect_and_save(ctx: MediaContext, item_id: int, f: MediaFacts) -> str | None:
     found = await detect_crop(ctx.runner, f)           # no connection is held while FFmpeg runs
     await asyncio.to_thread(_save_crop, ctx, item_id, f.fingerprint, found)
-    return found
+    kept = await asyncio.to_thread(_stored_crop, ctx, item_id, f.fingerprint)
+    return found if kept is None else kept or None      # the answer that stands, which may be one set while this ran
 
 
 async def stored_crop(ctx: MediaContext, item_id: int) -> str | None:
@@ -270,3 +272,38 @@ async def stored_crop(ctx: MediaContext, item_id: int) -> str | None:
     if known[1] is None:
         ctx.crops.request(ctx, item_id, crop)
     return known[1] or None
+
+
+async def crop_state(ctx: MediaContext, item_id: int) -> dict:
+    """What the editor shows: "cropped" (with the rectangle's size), "uncropped", "unknown" (not detected yet) or "off"
+    (the `auto_crop` setting is off, so a stored answer is ignored). Starts no detection."""
+    known = await _known(ctx, item_id)
+    if known is None:
+        return {"state": "off", "width": None, "height": None}
+    stored = known[1]
+    if stored is None:
+        return {"state": "unknown", "width": None, "height": None}
+    if stored == NO_CROP:
+        return {"state": "uncropped", "width": None, "height": None}
+    width, height = stored.split(":")[:2]
+    return {"state": "cropped", "width": int(width), "height": int(height)}
+
+
+def _replace_crop(ctx: MediaContext, item_id: int, fingerprint: str, value: str | None) -> None:
+    con = ctx.connect()
+    try:
+        con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ?", (value, item_id, fingerprint))
+    finally:
+        con.close()
+
+
+async def set_crop(ctx: MediaContext, item_id: int, mode: str) -> dict:
+    """The person's answer for one file version. "never" stores `NO_CROP`; "detect" clears the answer and detects again.
+
+    A detection that is already running for this file joins this one (one flight), so "detect" may return that run's
+    answer rather than a fresh decode: same file, same result."""
+    f = await facts(ctx, item_id)
+    await asyncio.to_thread(_replace_crop, ctx, item_id, f.fingerprint, NO_CROP if mode == "never" else None)
+    if mode == "detect":
+        await crop(ctx, item_id)
+    return await crop_state(ctx, item_id)
