@@ -877,6 +877,7 @@ async def test_a_delete_does_not_wait_for_a_bucket_that_does_not_answer(site):
     turn_on(app.state.con)
     saved = _saved(app, cfg)
     await client.post(f"/api/saved/{saved}/link")
+    await asyncio.gather(*app.state.link_tasks)     # the link's own flush, before the bucket changes
     gate = threading.Event()
     real = bucket.transport()
     def slow(request):
@@ -912,6 +913,7 @@ async def test_shutdown_does_not_wait_for_a_flush_the_bucket_never_answers(site)
     turn_on(app.state.con)
     saved = _saved(app, cfg)
     await client.post(f"/api/saved/{saved}/link")
+    await asyncio.gather(*app.state.link_tasks)     # the link's own flush, before the bucket changes
     gate = threading.Event()
     app.state.links_transport = httpx.MockTransport(lambda request: (gate.wait(timeout=20), httpx.Response(204))[1])
     assert (await client.delete(f"/api/saved/{saved}")).status_code == 204
@@ -1099,6 +1101,7 @@ async def test_the_page_form_delete_ends_the_link_and_does_not_wait_for_the_buck
     turn_on(app.state.con)
     saved = _saved(app, cfg)
     await client.post(f"/api/saved/{saved}/link")
+    await asyncio.gather(*app.state.link_tasks)     # the link's own flush, before the bucket changes
     assert len(bucket.objects) == 1
     gate = threading.Event()
     real = bucket.transport()
