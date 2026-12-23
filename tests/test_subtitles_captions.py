@@ -162,6 +162,7 @@ class FakeProc:
     def __init__(self, out=b"", code=0, hang=False):
         self.out, self.returncode, self.hang, self.killed, self.pid = out, code, hang, False, 1
         self.stderr = Once(b"boom")
+        self.stdin = None           # piped input is not used, as with a real Process started without it
 
     @property
     def stdout(self):
