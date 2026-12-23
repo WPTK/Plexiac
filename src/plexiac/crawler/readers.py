@@ -9,10 +9,11 @@ each, by the steps that build them.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from plexiac.media.admission import DEFAULT_BUDGET_MB, Admission
 from plexiac.models import READER_SETTING
 from plexiac.subtitles.captions import read_captions
 from plexiac.subtitles.ocr import read_pictures
@@ -29,15 +30,32 @@ class ReadNow:
     threads: int
 
 
+class Dropped(Exception):
+    """The job stopped being wanted before its next child process started."""
+
+
 @dataclass(frozen=True)
 class ReadOpts:
     """What a read may use. `readrate` slows reading of the file while someone watches (times real time, None: as fast
     as the disk allows). `threads` is how many the reader may use (one while reading is slowed). A reader starts its
-    child processes at low priority (`media.runner.spawn_low_priority`)."""
+    child processes at low priority (`media.runner.spawn_low_priority`), and runs each inside `beside`, which lends it
+    memory from the renders' budget."""
     readrate: float | None
     timeout_s: float
     threads: int = 1
     live: Callable[[], ReadNow] | None = None
+    room: Admission = field(default_factory=lambda: Admission(DEFAULT_BUDGET_MB, 1))     # the app passes the renders' own
+
+    wanted: Callable[[], bool] = lambda: True      # False once the sync removed or replaced what is being read
+
+    async def beside[T](self, weight_mb: int, work: Callable[[], Awaitable[T]]) -> T:
+        """`room.beside`, asking `wanted` each time memory is lent, so nothing starts for a job that is gone."""
+        async def checked() -> T:
+            if not self.wanted():
+                raise Dropped
+            return await work()
+
+        return await self.room.beside(weight_mb, checked)
 
     def now(self) -> ReadNow:
         """The pace allowed right now. A reader that runs for minutes or hours asks again between its steps, so a

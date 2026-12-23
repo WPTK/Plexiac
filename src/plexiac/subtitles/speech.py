@@ -20,11 +20,12 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from plexiac.media.admission import AUDIO_MB, SPEECH_MB
 from plexiac.media.chains import input_threads, output_threads
 from plexiac.media.runner import communicate_tail, ffmpeg_argv, spawn_low_priority
 
 if TYPE_CHECKING:       # the table in crawler/readers.py imports this module, so this one cannot import it back
-    from plexiac.crawler.readers import ReadOpts
+    from plexiac.crawler.readers import ReadNow, ReadOpts
 
 PROGRAM = "/usr/local/bin/whisper-cli"
 MODEL = "/opt/models/ggml-base.en-q5_1.bin"
@@ -132,24 +133,42 @@ def _tail(err: bytes, path: Path) -> str:
 async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run = run_process,
                      ffmpeg: str | None = None) -> bytes:
     """The speech of one audio stream as SRT bytes (empty when no speech was heard). Between pieces the pace is asked
-    again (`opts.now()`), so a stream that starts meanwhile slows the next piece at once. The whole read stops at
-    `opts.timeout_s` (TimeoutError)."""
+    again (`opts.now()`), so a stream that starts meanwhile slows the next piece at once. The programs together may run
+    for `opts.timeout_s` (TimeoutError); waiting for memory, and a run stopped to free it, are not counted."""
     ffmpeg = ffmpeg or shutil.which("ffmpeg")
     if ffmpeg is None:
         raise SpeechError("ffmpeg was not found on PATH")
-    deadline = time.monotonic() + opts.timeout_s
+    left = opts.timeout_s
+
+    async def child(weight_mb: int, command: Callable[[ReadNow], list[str]],
+                    stdin: bytes | None) -> tuple[int, bytes, bytes]:
+        nonlocal left
+
+        async def once() -> tuple[tuple[int, bytes, bytes], float]:
+            if left <= 0:
+                raise TimeoutError("speech reading took too long")
+            argv = command(opts.now())      # the pace of the moment it starts, after any wait
+            began = time.monotonic()
+            return await run(argv, stdin, left), time.monotonic() - began
+
+        result, took = await opts.beside(weight_mb, once)
+        left -= took
+        return result
+
     cues: list[tuple[int, int, str]] = []
     start = 0
     while True:
-        now = opts.now()
-        code, pcm, err = await run(audio_command(ffmpeg, path, audio_index, start, now.readrate), None, _left(deadline))
+        code, pcm, err = await child(
+            AUDIO_MB, lambda now, start=start: audio_command(ffmpeg, path, audio_index, start, now.readrate), None)
         if code != 0:
             raise SpeechError(f"ffmpeg exited with {code}: {_tail(err, path)}")
         samples = len(pcm) // 2
         if samples == 0:
             break
-        code, out, err = await run(speech_command(now.threads), wav_of(pcm), _left(deadline))
+        wav = wav_of(pcm)
         del pcm
+        code, out, err = await child(SPEECH_MB, lambda now: speech_command(now.threads), wav)
+        del wav
         if code != 0:
             raise SpeechError(f"the speech program exited with {code}: {_tail(err, path)}")
         text = out.decode("utf-8", "replace")
@@ -161,13 +180,6 @@ async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run =
             break
         start += PIECE_S
     return to_srt(cues)
-
-
-def _left(deadline: float) -> float:
-    left = deadline - time.monotonic()
-    if left <= 0:
-        raise TimeoutError("speech reading took too long")
-    return left
 
 
 async def read_speech(deps: Any, path: Path, track: dict, opts: ReadOpts) -> bytes:

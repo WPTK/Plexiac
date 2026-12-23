@@ -19,9 +19,10 @@ from typing import Any, cast
 
 from plexiac import settings
 from plexiac.config import Config
-from plexiac.crawler.readers import HEAVY, LANE_SETTING, READERS, ReadNow, ReadOpts
+from plexiac.crawler.readers import HEAVY, LANE_SETTING, READERS, Dropped, ReadNow, ReadOpts
 from plexiac.crawler.throttle import ORDER, PACES, Decision, Smoother, decide, read_pressure
 from plexiac.db import connect, transaction
+from plexiac.media.admission import DEFAULT_BUDGET_MB, Admission
 from plexiac.models import READER_LANES, READER_STATE
 from plexiac.subtitles.isolated import ReaderFailed
 
@@ -76,6 +77,7 @@ PLAIN_LANES = LANES[:2]
 WORKABLE = ("FROM job j JOIN item i ON i.id = j.item_id AND i.gone = 0 "
             "JOIN library l ON l.id = i.library_id AND l.enabled = 1 ")
 WAITING = WORKABLE + "WHERE j.state IN ('pending', 'running') "     # not yet read; finished and failed jobs are not
+WAITING_FOR_ROOM = "Waiting for memory while pictures and clips are made."
 REASONS = {"": "Reading at full speed.", "plex": "Reading slowly while Plex is playing.",
            "machine": "Reading slowly while the machine is busy.", "blind": "Reading slowly while Plex is out of sight."}
 
@@ -149,7 +151,8 @@ def default_client_factory(cfg: Config, con_factory: Callable[[], sqlite3.Connec
 class Crawler:
     def __init__(self, cfg: Config, con_factory: Callable[[], sqlite3.Connection], client_factory: Callable[[], Any],
                  *, deps: Deps | None = None,
-                 backoff: tuple[float, ...] = (30.0, 120.0), tick_s: float = 2.0):
+                 backoff: tuple[float, ...] = (30.0, 120.0), tick_s: float = 2.0, room: Admission | None = None):
+        self.room = room or Admission(DEFAULT_BUDGET_MB, 1)     # memory the optional readers' children share with renders
         self._cfg = cfg
         self._con_factory = con_factory
         self._client_factory = client_factory
@@ -219,7 +222,12 @@ class Crawler:
         plain = next(((i, t) for i, t in self._active.items() if i != reading), None)
         reader = (reading, self._active[reading]) if reading in self._active else None
         current = plain or reader
-        return {"state": self._state, "reason": self._reason, "why": self._why,
+        state, reason, why = self._state, self._reason, self._why
+        if reader and self.room.background_waits():      # no program of the reader's is running: it is not being read
+            reader, current = None, plain
+            if not plain and state in ("running", "slowed"):
+                state, reason, why = "idle", WAITING_FOR_ROOM, ""
+        return {"state": state, "reason": reason, "why": why,
                 "current": {"item_id": current[0], "title": current[1]} if current else None,
                 "also_reading": reader[1] if plain and reader else None,
                 "lanes": lanes, "readers": readers, "embedded_lane_enabled": embedded_on,
@@ -519,7 +527,7 @@ class Crawler:
             if row is None:
                 return
             self._active[item_id] = row["title"]
-            cues, source = await self._fetch(claim.lane, row, readrate, s)
+            cues, source = await self._fetch(claim.lane, row, readrate, s, lambda: self._mine(con, claim))
             if await asyncio.to_thread(self._write, claim, cues, source, int(s["scene_gap_ms"])):
                 self._retry_at.pop(item_id, None)
                 self._since_vocab += 1
@@ -527,6 +535,8 @@ class Crawler:
         except asyncio.CancelledError:
             await self._record(self._requeue, claim)     # whatever happens there, the cancellation goes on
             raise
+        except Dropped:
+            await self._record(self._requeue, claim)     # no attempt counted
         except Exception as e:
             outcome = await self._record(self._fail, claim, e)
             if outcome is not None:
@@ -609,7 +619,8 @@ class Crawler:
         detail.setdefault("track", None)
         con.execute("UPDATE item SET sub_detail = ? WHERE id = ?", (json.dumps(detail), item_id))
 
-    async def _fetch(self, lane: str, row: sqlite3.Row, readrate: float | None, s: dict[str, Any]) -> tuple[list, str]:
+    async def _fetch(self, lane: str, row: sqlite3.Row, readrate: float | None, s: dict[str, Any],
+                     wanted: Callable[[], bool] = lambda: True) -> tuple[list, str]:
         track = (json.loads(row["sub_detail"]) if row["sub_detail"] else {}).get("track") or {}
         if lane == "api":
             data = await self._client.subtitle_bytes(track["key"])
@@ -627,7 +638,7 @@ class Crawler:
             threads = 2 if lane in HEAVY and self._decision(s).action == "full" else 1
             # A heavy reader is slowed while it runs (`ReadOpts.live`), so its limit is the stale sweep's: the slowest pace.
             limit = lane_limit_s(lane, SLOWEST_RATE if lane in HEAVY else readrate, row["duration_ms"] or 0)
-            data = await reader(self._deps, path, {**track, "media": media}, ReadOpts(readrate, limit, threads, self._read_now))
+            data = await reader(self._deps, path, {**track, "media": media}, ReadOpts(readrate, limit, threads, self._read_now, self.room, wanted))
             source = lane
         codec = track.get("codec") if lane == "api" else "srt"        # every other reader hands back SRT
         # off the loop, and in the reader process: a file that hangs the parser fails this job, not the server
