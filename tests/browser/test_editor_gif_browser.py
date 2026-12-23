@@ -250,6 +250,21 @@ def test_an_end_that_would_pass_the_cap_pushes_the_other_end_along(browser, long
         context.close()
 
 
+def test_a_closed_sheet_does_not_pull_focus_back_from_where_it_has_gone(page_wide, scratch_app_url):
+    """The close event comes a frame after the sheet has closed: focus moved on in between must stay where it went."""
+    page = page_wide
+    open_gif(page, scratch_app_url, item=1)
+    page.locator("[data-open-sheet=options]").click()
+    expect(page.locator("#options")).to_be_visible()
+    focused = page.evaluate("""() => new Promise((done) => {
+        const sheet = document.getElementById("options");
+        sheet.addEventListener("close", () => done(document.activeElement.id), { once: true });   // after the app's own
+        sheet.close();
+        document.getElementById("gif-end").focus();
+    })""")
+    assert focused == "gif-end"
+
+
 def test_the_cap_is_the_one_from_the_limits_route_and_video_with_sound_has_its_own(browser, long_gif_url):
     context = browser.new_context(viewport=WIDE, color_scheme="light")
     page = context.new_page()
@@ -389,6 +404,95 @@ def wait_for_made_image(page) -> None:
 def make_and_wait(page) -> None:
     page.locator("#make-gif").click()
     expect(page.locator("#kind")).to_be_visible(timeout=MADE)
+
+
+def test_each_line_sends_follow_without_typed_words_and_is_remembered(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script("if (!sessionStorage.cleared) { localStorage.clear(); sessionStorage.cleared = '1'; }")
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    expect(page.locator("#caption")).to_be_enabled()
+    page.locator("[data-open-sheet=options]").click()
+    page.locator("[data-opt=follow] [data-value=each]").click()
+    expect(page.locator("[data-opt=follow] [data-value=each]")).to_have_attribute("aria-pressed", "true")
+    page.keyboard.press("Escape")
+    expect(page.locator("#caption")).to_be_disabled()
+    release = hold_clip(page)
+    with page.expect_request(lambda r: r.url.endswith("/api/clip") and r.method == "POST") as request:
+        page.locator("#make-gif").click()
+    body = json.loads(request.value.post_data)
+    assert body["follow"] is True
+    assert body["boxes"] == [{"text": "", "position": "bottom", "size": 1, "align": "center"}]
+    release()
+    page.unroute("**/api/clip")
+    page.reload(wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    expect(page.locator("#caption")).to_be_disabled()
+    page.evaluate("localStorage.clear()")
+
+
+def test_each_line_takes_the_old_caption_off_the_preview(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script("if (!sessionStorage.cleared) { localStorage.clear(); sessionStorage.cleared = '1'; }")
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    page.locator("#caption").fill("OLD WORDS")
+    page.locator("[data-open-sheet=options]").click()
+    # the request with no caption: the one still queued from typing may go out first
+    with page.expect_request(lambda r: r.url.endswith("/api/meme") and r.method == "POST"
+                             and json.loads(r.post_data)["boxes"] == []):
+        page.locator("[data-opt=follow] [data-value=each]").click()
+    page.keyboard.press("Escape")
+    assert "OLD WORDS" not in page.locator("#pic").get_attribute("alt")
+    page.evaluate("localStorage.clear()")
+
+
+def test_a_timing_change_drops_a_gif_made_line_by_line(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script("if (!sessionStorage.cleared) { localStorage.clear(); sessionStorage.cleared = '1'; }")
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    page.locator("[data-open-sheet=options]").click()
+    page.locator("[data-opt=follow] [data-value=each]").click()
+    page.keyboard.press("Escape")
+    page.route("**/api/clip", lambda route: route.fulfill(status=200, content_type="image/gif", body=b"GIF89a"))
+    page.route("**/api/saved", lambda route: route.fulfill(status=201, content_type="application/json", body='{"id": 1}'))
+    page.locator("#make-gif").click()
+    expect(page.locator("#make-gif")).to_be_hidden()
+    page.locator("[data-open-sheet=options]").click()
+    page.route("**/api/items/1/offset", lambda route: route.fulfill(status=200, content_type="application/json", body="{}"))
+    page.locator("[data-shift='250']").click()
+    page.keyboard.press("Escape")
+    expect(page.locator("#make-gif")).to_be_visible()
+    page.evaluate("localStorage.clear()")
+
+
+def test_a_timing_change_in_another_mode_still_saves_the_followed_gif_again(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script("if (!sessionStorage.cleared) { localStorage.clear(); sessionStorage.cleared = '1'; }")
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    page.locator("[data-open-sheet=options]").click()
+    page.locator("[data-opt=follow] [data-value=each]").click()
+    page.keyboard.press("Escape")
+    page.route("**/api/clip", lambda route: route.fulfill(status=200, content_type="image/gif", body=b"GIF89a"))
+    page.route("**/api/saved", lambda route: route.fulfill(status=201, content_type="application/json", body='{"id": 1}'))
+    page.route("**/api/items/1/offset", lambda route: route.fulfill(status=200, content_type="application/json", body="{}"))
+    with page.expect_request("**/api/saved"):
+        page.locator("#make-gif").click()
+    page.locator("[data-modes] [data-mode=meme]").click()
+    page.locator("[data-open-sheet=options]").click()
+    page.locator("[data-shift='250']").click()
+    expect(page.locator("#shift")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.locator("[data-modes] [data-mode=gif]").click()
+    with page.expect_request("**/api/saved"):
+        page.locator("#make-gif").click()
+    page.evaluate("localStorage.clear()")
 
 
 def test_make_gif_sends_one_request_shows_progress_and_then_plays_the_gif_in_a_loop(page_wide, scratch_app_url):
@@ -673,7 +777,7 @@ def test_options_in_gif_mode_has_one_file_row_and_the_file_choice_is_remembered(
     expect(sheet).to_be_visible()
     words = sheet.inner_text()
     assert not BANNED.search(words), words
-    assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "GIF", "Video with sound", "Earlier", "On time", "Later"]
+    assert sheet.locator("button:visible").all_inner_texts() == ["", "Top", "Bottom", "Small", "Medium", "Large", "GIF", "Video with sound", "One", "Each line", "Earlier", "On time", "Later", "Detect again", "Never crop"]
     assert "WebP" not in words and sheet.locator("details, [aria-expanded]").count() == 0
     for el in sheet.locator("button:visible").all():
         box = el.bounding_box()

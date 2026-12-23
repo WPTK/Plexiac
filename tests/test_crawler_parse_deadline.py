@@ -7,17 +7,11 @@ import dataclasses
 import time
 
 import psutil
-import pytest
 
 from plexiac import db
 from plexiac.crawler.worker import Crawler
 from plexiac.subtitles.isolated import ParseWorker
 from test_crawler_support import FakeClient, FakeDeps, add_item, add_library
-
-
-@pytest.fixture(autouse=True)
-def no_pressure_file(monkeypatch):
-    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: None)
 
 
 class LongLineClient(FakeClient):

@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from PIL import Image
@@ -95,14 +96,22 @@ def find_same(con: sqlite3.Connection, *, kind: str, item_id: int | None, params
     return _row(row) if row else None
 
 
+def supersede(con: sqlite3.Connection, item_id: int) -> None:
+    """The picture of this title has changed (its black-bar answer): what is saved stays, but no later save is answered
+    with it. The mark is an extra key in `params`, which nothing that opens an entry reads."""
+    con.execute("UPDATE saved SET params = json_set(params, '$.superseded', 1) WHERE item_id = ?", (item_id,))
+
+
 def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id: int | None, params: dict,
-         data: bytes | Path, mime: str, thumb: bytes | Path | None = None, reuse: bool = False) -> int:
+         data: bytes | Path, mime: str, thumb: bytes | Path | None = None, reuse: bool = False,
+         outdated: Callable[[], bool] | None = None) -> int:
     """Store a result and its thumbnail; returns the new id. When the gallery would pass its cap
     the oldest entries are removed first (rows and files), never the one being written. A single file larger than the
     whole cap is refused with a ValueError before anything is removed; a file that fits alone but not with its
     thumbnail is saved without the thumbnail, so one save never empties the gallery and still ends over the cap. With `reuse`, an entry already holding the same
     piece (see `find_same`) is returned instead of a copy; the check runs inside the write transaction, so two
-    identical saves arriving together store one.
+    identical saves arriving together store one. `outdated` is asked inside the same transaction: True means the picture
+    changed while this one was made, so it is stored marked (see `supersede`) and nothing older is reused for it.
 
     Pillow cannot read an MP4, so a clip passes `thumb` (a poster frame, bytes or a file); without it an MP4 gets
     no thumbnail. For image types `thumb` is optional: the first frame of the saved file is used by default.
@@ -133,6 +142,8 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
             pending_thumb.unlink(missing_ok=True)
             has_thumb, thumb_bytes = False, 0
         with db.transaction(con):
+            if outdated is not None and outdated():
+                params, reuse = {**params, "superseded": 1}, False
             if reuse and (same := find_same(con, kind=kind, item_id=item_id, params=params)) is not None:
                 pending.unlink(missing_ok=True)
                 pending_thumb.unlink(missing_ok=True)
@@ -160,7 +171,7 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
             # the new file already replaced the old one, so it must not be unlinked.
             if rel and _inside(cfg, rel) not in final:
                 _inside(cfg, rel).unlink(missing_ok=True)
-    return saved_id
+    return saved_id  # pyright: ignore[reportReturnType] - set by the INSERT
 
 
 def listing(con: sqlite3.Connection, *, limit: int = 60, before_id: int | None = None) -> list[dict]:

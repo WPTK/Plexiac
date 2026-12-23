@@ -33,6 +33,7 @@ ENGINES = ("chromium", "webkit")
 
 def load_script(name: str, path: Path):
     spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None  # noqa: S101 - a file that is in this repository
     module = importlib.util.module_from_spec(spec)
     sys.modules[name] = module
     spec.loader.exec_module(module)
@@ -278,7 +279,7 @@ def gh_check_runs(sha: str, run: Callable[..., subprocess.CompletedProcess] = su
 
 def ci_yml_at(sha: str) -> str:
     """The workflow file as it was at the commit being gated, not as the checkout has it."""
-    done = subprocess.run(["git", "show", f"{sha}:.github/workflows/ci.yml"], capture_output=True, text=True,
+    done = subprocess.run(["git", "show", f"{sha}:.github/workflows/ci.yml"], capture_output=True, text=True,  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
                           encoding="utf-8", cwd=ROOT)
     if done.returncode != 0:
         raise SystemExit(f"the commit has no .github/workflows/ci.yml: {sha[:12]}")
@@ -286,7 +287,7 @@ def ci_yml_at(sha: str) -> str:
 
 
 def commit_time(sha: str) -> int:
-    done = subprocess.run(["git", "show", "-s", "--format=%ct", sha], capture_output=True, text=True, cwd=ROOT)
+    done = subprocess.run(["git", "show", "-s", "--format=%ct", sha], capture_output=True, text=True, cwd=ROOT)  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
     return int(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip().isdigit() else 0
 
 
@@ -303,14 +304,14 @@ def stale_inputs(files: dict[str, Path | None], since: int) -> list[str]:
 
 
 def resolve(commit: str) -> str:
-    done = subprocess.run(["git", "rev-parse", "--verify", commit + "^{commit}"], capture_output=True, text=True, cwd=ROOT)
+    done = subprocess.run(["git", "rev-parse", "--verify", commit + "^{commit}"], capture_output=True, text=True, cwd=ROOT)  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
     if done.returncode != 0:
         raise SystemExit(f"not a commit: {commit}")
     return done.stdout.strip()
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("commit", help="the commit id (or HEAD) whose check runs are read")
     ap.add_argument("--out", type=Path, default=ROOT / ".local" / "release-gate" / "RELEASE_GATE.md")
     ap.add_argument("--browser-report", type=Path, help="the folder the browser pass wrote")

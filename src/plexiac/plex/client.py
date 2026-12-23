@@ -121,7 +121,7 @@ def parse_item(meta: dict, library_key: str, show: dict | None = None) -> PlexIt
         directors=list(dict.fromkeys(show.get("directors", []) + _tags(meta, "Director"))),
         collections=list(dict.fromkeys(show.get("collections", []) + _tags(meta, "Collection"))),
         studio=meta.get("studio") or show.get("studio"), resolution=_resolution(media.get("videoResolution")),
-        hdr=_hdr(video), file=part.get("file"), file_size=part.get("size") or 0)
+        hdr=_hdr(video), file=part.get("file"), file_size=part.get("size") or 0)  # pyright: ignore[reportArgumentType] - _hdr returns only these words
     v = video or {}
     facts = {"container": media.get("container"), "video_codec": media.get("videoCodec") or v.get("codec"),
              "scan_type": v.get("scanType"), "pixel_aspect": v.get("pixelAspectRatio"),

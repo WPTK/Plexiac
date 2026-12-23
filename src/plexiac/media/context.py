@@ -5,16 +5,50 @@ import asyncio
 import shutil
 import sqlite3
 import tempfile
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TypeVar
 
 from plexiac.config import Config
+from plexiac.media import chains
 from plexiac.media.background import BackgroundCrops
 from plexiac.media.cache import DiskCache
 from plexiac.media.flight import Flights
-from plexiac.media.runner import Busy, Runner
+from plexiac.media.runner import Busy, FFmpegError, Runner
+from plexiac.models import MediaFacts
+
+HW_FAILURES = 3                   # this many in a row and the graphics device is left alone until the next start
+T = TypeVar("T")
+
+
+@dataclass
+class HwDecode:
+    """The graphics device that decodes video, when the start-up probe found one that works."""
+    device: str | None = None
+    present: bool = False         # a render device is in the container, whether or not it works
+    failures: int = 0
+    failed: bool = False          # switched off after `HW_FAILURES`, or one timeout
+
+    async def run(self, f: MediaFacts, attempt: Callable[[str | None], Awaitable[T]]) -> T:
+        """`attempt(device)` when the device may decode `f`, and `attempt(None)`, the processor, when it may not or the
+        device's attempt failed. No start-up probe can tell which files a device refuses. A failure counts against the
+        device only when the processor then succeeds: otherwise the file is the problem."""
+        device = self.device
+        if device is None or not chains.hw_applies(f):
+            return await attempt(None)
+        try:
+            done = await attempt(device)
+        except FFmpegError as e:
+            done = await attempt(None)
+            self.failures += 1
+            # a timeout costs the whole time limit before the processor even starts: once is enough
+            if self.failures >= HW_FAILURES or e.returncode == -1:
+                self.device, self.failed = None, True
+            return done
+        self.failures = 0
+        return done
 
 
 class Gate:
@@ -55,9 +89,11 @@ class MediaContext:
     cache: DiskCache
     resolve_path: Callable[[sqlite3.Row], Path | None]         # item row -> local media file, None when unmapped
     dv5_placebo: bool = False                                  # result of the startup self-test of the Vulkan path
+    hw: HwDecode = field(default_factory=HwDecode)             # hardware decoding, set by the startup self-test
     flights: Flights = field(default_factory=Flights)          # one render per cache key at a time
     gates: Gates = field(default_factory=Gates)
     crops: BackgroundCrops = field(default_factory=BackgroundCrops)   # black-bar detection after a preview
+    picture_changes: dict[int, int] = field(default_factory=dict)     # per title, how often its black-bar answer was set
 
     @property
     def tmp_dir(self) -> Path:

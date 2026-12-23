@@ -288,9 +288,11 @@ def test_a_saved_thumbnail_waits_in_a_tinted_box(page_phone, saved_app_url):
     page.goto(base + "/saved", wait_until="domcontentloaded")
     box = page.locator("#wall .hit .pic").first
     expect(box).to_have_attribute("data-waiting", "")
+    waiting = box.evaluate(BACKGROUND)
     assert box.get_attribute("aria-busy") is None, "a lazy picture that may not have started is never announced as busy"
     hold.release()
     expect(box).not_to_have_attribute("data-waiting", "")
+    assert waiting != box.evaluate(BACKGROUND) == "rgb(0, 0, 0)", "the tile was tinted while it waited, plain once loaded"
     assert base_of(page) == base
 
 
@@ -316,6 +318,12 @@ def test_tiles_below_the_fold_are_not_marked_busy_and_keep_their_description(pag
     """A lazy picture the browser has not started to fetch is not loading: no tile is marked busy for it, and each
     tile's description is reachable by its name whether or not it has been scrolled to."""
     page = page_phone
+    # How far ahead a browser starts a lazy picture differs by engine and platform (thousands of pixels). Tall tiles put the
+    # last ones further down than any of them reaches, so some pictures are certainly never started.
+    def tall(route):
+        response = route.fetch()
+        route.fulfill(response=response, body=response.text() + "\n.p-saved #wall .hit { min-height: 700px; }")
+    page.route("**/saved.css*", tall)
     page.goto(saved_app_url + "/", wait_until="domcontentloaded")
     seed(page, pieces=59)
     go(page, "/saved?page=2")                                  # two loads: sixty tiles, a wall several screens long

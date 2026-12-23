@@ -135,6 +135,9 @@ class MediaFacts:
     sar: float                       # pixel aspect ratio; 1.0 = square pixels
     hdr: Literal["SDR", "HDR10", "HLG", "DV5", "DV-HDR10", "DV-HLG", "DV-SDR"]
     fingerprint: str                 # changes when the file changes
+    container: str = ""              # ffprobe's format name ("mpegts", "matroska,webm", ...); "" = ffprobe gave none
+    origin_s: float = 0.0            # the file's first timestamp, seconds: what every time in the app counts from
+    video_start_s: float | None = None   # the picture's first timestamp, later than `origin_s` when sound leads
 
 
 @dataclass(frozen=True)
@@ -145,6 +148,14 @@ class CaptionBox:
     y: float = 0.9
     size: float = 1.0                # multiplier on the default font size
     align: Literal["left", "center", "right"] = "center"
+
+
+@dataclass(frozen=True)
+class TimedCaption:
+    """The boxes shown from `start_ms` to `end_ms`, both relative to the start of the clip."""
+    start_ms: int
+    end_ms: int
+    boxes: tuple[CaptionBox, ...]
 
 
 @dataclass(frozen=True)

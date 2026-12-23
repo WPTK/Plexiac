@@ -14,7 +14,7 @@ import sqlite3
 import time
 import unicodedata
 import uuid
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from pathlib import Path
 from typing import Annotated, Any, Literal
 from urllib.parse import quote
@@ -27,6 +27,7 @@ from pydantic import BaseModel, Field, StringConstraints, ValidationError
 from starlette.datastructures import FormData
 from starlette.formparsers import MultiPartException, MultiPartParser
 
+from plexiac.index import timing
 from plexiac.lifecycle import RETRY_AFTER_S
 from plexiac.media import clip as clips
 from plexiac.media import frames, history, knobs, links, probe
@@ -38,7 +39,8 @@ from plexiac.media.imagesafe import ImageTooLarge, open_image_safely
 from plexiac.media.paths import MediaMissing, MediaOutsideRoots
 from plexiac.media.runner import Busy, Cancelled, FFmpegError
 from plexiac.media.strip import compose_strip
-from plexiac.models import CaptionBox, CaptionStyle
+from plexiac.models import CaptionBox, CaptionStyle, TimedCaption
+from plexiac.textnorm import caption_from_line
 from plexiac.web import errors
 from plexiac.web.params import MAX_INT, MAX_PARAMS_CHARS, Whole, saved_params_problem, whole_or_none
 
@@ -63,7 +65,7 @@ HEADER_APPROX = "X-Plexiac-Approximate-Colour"
 HEADER_MISSING = "X-Plexiac-Caption-Missing"   # the characters no font draws, percent-encoded; absent when none
 
 
-def _describe(errors: list[dict]) -> str:
+def _describe(errors: Sequence[Any]) -> str:
     err = errors[0]
     field = ".".join(str(p) for p in err["loc"] if p not in ("body", "query"))
     return f"The value for '{field}' is not valid: {str(err['msg']).rstrip('.')}."
@@ -96,9 +98,9 @@ Colour = Annotated[str, StringConstraints(pattern=r"^#[0-9a-fA-F]{6}$")]
 class BoxIn(BaseModel):
     text: str = Field(max_length=MAX_TEXT)
     position: Literal["top", "bottom", "custom"] = "bottom"
-    x: float = Field(0.5, ge=0, le=1)
-    y: float = Field(0.9, ge=0, le=1)
-    size: float = Field(1.0, ge=0.3, le=3.0)
+    x: float = Field(default=0.5, ge=0, le=1)
+    y: float = Field(default=0.9, ge=0, le=1)
+    size: float = Field(default=1.0, ge=0.3, le=3.0)
     align: Literal["left", "center", "right"] = "center"
 
 
@@ -106,9 +108,9 @@ class StyleIn(BaseModel):
     font: Literal["anton", "noto"] = "anton"
     fill: Colour = "#ffffff"
     stroke: Colour = "#000000"
-    stroke_ratio: float = Field(0.07, ge=0, le=0.2)
+    stroke_ratio: float = Field(default=0.07, ge=0, le=0.2)
     uppercase: bool = True
-    max_width: float = Field(0.92, ge=0.3, le=1.0)
+    max_width: float = Field(default=0.92, ge=0.3, le=1.0)
 
 
 Boxes = Annotated[list[BoxIn], Field(max_length=MAX_BOXES)]
@@ -134,6 +136,10 @@ class StripIn(BaseModel):
     width: int = Field(720, ge=240, le=1440)
 
 
+class CropIn(BaseModel):
+    mode: Literal["never", "detect"]
+
+
 class ClipIn(BaseModel):
     item: int = Field(ge=1, le=MAX_INT)
     start: int = Field(ge=0, le=MAX_INT)
@@ -143,10 +149,45 @@ class ClipIn(BaseModel):
     boxes: Boxes = []
     style: StyleIn = StyleIn()
     sound: bool = False
+    follow: bool = False
 
 
 def _boxes(boxes: list[BoxIn]) -> list[CaptionBox]:
     return [CaptionBox(**b.model_dump()) for b in boxes]
+
+
+MAX_FOLLOW_LINES = 12
+MIN_LINE_MS = 100
+
+
+def _timed_lines(cues: list[tuple[int, int, str]], start: int, end: int, box: BoxIn | None) -> list[TimedCaption]:
+    """The lines of a followed clip: cues cut to [start, end], times relative to the start, one line on screen at a time.
+    Cues that start within MIN_LINE_MS of each other share the screen (by their own start times, so lines already up when
+    the clip begins are not glued together); otherwise a line ends where the next begins, and one left under
+    MIN_LINE_MS is dropped. Each carries the request's first box (position, size, align) with the words of the line; the
+    words never leave the picture that is drawn from them."""
+    base = box or BoxIn(text="")
+    out: list[TimedCaption] = []
+    group = 0              # the unclipped start of the line being built
+    for a, b, text in cues:
+        words = caption_from_line(text)[:MAX_TEXT]
+        if not words:
+            continue
+        first, last = max(a, start) - start, min(b, end) - start
+        if out and a - group < MIN_LINE_MS:          # the one before would be too short to show: neither is lost
+            prior = out.pop()
+            words = f"{prior.boxes[0].text}\n{words}"[:MAX_TEXT]
+            first, last = prior.start_ms, max(last, prior.end_ms)
+        else:
+            group = a
+        out.append(TimedCaption(first, last, (CaptionBox(**{**base.model_dump(), "text": words}),)))
+    for i in range(len(out) - 1):
+        if out[i].end_ms > out[i + 1].start_ms:
+            out[i] = TimedCaption(out[i].start_ms, out[i + 1].start_ms, out[i].boxes)
+    out = [line for line in out if line.end_ms - line.start_ms >= MIN_LINE_MS]
+    if len(out) > MAX_FOLLOW_LINES:
+        raise ValueError("Use a shorter GIF for line-by-line captions.")
+    return out
 
 
 def _style(style: StyleIn) -> CaptionStyle:
@@ -168,6 +209,8 @@ def _translate(e: Exception) -> JSONResponse:
     if isinstance(e, FFmpegError):
         if e.returncode == -1:
             return _fail(504, "Rendering took too long and was stopped.", code="render_timeout")
+        if e.returncode == 0:
+            return _fail(502, "No frame could be made here. Try another moment.", code="no_picture")
         return _fail(502, "The file for this title could not be read. Try again.", code="source_unreadable")
     if isinstance(e, KeyError):
         return _fail(404, "That title is gone. Search again.", code="title_gone")
@@ -321,7 +364,9 @@ async def _strip(ctx: MediaContext, body: StripIn, cancel: asyncio.Event) -> tup
         hold.release()
 
 
-async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins) -> clips.ClipResult:
+async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pins,
+                offset_ms: int | None = None) -> clips.ClipResult:
+    """`offset_ms` is the subtitle timing a save has already recorded; None reads the title's own."""
     if body.end <= body.start:
         raise ValueError("The end must come after the start.")
     if body.sound and body.format != "mp4":
@@ -329,9 +374,13 @@ async def _clip(request: Request, body: ClipIn, cancel: asyncio.Event, hold: Pin
     cap = (await _db(request, lambda con: knobs.get(con, "clip_max_s")))[body.format]
     if body.end - body.start > cap * 1000:
         raise ValueError(f"Use {cap} seconds or less.")
+    lines: list[TimedCaption] = []
+    if body.follow:      # the server reads the lines itself: the offset is applied in one place, and no text comes from the browser
+        cues = await _db(request, lambda con: timing.cues_between(con, body.item, body.start, body.end, offset_ms))
+        lines = _timed_lines(cues, body.start, body.end, body.boxes[0] if body.boxes else None)
     return await clips.render_clip(_ctx(request), body.item, body.start, body.end, fmt=body.format,
-                                   preset=body.preset, boxes=_boxes(body.boxes), style=_style(body.style),
-                                   cancel=cancel, hold=hold, sound=body.sound)
+                                   preset=body.preset, boxes=[] if body.follow else _boxes(body.boxes),
+                                   style=_style(body.style), cancel=cancel, hold=hold, sound=body.sound, lines=lines)
 
 
 def _item_label(con: sqlite3.Connection, item_id: int | None) -> str | None:
@@ -623,7 +672,15 @@ async def _save_render(request: Request, raw: dict) -> Response:
         return _fail(422, "The value for 'title' is not valid: at most 200 characters.")
     cfg = _ctx(request).cfg
     params = body.model_dump()
+    if params.get("follow") is False:
+        del params["follow"]          # the saved key of a clip made before the field existed, so those rows still match
     first_item = body.panels[0].item if isinstance(body, StripIn) else body.item
+    if params.get("follow"):          # the lines move with the subtitle timing, so it is part of which piece this is
+        shift = await _db(request, lambda con: timing.item_offset(con, first_item))
+        if shift:
+            params["offset_ms"] = shift
+    changes = _ctx(request).picture_changes
+    seen = changes.get(first_item, 0)          # a change of the picture from here on makes this render out of date
     same = await _db(request, lambda con: history.find_same(con, kind=source, item_id=first_item, params=params))
     if same is not None:                    # the same piece is already saved: answer with that entry, render nothing
         return JSONResponse(_entry(same), status_code=200)
@@ -639,7 +696,7 @@ async def _save_render(request: Request, raw: dict) -> Response:
         else:
             hold = _ctx(request).cache.holder()      # the cached files stay put until they are copied
             try:
-                result = await _clip(request, body, cancel, hold)
+                result = await _clip(request, body, cancel, hold, params.get("offset_ms", 0))
                 data, thumb, mime, item = result.path, result.poster, CLIP_TYPES[body.format], body.item
                 return await store_entry(data, thumb, mime, item)
             finally:
@@ -650,7 +707,7 @@ async def _save_render(request: Request, raw: dict) -> Response:
         def store(con: sqlite3.Connection) -> dict:
             label = (title or "").strip() or _item_label(con, item) or "Saved item"
             return _save(con, cfg, kind=source, title=label, item_id=item, params=params, data=data, mime=mime,
-                         thumb=thumb, reuse=True)
+                         thumb=thumb, reuse=True, outdated=lambda: changes.get(first_item, 0) != seen)
         async with _ctx(request).gates.decode.enter():          # the thumbnail is decoded here
             stored = await _db(request, store)
         _flush_links_later(request)               # a save that made room left objects on the deletion list
@@ -701,11 +758,16 @@ async def saved_file(request: Request, saved_id: Whole, download: bool = False) 
 @router.get("/api/saved/{saved_id}/thumb")
 async def saved_thumb(request: Request, saved_id: Whole) -> Response:
     cfg = _ctx(request).cfg
+
+    def find(con: sqlite3.Connection) -> Path | None:     # the file is looked for here, off the event loop
+        path = history.thumb(con, cfg, saved_id)
+        return path if path is not None and path.is_file() else None
+
     try:
-        path: Path | None = await _db(request, lambda con: history.thumb(con, cfg, saved_id))
+        path = await _db(request, find)
     except KeyError:
         return _fail(404, "That is no longer in Saved.", code="saved_gone")
-    if path is None or not path.is_file():
+    if path is None:
         return _fail(404, "That Saved entry has no frame.")
     return FileResponse(path, media_type=JPEG, headers={"Cache-Control": "private, max-age=86400"})
 
@@ -804,6 +866,32 @@ async def item_media(request: Request, item_id: Whole) -> Response:
         f = await probe.facts(_ctx(request), item_id)
         return JSONResponse({"item_id": item_id, "fps": round(f.fps, 3), "frame_ms": round(1000 / f.fps, 3),
                              "duration_ms": f.duration_ms})
+    return await _serve(request, work)
+
+
+@router.get("/api/items/{item_id}/crop")
+async def item_crop(request: Request, item_id: Whole) -> Response:
+    """Whether black bars were cropped from this title; starts no detection."""
+    async def work(cancel: asyncio.Event) -> Response:
+        return JSONResponse(await probe.crop_state(_ctx(request), item_id))
+    return await _serve(request, work)
+
+
+@router.put("/api/items/{item_id}/crop")
+async def item_crop_set(request: Request, item_id: Whole, body: CropIn) -> Response:
+    """The person's answer for this file version: never crop it, or detect again."""
+    changes = _ctx(request).picture_changes
+
+    async def outdate() -> None:
+        changes[item_id] = changes.get(item_id, 0) + 1              # first the count, then the rows: see _save_render
+        await _db(request, lambda con: history.supersede(con, item_id))
+
+    async def work(cancel: asyncio.Event) -> Response:
+        await outdate()
+        try:
+            return JSONResponse(await probe.set_crop(_ctx(request), item_id, body.mode))
+        finally:
+            await outdate()           # what was saved while the answer was changing may hold either picture
     return await _serve(request, work)
 
 

@@ -21,6 +21,20 @@ async def _probe_vulkan(app: Any, runner: Runner) -> None:
         app.state.media = dataclasses.replace(app.state.media, dv5_placebo=True)
 
 
+async def _probe_hwaccel(app: Any, runner: Runner) -> None:
+    """Hardware decoding is decided in the background; until it answers, the processor decodes."""
+    hw = app.state.media.hw                 # shared by every copy of the context; taken before the first wait
+    nodes = await asyncio.to_thread(selftest.render_nodes)
+    device = await selftest.hwaccel_device(runner, nodes)
+    # both at once: until the answer is in, the Status page must not say the device did not work
+    hw.present, hw.device = bool(nodes), device
+
+
+async def _self_tests(app: Any, runner: Runner) -> None:
+    await _probe_hwaccel(app, runner)
+    await _probe_vulkan(app, runner)
+
+
 def clean_scratch(directory: Path) -> int:
     """Remove everything inside the scratch directory (left by a crash); never follows a link out of it."""
     removed = 0
@@ -85,7 +99,7 @@ async def start_media(app: Any, cfg: Config) -> None:
     # never delays start-up
     app.state.media_links_retry = asyncio.create_task(
         asyncio.to_thread(_retry_link_deletes, connect, getattr(app.state, "links_transport", None)))
-    app.state.media_selftest = asyncio.create_task(_probe_vulkan(app, runner))
+    app.state.media_selftest = asyncio.create_task(_self_tests(app, runner))
 
 
 async def cancel_media_work(app: Any) -> None:

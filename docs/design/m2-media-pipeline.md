@@ -148,6 +148,9 @@ async def stored_crop(ctx: MediaContext, item_id: int) -> str | None    # for pr
 - `probe.crop` stores `''` when detection ran and found nothing to crop; `NULL` means not checked yet. A new file
   fingerprint resets both. A sample that could not run (an FFmpeg error or a timeout) is not a vote for "no bars":
   detection raises, `crop` returns None for this request and stores nothing, so the next request tries again.
+- The person can overwrite the stored answer for one file version: `probe.set_crop(ctx, item, "never")` stores `''` and `"detect"` clears it and detects again;
+  `probe.crop_state` reads it (`cropped`, `uncropped`, `unknown`, `off`) without detecting. Routes: `GET` and `PUT /api/items/{id}/crop`. A detection fills an empty
+  answer only (`_save_crop` writes `WHERE crop IS NULL`), so one that was running cannot undo the person's answer. "Never" follows the file version like a detected answer: a new file resets it. The scrub thumbnails (`GET /api/frame`) may show the old crop for up to a day from the browser cache; the main picture is a POST and does not.
 - **Previews never wait for detection.** `frames.still(..., accurate=False)` and `frames.strip` call `stored_crop`: the
   stored answer, or no crop at once plus a request to `ctx.crops` (`media/background.py`, `BackgroundCrops`). That
   runs one detection at a time, one flight per item through `ctx.flights`, drops a request when the FFmpeg queue has
@@ -188,6 +191,16 @@ def still_cmd(f, t_ms, out: str, *, height, crop, accurate=True, tonemap="hable"
   `admission.PLACEBO_MB_PER_MPIXEL` (scaled by frame size) in place of `TONEMAP_MB`; a 2160p frame peaked near 600 MB, so
   that size is raised to the whole budget and runs alone, which keeps it under the container gate's FFmpeg limit.
   `frames.py` and `clip.py` own the retry; a render without the filter is approximate.
+- **Hardware decoding (VA-API).** When a render device is in the container and a one-frame upload to it works at
+  start (`selftest.hwaccel_device`), stills and clips of H.264, HEVC and VP9 add `-hwaccel vaapi
+  -hwaccel_device <node>` to the media input (`chains.hw_input_args`, after `-threads N` and the Vulkan options).
+  AV1, interlaced, MPEG-2, VC-1 and Dolby Vision profile 5 files and the black-bar samples stay on the processor.
+  Frames come back to system memory, so the filters do not change. For the three codecs FFmpeg itself falls back to
+  software decoding when the chip refuses a format, and the command then succeeds; its AV1 VA-API decoder has no such
+  fallback, which is why AV1 is left out. `context.HwDecode.run` repeats a failed attempt (a still with no picture
+  included) without the device, and switches the device off after three such failures in a row or one timeout. The
+  pictures are the same up to decoder rounding, so the cache key does not say which decoded them.
+  `admission.HW_MB_PER_MPIXEL` is the driver's share of the memory estimate.
 - The functions are pure: same inputs, same argument list. Table-test them.
 
 ## `media/cache.py` : bounded disk cache
@@ -286,6 +299,10 @@ async def render_clip(ctx, item_id: int, start_ms: int, end_ms: int, *, fmt: Lit
 - The output is never wider than the source picture, never upscaled, and both sides are even.
 - The caption layer is rendered once by `caption_layer` at the output size and written as a PNG in a temporary
   directory under `ctx.tmp_dir`; a clip with no caption has no overlay input. User text never enters a filter graph.
+  A followed clip (`follow`) has one such PNG per subtitle line and one `overlay` per PNG, each with
+  `enable=gte(t,A)*lt(t,B)` (seconds, plus the hybrid seek's run-in). The server reads the lines from the cues itself
+  (`timing.cues_between`, offset applied once), at most 12; a line ends where the next begins. A clip with the option
+  off keeps its single static layer and its command line.
 - **MP4:** `libx264 -preset medium -pix_fmt yuv420p -movflags +faststart -an`, CRF 23 with `-maxrate` and
   `-bufsize` (twice the rate) derived from the budget and the duration (92 percent of it, as a rate cap).
 - **WebP:** `libwebp_anim -lossless 0 -quality 60 -loop 0`.

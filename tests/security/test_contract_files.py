@@ -90,6 +90,8 @@ WRITE_ALLOWLIST: dict[tuple[str, str, str, str], str] = {
      "tempfile.mkdtemp(prefix='r-', dir=self.tmp_dir)"): 'one scratch folder per render, inside the scratch folder under the data folder',
     ('media/frames.py', '_produce', '.unlink',
      'out.unlink(missing_ok=True)'): 'removes a scratch output after a failed cut',
+    ('media/frames.py', '_produce.decode', '.unlink',
+     'out.unlink(missing_ok=True)'): 'removes the same scratch output before the processor decodes a cut again',
     ('media/history.py', 'delete', '.unlink',
      '_inside(cfg, rel).unlink(missing_ok=True)'): 'deletes one gallery file, path checked by _inside()',
     ('media/history.py', 'save', '.mkdir',
@@ -101,7 +103,7 @@ WRITE_ALLOWLIST: dict[tuple[str, str, str, str], str] = {
     ('media/history.py', 'save', '.unlink',
      'pending.unlink(missing_ok=True)'): 'removes the pending copy when an identical piece already exists',
     ('media/history.py', 'save', '.unlink',
-     'pending_thumb.unlink(missing_ok=True)'): 'removes the pending thumbnail when an identical piece already exists',
+     'pending_thumb.unlink(missing_ok=True)'): 'removes the pending thumbnail (a .pending- name in the saved folder) when it would take the piece over the limit, or an identical piece already exists',
     ('media/history.py', 'save', '.write_bytes',
      'pending.write_bytes(data)'): 'a gallery file into a pending name',
     ('media/history.py', 'save', 'os.replace',
@@ -146,7 +148,9 @@ WRITE_ALLOWLIST: dict[tuple[str, str, str, str], str] = {
 
 
 # Entries that appear more than once in the tree: the key, then how many times. Every other entry counts once.
-WRITE_COUNTS: dict[tuple[str, str, str, str], int] = {}
+WRITE_COUNTS: dict[tuple[str, str, str, str], int] = {
+    ('media/history.py', 'save', '.unlink', 'pending_thumb.unlink(missing_ok=True)'): 2,
+}
 
 
 def _listed() -> Counter:

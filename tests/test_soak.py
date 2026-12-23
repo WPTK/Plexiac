@@ -250,6 +250,26 @@ def test_a_client_level_http_error_is_a_dropped_connection_too(exc):
     assert result.requests and all(r["status"] is None for r in result.requests)
 
 
+def test_a_server_that_is_gone_after_the_run_is_reported_as_unhealthy(monkeypatch, tmp_path):
+    class Gone:
+        def __init__(self, port):
+            pass
+
+        def call(self, method, path, body=None, timeout=0):
+            raise ConnectionRefusedError
+
+    seen = {}
+    monkeypatch.setattr(soak.gate, "Http", Gone)
+    monkeypatch.setattr(soak, "Probe", lambda container: types.SimpleNamespace(stop=lambda: None))
+    monkeypatch.setattr(soak, "discover", lambda http, items: ITEMS)
+    monkeypatch.setattr(soak, "run", lambda *a, **k: soak.Result())
+    monkeypatch.setattr(soak, "verdict", lambda points, requests, *, healthy: seen.update(healthy=healthy) or
+                        [{"name": "healthy_after", "ok": healthy, "detail": ""}])
+    monkeypatch.delenv("GITHUB_STEP_SUMMARY", raising=False)
+    assert soak.main(["http://127.0.0.1:1", "c", str(tmp_path)]) == 1
+    assert seen == {"healthy": False}
+
+
 # ---- the file counter added to the in-container sampler -------------------------------------------------------------------
 
 def test_the_sampler_counts_the_open_files_of_the_app_process(tmp_path):

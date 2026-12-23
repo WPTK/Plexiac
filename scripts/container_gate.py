@@ -28,7 +28,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -94,7 +94,7 @@ BUDGETS: list[dict[str, Any]] = [
 
 # Yes/no checks. Each must run and pass. Names only; the code below fills them in.
 CHECKS: list[str] = [
-    "seed_subtitle_ingest", "shape_interlaced", "shape_anamorphic", "shape_vfr", "meme_renders", "search_hit_still_matches",
+    "seed_subtitle_ingest", "ts_tail_picture", "shape_interlaced", "shape_anamorphic", "shape_vfr", "meme_renders", "search_hit_still_matches",
     "gif_palette_from_clip_m20", "gif_palette_from_clip_m1", "still_colour_matches_scene", "limits_endpoint",
     "all_formats_valid", "pressure_ran", "small_behind_large_ran", "cancel_had_live_ffmpeg", "sigterm_had_live_ffmpeg", "shutdown_answers", "sampler_healthy",
     "read_only_root", "vulkan_tone_mapping_usable",
@@ -111,7 +111,7 @@ MAX_SAMPLE_GAP_S = 5.0      # and no two neighbouring lines may be further apart
 RATIO_FLOOR_S = 0.5   # a minute-1 render faster than this counts as this long, so timer noise cannot trip the ratio
 
 
-def p95(values: list[float]) -> float:
+def p95(values: Sequence[float]) -> float:
     """Nearest-rank 95th percentile (the smallest value with at least 95 % of the samples at or below it)."""
     if not values:
         raise ValueError("p95 of nothing")
@@ -323,10 +323,17 @@ def shutdown_answer_ok(answer: dict[str, Any]) -> bool:
     return answer.get("status") == 200 or (answer.get("status") == 503 and bool(answer.get("retry_after")))
 
 
+def tail_pictures_ok(answers: list[tuple[int, int, bytes]]) -> tuple[bool, str]:
+    """(t in ms, status, body) of a picture asked for in the last stretch of a transport stream: every one must be a
+    JPEG. A 502, or a 200 that is not a picture, is the seek that found no keyframe."""
+    bad = [f"t={t}: {st}" if st != 200 else f"t={t}: not a JPEG" for t, st, body in answers if st != 200 or body[:2] != b"\xff\xd8"]
+    return (bool(answers) and not bad), "; ".join(bad) or f"{len(answers)} pictures in the last 50 ms"
+
+
 def stray_diff(diff: list[str], baseline: list[str]) -> list[str]:
     """`docker diff` lines that are outside /data and /tmp and were not already there before the app served a request (entries the
     daemon itself creates when it starts a container, which differ between storage drivers)."""
-    return [ln for ln in diff if ln not in baseline and not any(ln[2:].startswith(p) for p in ("/data", "/tmp"))]
+    return [ln for ln in diff if ln not in baseline and not any(ln[2:].startswith(p) for p in ("/data", "/tmp"))]  # noqa: S108 - a path inside the test container
 
 
 def root_mount_readonly(proc_mounts: str) -> bool:
@@ -415,7 +422,7 @@ def other_track_verdict(item: dict[str, Any], english_index: int, jobs: dict[str
 # ---- docker and http plumbing ----------------------------------------------------------------------------------------
 
 def docker(*args: str, check: bool = True, timeout: float = 600, input: bytes | None = None) -> subprocess.CompletedProcess:
-    r = subprocess.run(["docker", *args], capture_output=True, timeout=timeout, input=input)
+    r = subprocess.run(["docker", *args], capture_output=True, timeout=timeout, input=input)  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
     if check and r.returncode != 0:
         raise RuntimeError(f"docker {' '.join(args[:3])} failed ({r.returncode}): {r.stderr.decode(errors='replace')[-400:]}")
     return r
@@ -462,13 +469,13 @@ class Sampler:
 
     def __init__(self, container: str) -> None:
         self.samples: list[dict[str, Any]] = []
-        self.proc = subprocess.Popen(["docker", "exec", container, "python", "/tmp/gate/sampler.py"], stdout=subprocess.PIPE,
+        self.proc = subprocess.Popen(["docker", "exec", container, "python", "/tmp/gate/sampler.py"], stdout=subprocess.PIPE,  # noqa: S108, S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose; a path inside the test container
                                      stderr=subprocess.DEVNULL, text=True, bufsize=1)
         self._t = threading.Thread(target=self._read, daemon=True)
         self._t.start()
 
     def _read(self) -> None:
-        assert self.proc.stdout
+        assert self.proc.stdout  # noqa: S101 - narrows an Optional for the type checker
         for line in self.proc.stdout:
             with contextlib.suppress(ValueError):
                 self.samples.append(json.loads(line))
@@ -504,7 +511,7 @@ def in_container(container: str, cmd: list[str], data: bytes | None = None, time
 
 def probe_bytes(container: str, data: bytes, suffix: str) -> dict[str, Any]:
     """ffprobe, run inside the container, on a copy of the returned bytes kept in its /tmp."""
-    path = f"/tmp/gate-probe{suffix}"
+    path = f"/tmp/gate-probe{suffix}"  # noqa: S108 - a path inside the test container
     w = in_container(container, ["sh", "-c", f"cat > {path}"], data)
     if w.returncode != 0:
         raise RuntimeError("could not stage a file in the container")
@@ -528,7 +535,7 @@ def probe_bytes(container: str, data: bytes, suffix: str) -> dict[str, Any]:
 
 def mean_chroma(container: str, data: bytes, suffix: str) -> tuple[int, int, int]:
     """(Y, U, V) averaged over the centre of the picture (clear of letterbox bars), measured inside the container."""
-    path = f"/tmp/gate-colour{suffix}"
+    path = f"/tmp/gate-colour{suffix}"  # noqa: S108 - a path inside the test container
     in_container(container, ["sh", "-c", f"cat > {path}"], data)
     try:
         r = in_container(container, ["ffmpeg", "-v", "error", "-i", path, "-frames:v", "1", "-vf",
@@ -571,9 +578,9 @@ class Gate:
         self.ids: dict[str, int] = {}
         self.sampler: Sampler | None = None
         self.data_dir = Path(tempfile.mkdtemp(prefix="plexiac-gate-data-"))
-        os.chmod(self.data_dir, 0o777)
+        os.chmod(self.data_dir, 0o777)  # noqa: S103 - the container's own user must write into this throwaway directory
         self.cid_dir = Path(tempfile.mkdtemp(prefix="plexiac-gate-cid-"))
-        self.cid: str | None = None             # the id of the container under test; everything after creation goes by id
+        self.cid = ""                          # the id of the container under test; everything after creation goes by id
         self.owned: list[Path] = []             # cidfiles of every container this run created: the only ones it may remove
         self.diff_baseline: list[str] = []      # docker diff right after start: what the daemon itself put there
         self.state_oom_killed: bool | None = None
@@ -596,7 +603,7 @@ class Gate:
             print(f"  ERROR in {label}: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
         print(f"  {label}: {time.monotonic() - t0:.1f} s", file=sys.stderr, flush=True)
 
-    def ok(self, name: str, ok: bool, detail: str = "") -> None:
+    def ok(self, name: str, ok: bool | None, detail: str = "") -> None:
         self.c[name] = {"ok": ok, "detail": detail}
 
     def worst(self, name: str, value: float) -> None:
@@ -619,7 +626,7 @@ class Gate:
         return docker("run", "--cidfile", str(cidfile), *args, **kw)
 
     def owned_ids(self) -> list[str]:
-        ids = []
+        ids: list[str] = []
         for f in self.owned:
             with contextlib.suppress(OSError):
                 text = f.read_text(encoding="ascii").strip()
@@ -632,7 +639,7 @@ class Gate:
         container's user, so a short container of the same image deletes them first)."""
         if self.sampler:
             self.sampler.stop()
-        for cid in dict.fromkeys([*self.owned_ids(), *([self.cid] if self.cid else [])]):
+        for cid in dict.fromkeys([*self.owned_ids(), *filter(None, [self.cid])]):
             docker("rm", "-f", cid, check=False)
         if self.data_dir.exists() and any(self.data_dir.iterdir()):
             with contextlib.suppress(Exception):
@@ -648,9 +655,9 @@ class Gate:
 
     # -- stages
     def seed(self) -> None:
-        r = self.run_container("--rm", "--read-only", "--tmpfs", "/tmp", "--user", "10001:10001", "--cap-drop", "ALL",
+        r = self.run_container("--rm", "--read-only", "--tmpfs", "/tmp", "--user", "10001:10001", "--cap-drop", "ALL",  # noqa: S108 - a path inside the test container
                                "--security-opt", "no-new-privileges", "-v", f"{GATE_DIR}:/tmp/gate:ro", "-v", f"{self.fx}:/media:ro",
-                               "-v", f"{self.data_dir}:/data", "--entrypoint", "python", self.a.image, "/tmp/gate/seed_library.py",
+                               "-v", f"{self.data_dir}:/data", "--entrypoint", "python", self.a.image, "/tmp/gate/seed_library.py",  # noqa: S108 - a path inside the test container
                                "--media", "/media", "--data", "/data")
         info = json.loads(r.stdout.decode().strip().splitlines()[-1])
         self.ids = info["items"]
@@ -660,7 +667,7 @@ class Gate:
         self.ok("seed_subtitle_ingest", n == expect and n_ass == expect, f"embedded SRT cues {n}, ASS cues {n_ass}, expected {expect}")
 
     def start(self) -> None:
-        r = self.run_container("-d", "--name", self.name, "--memory=2g", "--memory-swap=2g", "--read-only", "--tmpfs", "/tmp",
+        r = self.run_container("-d", "--name", self.name, "--memory=2g", "--memory-swap=2g", "--read-only", "--tmpfs", "/tmp",  # noqa: S108 - a path inside the test container
                                "--user", "10001:10001", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "-v", f"{self.fx}:/media:ro",
                                "-v", f"{self.data_dir}:/data", "-v", f"{GATE_DIR}:/tmp/gate:ro", "-p", f"127.0.0.1:{self.a.port}:7539",
                                self.a.image)
@@ -680,7 +687,7 @@ class Gate:
         self.diff_baseline = docker("diff", self.cid).stdout.decode().splitlines()
 
     def idle(self) -> None:
-        assert self.sampler
+        assert self.sampler  # noqa: S101 - narrows an Optional for the type checker
         recent = self.sampler.since(time.time() - 2.5)
         kb = [s["app_kb"] for s in recent if s["app_kb"]]
         if not kb:
@@ -804,6 +811,18 @@ class Gate:
         st, _, body, dt = self.post("/api/meme", {"item": long_id, "t": 500_000, "boxes": [{"text": "gate check", "position": "bottom"}]})
         self.ok("meme_renders", st == 200 and body[:2] == b"\xff\xd8", f"status {st}, {len(body)} bytes, {dt:.2f} s")
 
+    def ts_tail(self) -> None:
+        """A picture in the last 50 ms of the transport-stream fixture is a picture, as a preview and as an exact render
+        (neither seek has an index to aim at)."""
+        item = self.item("interlaced_mpeg2.ts")
+        end = int(self.files["interlaced_mpeg2.ts"]["duration"] * 1000)
+        answers = []
+        for accurate in ("false", "true"):
+            for t in (end - 49, end - 19, end - 1):
+                st, _, body, _ = self.get(f"/api/frame?item={item}&t={t}&accurate={accurate}")
+                answers.append((t, st, body))
+        self.ok("ts_tail_picture", *tail_pictures_ok(answers))
+
     def shapes(self) -> None:
         want = {"interlaced_mpeg2.ts": ("shape_interlaced", 4 / 3), "anamorphic.mkv": ("shape_anamorphic", 720 * 32 / 27 / 480),
                 "vfr.mp4": ("shape_vfr", 320 / 240)}
@@ -848,7 +867,7 @@ class Gate:
         self.ok("search_hit_still_matches", not bad, "; ".join(bad) or "hits at 7000 and 3000 ms, pictures match")
 
     def pressure(self) -> None:
-        assert self.sampler
+        assert self.sampler  # noqa: S101 - narrows an Optional for the type checker
         hdr = self.item("uhd_hdr10.mkv")
         jobs: list[Callable[[], tuple[int, dict[str, str], bytes, float]]] = []
         for i in range(6):
@@ -886,7 +905,7 @@ class Gate:
 
     def small_behind_large(self) -> None:
         """Twelve 1080p thumbnails requested once two 2160p HDR GIF renders run: the thumbnails must not wait for the renders."""
-        assert self.sampler
+        assert self.sampler  # noqa: S101 - narrows an Optional for the type checker
         hdr, hd = self.item("uhd_hdr10.mkv"), self.item("hd_sdr.mkv")
         t0 = time.time()
         with concurrent.futures.ThreadPoolExecutor(SMALL_BEHIND_RENDERS + SMALL_BEHIND_THUMBS) as pool:
@@ -920,7 +939,7 @@ class Gate:
         self.ok("small_behind_large_ran", *small_behind_verdict([st for st, _, _ in got], [r for _, _, r in got]))
 
     def cancel(self) -> None:
-        assert self.sampler
+        assert self.sampler  # noqa: S101 - narrows an Optional for the type checker
         hdr = self.item("uhd_hdr10.mkv")
         body = json.dumps({"item": hdr, "start": 10, "end": 2900, "format": "gif", "preset": "full"}).encode()
         t_start = time.time()
@@ -954,7 +973,7 @@ class Gate:
     # shutdown starts with no reader running. Each has its own title: no other step asks for these files.
     def seed_readers(self) -> None:
         """Put the readers' titles in the running app's library, through the app's own sync (scripts/gate/seed_readers.py)."""
-        r = in_container(self.cid, ["python", "/tmp/gate/seed_readers.py", "--media", "/media", "--data", "/data"], timeout=120)
+        r = in_container(self.cid, ["python", "/tmp/gate/seed_readers.py", "--media", "/media", "--data", "/data"], timeout=120)  # noqa: S108 - a path inside the test container
         if r.returncode != 0:
             raise RuntimeError("seeding the readers' titles failed: " + (r.stderr or r.stdout).decode(errors="replace")[-400:])
         info = json.loads(r.stdout.decode().strip().splitlines()[-1])
@@ -968,7 +987,7 @@ class Gate:
             raise RuntimeError(f"switching {name} to {value} answered {st}: {body[:200].decode(errors='replace')}")
 
     def tmp_names(self) -> list[str]:
-        r = in_container(self.cid, ["ls", "-A", "/tmp"])
+        r = in_container(self.cid, ["ls", "-A", "/tmp"])  # noqa: S108 - a path inside the test container
         if r.returncode != 0:
             raise RuntimeError("could not list /tmp in the container")
         return r.stdout.decode(errors="replace").split()
@@ -993,7 +1012,7 @@ class Gate:
         return hits, tries
 
     def reader_step(self, lane: str) -> None:
-        assert self.sampler
+        assert self.sampler  # noqa: S101 - narrows an Optional for the type checker
         case = READER_BY_LANE[lane]
         names = [n for n in CHECKS if n.startswith(f"reader_{lane}_")]
         facts = (self.files.get(case.fixture) or {}).get("reader") or {}
@@ -1058,7 +1077,7 @@ class Gate:
         self.m["media_changes"] = float(sum(1 for k, v in self._media_hash().items() if self.media_hash0.get(k) != v))
 
     def shutdown(self) -> None:
-        assert self.sampler
+        assert self.sampler  # noqa: S101 - narrows an Optional for the type checker
         hdr = self.item("uhd_hdr10.mkv")
         ex = concurrent.futures.ThreadPoolExecutor(2)
         futures = [ex.submit(self._shutdown_request, hdr, i) for i in range(2)]
@@ -1105,7 +1124,7 @@ class Gate:
 
     def summarise(self) -> None:
         """Run-wide figures from the sampler, taken once the container has stopped, so the shutdown window is included."""
-        assert self.sampler
+        assert self.sampler  # noqa: S101 - narrows an Optional for the type checker
         sm = summarise_samples(self.sampler.samples)
         self.m.update({k: v for k, v in sm.items() if k != "oom_kill"})
         self.m["oom_kill"] = total_oom_kills(sm["oom_kill"], self.state_oom_killed, self.final_oom)
@@ -1114,7 +1133,7 @@ class Gate:
     def steps(self) -> list[tuple[str, Callable[[], Any]]]:
         """The steps after start-up, in order. The readers come after the sampler-sensitive steps and before the filesystem check."""
         return [("idle", self.idle), ("limits", self.limits), ("thumbnails", self.thumbs), ("stills", self.stills),
-                ("clips", self.clips), ("strips", self.strips_and_meme), ("shapes", self.shapes), ("search", self.search),
+                ("clips", self.clips), ("strips", self.strips_and_meme), ("shapes", self.shapes), ("ts-tail", self.ts_tail), ("search", self.search),
                 ("pressure", self.pressure), ("small-jobs", self.small_behind_large), ("cancel", self.cancel),
                 ("seed-readers", self.seed_readers), *((f"reader-{c.lane}", lambda lane=c.lane: self.reader_step(lane)) for c in READER_CASES),
                 ("filesystem", self.filesystem), ("shutdown", self.shutdown)]

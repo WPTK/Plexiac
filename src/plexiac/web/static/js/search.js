@@ -35,19 +35,24 @@ let appendFrom = null;     // how many cells were on the page when "Show more" w
 // it again, keeping this variable as it was; `pageshow` fires for every way a page becomes current (load, reload, cache
 // restore), and whatever entry the person comes back to is settled, so it settles the state each time.
 let settled = true;
-// Did this page open from the start page? The app's own pages send no Referer (Referrer-Policy: no-referrer, which also hides
-// the address of every other history entry from the Navigation API), but the start page asks for same-origin, so a search
-// begun there arrives with it. `loadIndex` is where this page sits in the history; once the person types, a new entry is
-// pushed above it and the page below is a search, not the start page.
-const entryIndex = () => { try { return window.navigation?.currentEntry?.index ?? null; } catch { return null; } };
-const loadIndex = entryIndex();
-const cameFromStart = (() => {
+// Is the start page the entry directly below this one? Only the entry itself can say, so it is kept in history.state. The
+// app's own pages send no Referer (Referrer-Policy: no-referrer), but the start page asks for same-origin, so a search begun
+// there arrives with it. The referrer is believed only on a brand-new entry (no state yet): a reload can keep it, and the
+// entry reloaded may be one pushed above later searches. htmx replaces the state of the entry it is on before it pushes or
+// replaces, so the mark is carried over on that same entry; a pushed entry starts without it.
+const replaceState = history.replaceState.bind(history);
+history.replaceState = (state, ...rest) => replaceState(history.state?.fromStart ? { ...state, fromStart: true } : state, ...rest);
+const referrerIsStart = () => {
   try {
     const from = new URL(document.referrer);
     const home = new URL($(".bar .home")?.href ?? "/", location.href);
     return from.origin === home.origin && from.pathname === home.pathname && !from.search;
   } catch { return false; }
-})();
+};
+// A new tab has nothing below it, and a #fragment entry has this same search below it.
+if (results() && location.search && !location.hash && history.length > 1 && history.state === null && referrerIsStart()) {
+  history.replaceState({ fromStart: true }, "");
+}
 
 window.addEventListener("pageshow", () => { settled = true; });
 const kinds = new WeakMap();   // request config -> "typing" | "more" | "settled"
@@ -79,10 +84,9 @@ if (field() && results()) {
     if (elt?.matches?.("[data-search-input]") && !elt.value.trim() && !$("#search-form input[name^='f.'], #search-form input[name='item']")) {
       event.preventDefault();
       leaving();
-      // A search that began on the start page has that page directly below it: go back to it, so one more Back press
-      // leaves it (replacing the entry would leave two copies of the start page). Anything else below, or a browser that
-      // cannot say where in the history this entry sits, keeps the old way: the entry is replaced.
-      if (cameFromStart && loadIndex !== null && entryIndex() === loadIndex) history.back();
+      // The start page is directly below: go back to it, so one more Back press leaves it (replacing the entry would leave
+      // two copies of the start page). Anything else below: the entry is replaced.
+      if (history.state?.fromStart) history.back();
       else location.replace($(".bar .home")?.href ?? "/");
       return;
     }
@@ -112,7 +116,11 @@ if (field() && results()) {
     lastAnswer = answer;
   });
 
+  // The error box hides what was there instead of removing it, so that it can be taken back, pictures and all. An element
+  // with its own trigger (the warming poll) is removed instead: hidden, it would still fire and write over the box.
+  let takeBack = null;       // takes back the box that is up; does nothing once a swap has replaced it
   const showError = (message) => {
+    takeBack?.();
     region()?.removeAttribute("aria-busy");
     const box = document.createElement("div");
     box.className = "empty";
@@ -126,10 +134,48 @@ if (field() && results()) {
     retry.dataset.retry = "";
     retry.textContent = "Try again";
     box.append(line, retry);
-    results().replaceChildren(box);
+    const polls = [...results().querySelectorAll("[hx-trigger]")].map((node) => {
+      window.htmx.trigger(node, "htmx:abort");     // and a request of its own already on the way is ended
+      const place = document.createComment("");
+      node.replaceWith(place);
+      return [place, node];
+    });
+    const hidden = [...results().children].filter((node) => !node.hidden);
+    for (const node of hidden) node.hidden = true;
+    results().prepend(box);
+    takeBack = () => {
+      takeBack = null;
+      if (!box.isConnected) return false;
+      box.remove();
+      for (const node of hidden) node.hidden = false;
+      for (const [place, node] of polls) {
+        const fresh = node.cloneNode(true);        // htmx does not restart an element it has already set up
+        place.replaceWith(fresh);
+        window.htmx.process(fresh);
+      }
+      return true;
+    };
   };
   document.body.addEventListener("htmx:responseError", () => showError("The search failed."));
   document.body.addEventListener("htmx:sendError", () => showError("Could not reach the server."));
+  // Back and Forward to another document: WebKit fails the request still on its way as a network error, and says so
+  // before it says anything about leaving, so at that moment the two cannot be told apart. The box is therefore taken
+  // back when the page really is left (pagehide; beforeunload also fires for a navigation that never happens). A page
+  // kept in the back/forward cache then comes back with older results, so the field goes back to their query, the one in
+  // the address. Nothing is requested: that would drop the Forward history and what "Show more" had added.
+  let tookBack = false;
+  window.addEventListener("pagehide", () => { if (takeBack?.()) tookBack = true; }, true);
+  window.addEventListener("pageshow", (event) => {
+    if (!tookBack || !event.persisted) return;
+    tookBack = false;
+    // htmx remembers the last value it searched for and ignores it typed again ("changed"), and only a new element
+    // forgets it.
+    const old = field();
+    const fresh = old.cloneNode(true);
+    fresh.value = new URL(location.href).searchParams.get("q") ?? "";
+    old.replaceWith(fresh);
+    window.htmx.process(fresh);
+  });
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "submit-search");
   });

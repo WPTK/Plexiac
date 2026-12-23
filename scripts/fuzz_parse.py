@@ -109,7 +109,7 @@ def mutate(rng: random.Random, seed: bytes) -> bytes:
 
 def generate(seed: int) -> Iterator[tuple[bytes, str | None, bool]]:
     """The same seed gives the same inputs, forever: (data, codec hint, strip_sdh)."""
-    rng = random.Random(seed)
+    rng = random.Random(seed)  # noqa: S311 - seeded for repeatable test input, not for secrets
     while True:
         yield mutate(rng, rng.choice(SEEDS)), rng.choice(HINTS), rng.random() < 0.3
 
@@ -121,7 +121,7 @@ def regression_inputs() -> Iterator[tuple[bytes, str | None]]:
     yield b"<?xml", "ttml"
     yield b'<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p></p></div></body></tt>', "ttml"        # no end attribute
     yield b'<tt xmlns="http://www.w3.org/ns/ttml"><body><div><p end=""></p></div></body></tt>', "ttml"   # a time it cannot read
-    rng = random.Random(0)
+    rng = random.Random(0)  # noqa: S311 - seeded for repeatable test input, not for secrets
     for _ in range(200):
         yield rng.randbytes(rng.randrange(1, 200)), "ttml"
 
@@ -192,7 +192,7 @@ def save(out: Path, seed: int, n: int, data: bytes, hint: str | None, strip_sdh:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").split("\n")[0])
     ap.add_argument("--seconds", type=float, default=300.0)
     ap.add_argument("--seed", type=int, default=None)
     ap.add_argument("--max-inputs", type=int, default=None)

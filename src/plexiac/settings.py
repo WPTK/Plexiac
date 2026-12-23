@@ -4,7 +4,7 @@ from __future__ import annotations
 import builtins
 import json
 import sqlite3
-from typing import Any
+from typing import Any, cast
 
 from plexiac.models import READER_SETTING
 
@@ -147,16 +147,7 @@ def validate(name: str, value: Any) -> Any:
         from plexiac.web import themes
         if value not in themes.THEME_IDS:
             raise ValueError(f"{name} must be one of: {', '.join(sorted(themes.THEME_IDS))}.")
-    if name == "tonemap":
-        from plexiac.media.chains import CURVES
-        if value not in CURVES:
-            raise ValueError(f"tonemap must be one of: {', '.join(sorted(CURVES))}.")
-    if name == "clip_max_s":
-        low, high = CLIP_MAX_S
-        if builtins.set(value) != builtins.set(CLIP_FORMATS) or not builtins.all(
-                isinstance(v, int | float) and not isinstance(v, bool) and low <= v <= high for v in value.values()):
-            raise ValueError(f"clip_max_s needs a number of seconds from {low} to {high} for each of "
-                             f"{', '.join(CLIP_FORMATS)}.")
+    value = cast(Any, value)                  # the membership checks above narrowed its type
     if name in READER_SWITCHES and value:
         from plexiac.crawler.readers import readers_available
         if next(lane for lane, key in READER_SETTING.items() if key == name) not in readers_available():

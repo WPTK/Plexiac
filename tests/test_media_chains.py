@@ -29,6 +29,14 @@ def facts(**changes) -> MediaFacts:
     ({}, 65_500, False, (["-noaccurate_seek", "-ss", "65.500"], [])),
     ({"interlaced": True}, 65_500, False, (["-noaccurate_seek", "-ss", "65.500"], [])),   # preview ignores hybrid
     ({}, -5, True, (["-ss", "0.000"], [])),
+    # a transport stream has no seek index: an exact request keeps the file's clock for the trim; a preview keeps the quick seek
+    ({"container": "mpegts"}, 65_500, False, (["-noaccurate_seek", "-ss", "65.500"], [])),
+    ({"container": "mpegts"}, 65_500, True, (["-copyts"], [])),
+    ({"container": "mpegts", "codec": "hevc"}, 599_999, True, (["-copyts"], [])),        # no keyframe known
+    ({"container": "mpegts", "interlaced": True}, 4_000, True, (["-copyts"], [])),
+    # other containers keep their commands
+    ({"container": "matroska,webm"}, 65_500, False, (["-noaccurate_seek", "-ss", "65.500"], [])),
+    ({"container": "mov,mp4,m4a,3gp,3g2,mj2"}, 65_500, True, (["-ss", "65.500"], [])),
 ])
 def test_seek_args(changes, t_ms, accurate, expected) -> None:
     assert chains.seek_args(facts(**changes), t_ms, accurate=accurate) == expected
@@ -141,3 +149,38 @@ def test_no_device_unless_the_filter_is_used(kwargs) -> None:
 def test_no_device_for_other_kinds_even_when_the_flag_is_set() -> None:
     assert not _has_device(chains.still_cmd(BASE, 5000, "o.jpg", height=720, crop=None, dv5_placebo=True))
     assert not _has_device(chains.still_cmd(facts(hdr="HDR10"), 5000, "o.jpg", height=720, crop=None, dv5_placebo=True))
+
+
+def test_a_transport_stream_is_sought_before_its_keyframe_and_trimmed_on_the_files_clock() -> None:
+    f = facts(container="mpegts", origin_s=1.4)
+    seek = chains.TsSeek(keyframe_s=63.4)
+    assert chains.seek_args(f, 65_500, seek=seek) == (["-ss", "61.000", "-copyts"], [])
+    assert chains.seek_args(f, 500, seek=chains.TsSeek(keyframe_s=1.5)) == (["-copyts"], [])      # read from the start
+    assert chains.picture_time(f, 65_500, seek) == "66.900000"          # counted from the start of the file
+    cmd = chains.still_cmd(f, 65_500, "o.jpg", height=None, crop=None, seek=seek)
+    assert cmd[:5] == ["-ss", "61.000", "-copyts", "-threads", "4"]
+    assert cmd[cmd.index("-vf") + 1].startswith("trim=start=66.900000,setpts=PTS-66.900000/TB,")
+    assert cmd.count("-ss") == 1
+
+
+def test_interlaced_and_mpeg2_transport_streams_keep_the_run_in() -> None:
+    seek = chains.TsSeek(keyframe_s=64.0)
+    for changes in ({"interlaced": True}, {"codec": "mpeg2video"}, {"codec": "vc1"}):
+        f = facts(container="mpegts", **changes)
+        assert chains.seek_args(f, 65_500, seek=seek) == (["-ss", "55.500", "-copyts"], [])
+        assert chains.keyframes_back(f) == 1
+    assert chains.keyframes_back(facts(container="mpegts")) == 2           # a flagged H.264 packet may not be clean
+    assert chains.keyframes_back(facts(container="mpegts", codec="hevc")) == 1
+
+
+def test_a_clock_that_jumps_is_not_addressed() -> None:
+    f = facts(container="mpegts", origin_s=1.4)
+    seek = chains.TsSeek(jumps=True)
+    assert chains.seek_args(f, 65_500, seek=seek) == (["-ss", "55.500"], ["-ss", "10.000"])
+    assert chains.picture_time(f, 65_500, seek) is None
+
+
+def test_only_a_transport_stream_is_trimmed() -> None:
+    f = facts(container="matroska,webm", origin_s=1.5)
+    assert chains.picture_time(f, 1000) is None
+    assert "trim" not in " ".join(chains.still_cmd(f, 1000, "o.jpg", height=None, crop=None))

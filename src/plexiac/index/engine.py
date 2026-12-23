@@ -58,6 +58,7 @@ class TextIndex(Protocol):
     def match_phrase(self, words: list[str], prefix: bool = False) -> tuple[np.ndarray, np.ndarray]:
         """Items containing the words adjacent and in order (last word as a prefix when `prefix`).
         Returns (item ids, int64) and (occurrences of the phrase in each item, int32), same length, any order."""
+        ...
 
     def match_near(self, words: list[str], distance: int, stop: Stop | None = None
                    ) -> tuple[np.ndarray, np.ndarray, bool]:
@@ -66,21 +67,27 @@ class TextIndex(Protocol):
         Returns (item ids), (a relevance score per item, float32, larger is better) and whether the answer is
         complete: every such item, unless `stop` expired first. Then the items are only ones that do match (a subset
         of the full answer, never a wrong item) and the last value is False."""
+        ...
 
     def has_term(self, term: str) -> bool:
         """True when the exact term occurs anywhere in the index. Answered from the stored vocabulary, so it can be as
         stale as the last vocabulary refresh; a word it lacks is asked of the index itself."""
+        ...
 
     def has_prefix(self, stem: str) -> bool:
         """True when some indexed term starts with `stem` (the GAP token excluded). A vocabulary lookup, not a
         document match. Same freshness as `has_term`."""
+        ...
 
     def term_docs(self, term: str) -> int:
         """The number of items the exact term occurs in (0 when it is not in the index). As fresh as the last
         vocabulary refresh; it can lag after items are removed."""
+        ...
 
     def terms(self, min_docs: int = 1) -> Iterable[tuple[str, int]]:
         """Every indexed term with the number of items it occurs in (the GAP token excluded)."""
+        ...
 
     def doc_count(self) -> int:
         """Number of indexed items."""
+        ...

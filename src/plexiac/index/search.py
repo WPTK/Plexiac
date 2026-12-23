@@ -162,7 +162,7 @@ class Searcher:
             self._reload_wake.wait()
             self._reload_wake.clear()
             try:
-                con = self._connections()
+                con = self._connections()  # pyright: ignore[reportOptionalCall] - only run when connections and factory are set
                 generation = settings.generation(con)
                 facets = ItemFacets.load(con)
             except Exception:
@@ -191,7 +191,7 @@ class Searcher:
             if self._closing.is_set():
                 return
             try:
-                con = self._connections()
+                con = self._connections()  # pyright: ignore[reportOptionalCall] - only run when connections and factory are set
                 generation = vocab_generation(con)
                 speller = Speller.load(con)
             except Exception:
@@ -275,8 +275,8 @@ class Searcher:
         so a search never waits for the pass. A pass made stale by an index change stores nothing; the reload that
         follows asks for a new one. A vocabulary refresh alone starts no pass: the commonest words rarely change
         between refreshes, and a pinned match whose key carries an old vocabulary generation is simply never used."""
-        con = self._connections()
-        engine = self._engine_factory(con)
+        con = self._connections()  # pyright: ignore[reportOptionalCall] - only run when connections and factory are set
+        engine = self._engine_factory(con)  # pyright: ignore[reportOptionalCall] - only run when connections and factory are set
         while True:
             generation = settings.generation(con)
             if self._closing.wait(self._warm_quiet_s):
@@ -503,7 +503,8 @@ class Searcher:
         if match.mode in ("exact", "corrected"):
             tf = occurrences[rows].astype(np.float64)
             dl = facets.n_tokens[rows].astype(np.float64)
-            avgdl = max(float(facets.n_tokens[facets.n_tokens > 0].mean()), 1.0)
+            lengths = facets.n_tokens[facets.n_tokens > 0]      # none yet during the first crawl
+            avgdl = max(float(lengths.mean()), 1.0) if lengths.size else 1.0
             score[rows] = tf * (K1 + 1) / (tf + K1 * (1 - b + b * dl / avgdl))
             order = np.lexsort((facets.title_rank[rows], -occurrences[rows], -score[rows]))
         elif match.mode == "near":
@@ -531,7 +532,7 @@ class Searcher:
                              if match.mode in ("exact", "corrected") else None)
         ms = 1000.0
         return SearchResult(
-            mode=match.mode, used_text=" ".join(match.words), total_items=len(rows),
+            mode=match.mode, used_text=" ".join(match.words), total_items=len(rows),  # pyright: ignore[reportArgumentType] - _Match.mode holds only these words
             total_occurrences=total_occurrences, hits=hits, facets=facet_counts,
             timings_ms={"match": (t_match - t0) * ms, "rank": (t_rank - t_match) * ms,
                         "facets": (t_facets - t_rank) * ms, "locate": (t_locate - t_facets) * ms,

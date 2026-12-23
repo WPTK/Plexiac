@@ -5,7 +5,7 @@
   .p-saved main > .note { margin: 0; padding: 0 var(--space-2); }   /* "Removed" lines up with the tiles' left edge */
   @media (min-width: 700px) { .p-saved main > .note { padding-inline: var(--space-4); } }
   /* The box is reserved before the thumbnail arrives, and stays when a piece has none. */
-  .p-saved .hit .pic { aspect-ratio: 16 / 9; background: var(--pic); border-radius: 6px; }
+  :where(.p-saved .hit) .pic { aspect-ratio: 16 / 9; background: var(--pic); border-radius: 6px; }   /* :where: the waiting tint (app.css) wins */
   /* the whole piece in each tile, centred on the tile's own background (the results wall crops, Saved does not) */
   .p-saved .hit img { object-fit: contain; }
   /* the picture and its mark share one box that has the picture's own shape, so the mark sits on the picture, not on the bar of the tile */

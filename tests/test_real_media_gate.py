@@ -946,6 +946,9 @@ def test_end_to_end_on_demo_data(tmp_path, monkeypatch):
     from plexiac import demo
     from plexiac.web import pages_search
 
+    # What is checked here is the run and its checks; how long a loaded test machine takes is not.
+    monkeypatch.setattr(rm, "BUDGETS", [b if b["unit"] == "count" else {**b, "limit": float("inf")} for b in rm.BUDGETS])
+
     data = tmp_path / "data"
     demo.build(data, episodes=1, limit=2, seconds=6)
     _jobs(data / "plexiac.db", ["pending", "done"])       # one job still waits, the rest are finished

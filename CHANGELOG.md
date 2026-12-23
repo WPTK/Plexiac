@@ -8,6 +8,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- A GIF or video can show each subtitle line while it is spoken (Options, Captions). One caption stays the default.
+- A title's black bars can be detected again, or never cropped, from Options in the editor.
 - Settings has a new section, More ways to read, with three switches. All are off until you turn them on, and each
   reads one title at a time, slowly, after the plain subtitles are done:
   - Picture subtitles: reads English subtitles that are pictures (Blu-ray and DVD) with text recognition on this
@@ -15,6 +17,9 @@ plus a "Maintenance" section for upkeep that users do not see.
   - Closed captions: reads the captions hidden in the video of recordings that have no subtitle track.
   - Speech: transcribes titles that have no subtitles at all, with a small model that ships inside the image and
     runs on this machine. It is slow, loses speech under music, and some words will be wrong.
+- Optional hardware decoding on Linux with an Intel or AMD graphics chip: uncomment the device lines in the compose
+  file and stills and clips are decoded on it, with the processor taking over for anything it cannot read. It saves
+  processor time rather than waiting time. The image is larger by the two drivers.
 - The Status page says which colour path Dolby Vision profile 5 titles use.
 - Captions draw Arabic, Hebrew and monochrome emoji with real glyphs, in the right reading order.
 - Captions can use font files you put in a `fonts` folder inside the data folder, so Chinese, Japanese, Korean and
@@ -34,7 +39,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Changed
 
-- The database moves to version 4 on first start. Going back to an older version afterwards means restoring the
+- The database moves to version 5 on first start. Going back to an older version afterwards means restoring the
   backup taken before the update.
 - The image is about 150 MB larger: it now carries Tesseract with English data (picture subtitles) and the speech
   program with its model. Both are built in or installed when the image is made; nothing is downloaded when
@@ -54,6 +59,19 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- Large and portrait MP4 clips now count their real memory use, so they no longer let more work run at once than the memory budget allows.
+- As a result, MP4 clips 640 or 720 wide made from 1080p video, landscape as well as portrait, can now wait in the queue behind other work instead of starting at once.
+- MP4 encoding now uses at most four threads, so a higher FFmpeg thread setting no longer makes it take more memory than planned.
+- Changing a title's subtitle timing while a followed clip is being saved no longer stores lines at the new timing under the old one.
+- The editor stays usable in short windows.
+- Pictures that are still loading show a tint and a gentle pulse, and one that fails leaves a plain box.
+- The saved limit now counts thumbnails. Nothing already saved is removed by the upgrade, which adds database step 5.
+- Pressing Save twice saves once.
+- Emptying the search box after a search from the start page needs one Back press.
+- Old results cannot be tapped while new ones load.
+- A refused setting puts the cursor on the field to fix.
+- A mistyped address shows the app's own message.
+- Stills and clips from MPEG transport stream (.ts) recordings could fail near the end, show a frame other than the one asked for, or come out empty.
 - The Start page no longer says reading is unfinished because titles wait for a reader that is switched off.
 - A search repeated just after items were removed or changed no longer answers from the previous result while the index reloads.
 - The GIF editor no longer replaces "Making GIF" or "Cancelled" with a late length announcement for screen readers.
@@ -76,6 +94,10 @@ plus a "Maintenance" section for upkeep that users do not see.
   and one video could come out as a single flat colour.
 - Leaving the results while a search was still loading (Show in the filter, or a tap on a result) no longer runs the
   "Could not reach the server." answer in Safari.
+- In Safari, Back or Forward to another page while a search is still loading no longer leaves "Could not reach the
+  server" on the page being left.
+- While search is still starting, "Could not reach the server" is no longer written over a moment later, and a page
+  you come back to after that error shows the search its results belong to.
 
 ### Security
 

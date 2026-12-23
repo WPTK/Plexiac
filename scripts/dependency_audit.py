@@ -58,7 +58,7 @@ def findings(report: Path) -> list[str]:
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap = argparse.ArgumentParser(description=(__doc__ or "").splitlines()[0])
     ap.add_argument("--report", type=Path, help="also write the findings to this file as JSON (the release gate reads it)")
     a = ap.parse_args(argv)
     text = ACCEPTED.read_text(encoding="utf-8")
@@ -68,7 +68,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"acceptance of {i} ended on {until}: it is audited again")
     if a.report is not None:
         a.report.parent.mkdir(parents=True, exist_ok=True)
-    code = subprocess.call(command(in_force(text, today), a.report))
+    code = subprocess.call(command(in_force(text, today), a.report))  # noqa: S603 - argument list built by our own code, no shell
     if a.report is not None and a.report.is_file():
         for line in findings(a.report):
             print(line)

@@ -269,7 +269,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
   async function make() {
     if (phase === "making" || !span) return;
     const c = ctx();
-    const request = { path: "/api/clip", body: clipBody(data.item.id, span.start, span.end, c.file, c.size, c.caption, c.position) };
+    const request = { path: "/api/clip", body: clipBody(data.item.id, span.start, span.end, c.file, c.size, c.caption, c.position, c.follow) };
     const number = ++run;
     show("making");
     showPicture();
@@ -431,7 +431,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     /** The request that would make the GIF now (for Saved's duplicate check and for tests of the address). */
     request() {
       const c = ctx();
-      return { path: "/api/clip", body: clipBody(data.item.id, span.start, span.end, c.file, c.size, c.caption, c.position) };
+      return { path: "/api/clip", body: clipBody(data.item.id, span.start, span.end, c.file, c.size, c.caption, c.position, c.follow) };
     },
   };
 }

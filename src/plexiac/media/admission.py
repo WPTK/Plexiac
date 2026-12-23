@@ -27,7 +27,8 @@ from plexiac.models import MediaFacts
 MAX_PASSES = 3
 DEFAULT_BUDGET_MB = 1100          # sum of the estimates of large jobs; they run about 1.3x the measured memory
 SMALL_JOB_MB = 200                # a job this small may use this much more than the budget: a 1080p H.264 still or
-                                  # clip (estimates 170, 200), 480p, a probe. Measured, not estimated: the gate caps the
+                                  # clip (estimates 170, 200; an MP4 only up to
+                                  # 480 x 270 out), 480p, a probe. Measured, not estimated: the gate caps the
                                   # FFmpeg processes at 1024 MiB together. Two 2160p SDR GIF passes at 2 threads (the
                                   # largest measured case, 416 MB each) take 832; an estimate of 200 is 1.2x (SAFETY) a
                                   # measured peak of at most 167, so the sum is at most 999, under 1024. 1080p HEVC and
@@ -44,7 +45,20 @@ PLACEBO_MB_PER_MPIXEL = 61.5      # the libplacebo chain on the software Vulkan 
                                   # MB, one 1080p frame 196; less the 90 of BASE_MB that is 508 and 106, about 61 and 51
                                   # per Mpixel (shortcut: clips of several frames are not measured, they use the one-frame
                                   # figure; measure a 3-frame 2160p pass and add a per-frame term if it grows)
+CAPTION_LAYER_MB_PER_MPIXEL = 11  # one timed caption layer, per megapixel of output: the decoded RGBA picture and what its
+                                  # overlay holds. Measured with 12 layers: 7.4 to 9.6 MB each at 720 x 1280, 2.6 to 3.2 MB
+                                  # at 720 x 406. The one static caption is already inside CLIP_MB
 CLIP_MB = 25                      # an encode: encoder lookahead, overlay and frame-rate buffers
+X264_MB_PER_MPIXEL = 210          # MP4 only: x264 holds its lookahead and thread frames at output size, which CLIP_MB
+X264_COVERED_PIXELS = 480 * 270   # covers up to here. Measured, 1080p portrait to 720 x 1280: 349 MB at 2 threads and
+                                  # 388 at 4; GIF and WebP of the same clip stay under 170
+X264_MAX_THREADS = 4              # the MP4 encoder's own limit, whatever the setting. Uncapped, frame threads at output size
+                                  # outran the estimate: 458 MB against 433 at 8 threads, 616 against 502 at 16. Capped:
+                                  # 418 and 477 (the decoder and filters still use the set count, which the estimate has)
+HW_MB_PER_MPIXEL = 10             # the VA-API driver and its surfaces, which the container is charged for. Measured on an
+                                  # Intel chip, peak of the whole container against the processor path: +72 to +75 MB at
+                                  # 2160p (8.3 Mpixel), +5 to +14 at 1080p. On top of the processor's figure, which stays,
+                                  # because FFmpeg decodes in software when the chip refuses the format
 DEINTERLACE_FRAMES = 3            # bwdif keeps the previous, current and next frame
 SAFETY = 1.2                      # the model is fitted to measurements; estimates must not fall below them
 BIG_FRAME_PIXELS = 2_500_000      # above this (more than 1440p) decoder threads are capped
@@ -80,12 +94,21 @@ def frame_mb(width: int, height: int, ten_bit: bool) -> float:
     return width * height * 1.5 * (2 if ten_bit else 1) / 2**20
 
 
-def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False) -> int:
+def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False, layers: int = 0,
+                layer_pixels: int = 0, mp4_pixels: int = 0, hw: bool = False) -> int:
     """Peak resident megabytes of one FFmpeg process for `f`, over-estimated on purpose. The one place that knows.
 
     `kind` is "still" (one frame), "crop" (one keyframe) or "clip" (an encode, either GIF pass). Bit depth is not
     in `MediaFacts`: every HDR and Dolby Vision class is 10-bit, and so are HEVC, AV1 and VP9 files that say SDR
     (most 2160p SDR remuxes are; a real 2160p SDR file peaked 30% above the 8-bit estimate).
+
+    `layers` is the number of timed caption layers of a clip (one per followed subtitle line); the single static
+    caption is not counted, it is part of CLIP_MB. `layer_pixels` is one layer's size, the clip's output size. For 12
+    layers of 720 x 1280 the term is 122 MB before the safety factor.
+
+    `mp4_pixels` is the output size of an MP4 (x264) encode, 0 for everything else.
+
+    `hw` is true when the command asks for hardware decoding.
 
     `placebo` is true when the libplacebo filter is in the chain: it replaces the tone-map term. For a 2160p
     10-bit file at 2 threads: (90 + 23.7 * (7.6 + 2.4 * 2) + 510) * 1.2 = 1074; real peak about 600 + 294 decoded.
@@ -101,7 +124,10 @@ def estimate_mb(f: MediaFacts, *, kind: str, threads: int, placebo: bool = False
     if in_chain:
         total += PLACEBO_MB_PER_MPIXEL * math.prod(frame_size(f)) / 1e6 if placebo else TONEMAP_MB
     if kind == "clip":
-        total += CLIP_MB
+        total += CLIP_MB + CAPTION_LAYER_MB_PER_MPIXEL * layers * layer_pixels / 1e6
+        total += X264_MB_PER_MPIXEL * max(0, mp4_pixels - X264_COVERED_PIXELS) / 1e6
+    if hw:
+        total += HW_MB_PER_MPIXEL * math.prod(frame_size(f)) / 1e6
     got = math.ceil(total * SAFETY)
     if placebo and in_chain and math.prod(frame_size(f)) > BIG_FRAME_PIXELS:
         got = max(got, DEFAULT_BUDGET_MB)

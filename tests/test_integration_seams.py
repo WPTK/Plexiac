@@ -188,6 +188,9 @@ async def test_every_page_carries_the_csp_with_the_nonce_its_scripts_use(env, pa
 async def real(cfg):
     app = create_app(cfg, crawler=IdleCrawler())
     async with app.router.lifespan_context(app):
+        # The warm-up runs beside this fixture. Let it finish on the empty index, which the first search then reloads on
+        # the spot: run between the two items, it would leave a table without the second.
+        assert await asyncio.to_thread(app.state.search_ready.wait, 10)
         con = app.state.con
         settings.set(con, "index_refresh_s", 0)
         lib = add_library(con)

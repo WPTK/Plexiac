@@ -152,10 +152,10 @@ async def communicate_tail(proc: asyncio.subprocess.Process, data: bytes | None 
         proc.stdin.close()      # as communicate() does, with or without data
 
     async def drain() -> None:
-        while chunk := await proc.stderr.read(65536):
+        while chunk := await proc.stderr.read(65536):  # pyright: ignore[reportOptionalMemberAccess] - spawned with a pipe
             tail.extend(chunk[-STDERR_KEEP:])
 
-    _, out, _ = await asyncio.gather(feed(), proc.stdout.read(), drain())
+    _, out, _ = await asyncio.gather(feed(), proc.stdout.read(), drain())  # pyright: ignore[reportOptionalMemberAccess] - spawned with a pipe
     await proc.wait()
     return out, bytes(tail)
 
@@ -205,16 +205,20 @@ class Runner:
 
     async def run(self, args: list[str], *, weight_mb: int, timeout_s: float, cancel: asyncio.Event | None = None,
                   key: str | None = None, capture_stdout: bool = False, low_priority: bool = True,
-                  on_start: Callable[[int], None] | None = None) -> bytes:
+                  on_start: Callable[[int], None] | None = None,
+                  on_stderr: Callable[[str], None] | None = None) -> bytes:
         """Run ffmpeg with `args`. Returns stdout when asked for, else b"".
 
         `weight_mb` is the job's estimated peak (`admission.estimate_mb`); the job starts when it fits the budget.
 
         `on_start(pid)` is called once the process exists (only for the caller that started a shared run);
         the benchmark uses it to sample the process's memory.
+
+        `on_stderr(tail)` is called with the scrubbed end of FFmpeg's error output when a run that exits 0 wrote some
+        (a failed run carries it in the error). Only for the caller that started a shared run.
         """
         return await self._submit(ffmpeg_argv(self.ffmpeg, args), args, weight_mb, timeout_s, cancel, key,
-                                  capture_stdout, low_priority, on_start)
+                                  capture_stdout, low_priority, on_start, on_stderr)
 
     async def probe_json(self, args: list[str], *, timeout_s: float = 15) -> dict:
         """Run ffprobe with JSON output and return the parsed document."""
@@ -225,7 +229,7 @@ class Runner:
 
     async def _submit(self, cmd: list[str], args: list[str], weight_mb: int, timeout_s: float,
                       cancel: asyncio.Event | None, key: str | None, capture_stdout: bool, low_priority: bool,
-                      on_start: Callable[[int], None] | None) -> bytes:
+                      on_start: Callable[[int], None] | None, on_stderr: Callable[[str], None] | None = None) -> bytes:
         flight = self._flights.get(key) if key else None
         if flight is None:
             if self._running + self._pending >= self.workers + self.queue_limit:
@@ -233,7 +237,7 @@ class Runner:
             flight = _Flight(key)
             self._pending += 1
             flight.task = asyncio.ensure_future(
-                self._execute(flight, cmd, args, weight_mb, timeout_s, capture_stdout, low_priority, on_start))
+                self._execute(flight, cmd, args, weight_mb, timeout_s, capture_stdout, low_priority, on_start, on_stderr))
             flight.task.add_done_callback(lambda t: t.cancelled() or t.exception())   # mark the error as seen
             if key:
                 self._flights[key] = flight
@@ -241,6 +245,7 @@ class Runner:
 
     async def _wait(self, flight: _Flight, cancel: asyncio.Event | None) -> bytes:
         """Wait for the run or for this caller's cancel event. The last caller to leave stops the process."""
+        assert flight.task is not None  # noqa: S101 - set by _submit before anyone waits
         flight.waiters += 1
         watcher = asyncio.ensure_future(cancel.wait()) if cancel else None
         try:
@@ -262,7 +267,8 @@ class Runner:
             del self._flights[flight.key]
 
     async def _execute(self, flight: _Flight, cmd: list[str], args: list[str], weight_mb: int, timeout_s: float,
-                       capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None) -> bytes:
+                       capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None,
+                       on_stderr: Callable[[str], None] | None) -> bytes:
         try:
             try:
                 held = await self.admission.acquire(weight_mb, flight.stop)
@@ -272,7 +278,7 @@ class Runner:
                 raise Cancelled("cancelled while waiting for memory")
             self._running += 1
             try:
-                out = await self._spawn(flight, cmd, args, timeout_s, capture_stdout, low_priority, on_start)
+                out = await self._spawn(flight, cmd, args, timeout_s, capture_stdout, low_priority, on_start, on_stderr)
             finally:
                 self._running -= 1
                 self.admission.release(held)
@@ -288,7 +294,8 @@ class Runner:
             self._forget(flight)
 
     async def _spawn(self, flight: _Flight, cmd: list[str], args: list[str], timeout_s: float,
-                     capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None) -> bytes:
+                     capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None,
+                     on_stderr: Callable[[str], None] | None) -> bytes:
         proc = await spawn_low_priority(
             *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
             stderr=subprocess.PIPE, low_priority=low_priority)
@@ -315,5 +322,7 @@ class Runner:
                     proc.kill()
         if proc.returncode != 0:
             tail = _scrub(err.decode("utf-8", "replace"), args)[-TAIL_BYTES:]
-            raise FFmpegError(proc.returncode, tail, _redact(cmd))
+            raise FFmpegError(proc.returncode, tail, _redact(cmd))  # pyright: ignore[reportArgumentType] - the process has ended
+        if on_stderr is not None and err.strip():
+            on_stderr(_scrub(err.decode("utf-8", "replace"), args)[-TAIL_BYTES:])
         return out or b""

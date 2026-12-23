@@ -475,3 +475,30 @@ def test_back_to_saved_returns_to_the_same_scroll(page_wide, saved_app_url):
     page.wait_for_function("() => document.readyState === 'complete'")
     after = page.evaluate("Math.round(scrollY)")
     assert abs(after - 1800) <= 4, f"scroll came back to {after}, not 1800"
+
+
+def test_the_back_arrow_of_a_piece_returns_to_saved_as_it_was(page_phone, saved_app_url):
+    """The arrow in the bar goes back one step, as the browser's Back does: the loads "Show more" added and the place in
+    the list are still there. A piece opened from anywhere else keeps the plain link to Saved."""
+    page = page_phone
+    page.goto(saved_app_url + "/", wait_until="domcontentloaded")
+    clear(page)
+    ids = [make(page, title=f"P{i}", caption=f"C{i}") for i in range(40)]
+    page.goto(saved_app_url + "/saved")
+    page.locator("#more").click()
+    page.wait_for_function("() => document.querySelectorAll('#wall .hit').length === 40")
+    last = page.locator(f"#wall a[href$='/saved/{ids[0]}']")          # the oldest piece is in the second load
+    last.scroll_into_view_if_needed()
+    before = page.evaluate("Math.round(scrollY)")
+    assert before > 0
+    with page.expect_navigation():
+        last.click()
+    page.locator("a[aria-label=Back]").click()
+    page.wait_for_function("() => location.pathname.endsWith('/saved')")
+    page.wait_for_function("() => document.readyState === 'complete' && document.querySelectorAll('#wall .hit').length === 40")
+    page.wait_for_function("(y) => Math.abs(scrollY - y) <= 4", arg=before)
+    # opened by its address, with nothing of Saved behind it: the arrow is the link to Saved
+    page.goto(saved_app_url + "/")
+    page.goto(f"{saved_app_url}/saved/{ids[-1]}")
+    page.locator("a[aria-label=Back]").click()
+    page.wait_for_url(saved_app_url + "/saved")

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -29,6 +30,9 @@ CROP_TOLERANCE = 4               # pixels an edge may differ from the answer and
 CROP_MIN_REMOVED = 0.04          # of the height or of the width
 CROP_MIN_SIDE = 0.25             # a rectangle thinner than this fraction of the frame is a dark frame, not a picture
 CROP_BLACK = f"{24 / 255:.7f}"   # black threshold as a fraction of full range, so it is the same 24/255 at 8, 10 and 12 bits
+KEYFRAME_WINDOWS_S = (4, 20, 80)   # how far back a transport stream is searched for a keyframe
+CLOCK_BACK_S, CLOCK_LEAP_S = 1, 10  # decode timestamps further out of step than this are another clock (FFmpeg: 10)
+log = logging.getLogger("plexiac.probe")
 CROP_FILTER = f"cropdetect=limit={CROP_BLACK}:round=2:skip=0:reset=0,metadata=mode=print:file=-"
 NO_CROP = ""                     # stored in probe.crop once detection ran and found nothing; NULL means not run yet
 
@@ -42,7 +46,7 @@ def classify_hdr(transfer: str | None, dv: dict | None) -> str:
             return "DV-HDR10"
         if transfer == "arib-std-b67":
             return "DV-HLG"
-        return DV_BY_COMPATIBILITY.get(dv.get("dv_bl_signal_compatibility_id"), "DV-SDR")
+        return DV_BY_COMPATIBILITY.get(dv.get("dv_bl_signal_compatibility_id"), "DV-SDR")  # pyright: ignore[reportCallIssue, reportArgumentType] - a missing id takes the default
     if transfer == "smpte2084":
         return "HDR10"
     if transfer == "arib-std-b67":
@@ -81,14 +85,96 @@ def facts_from_ffprobe(data: dict, *, path: str, fingerprint: str, fallback_dura
         codec=video.get("codec_name", ""),
         interlaced=video.get("field_order") in INTERLACED_ORDERS,
         sar=_ratio(video.get("sample_aspect_ratio"), 1.0),
-        hdr=classify_hdr(video.get("color_transfer"), dv),
+        hdr=classify_hdr(video.get("color_transfer"), dv),  # pyright: ignore[reportArgumentType] - classify_hdr returns only these words
         fingerprint=fingerprint,
+        container=data.get("format", {}).get("format_name", ""),
+        origin_s=_seconds(data.get("format", {}).get("start_time")) or 0.0,
+        video_start_s=_seconds(video.get("start_time")),
     )
+
+
+def _seconds(value: object) -> float | None:
+    """A timestamp from ffprobe, None when it has none ("N/A" or absent)."""
+    try:
+        return float(value)         # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+async def keyframe_before(runner: Runner, f: MediaFacts, t_ms: int, *, timeout_s: float) -> chains.TsSeek:
+    """Where an exact render of a transport stream, which has no index to ask, may start decoding for the moment
+    `t_ms`. Only packet headers are read, at most a counted number of them, in a window before the moment that widens
+    until it holds the keyframes needed (`chains.keyframes_back`); none even in the widest means reading from the start
+    of the file. The answer says `jumps` when the packets do not lead up to the moment on one clock (a reset, a leap,
+    two recordings joined): a time cannot be addressed on that clock."""
+    at = f.origin_s + max(0, t_ms) / 1000
+    back = chains.keyframes_back(f)
+    for window in KEYFRAME_WINDOWS_S:
+        low = at - window
+        # a window that reaches the start is read from the start: a seek to the first timestamp can land just after it
+        from_start = low <= f.origin_s
+        span = (at - f.origin_s if from_start else window) + 1.5
+        count = int(span * min(f.fps, 120)) + 8             # one packet a picture: what the window needs
+        for limit in (count, 2 * count, 4 * count):
+            interval = f"{'' if from_start else format(low, '.6f')}%+#{limit}"
+            data = await runner.probe_json(["-select_streams", "v:0", "-read_intervals", interval, "-show_entries",
+                                            "packet=pts_time,dts_time,flags", "-i", f.path], timeout_s=timeout_s)
+            packets = data.get("packets", [])
+            keys, state = _walk(packets, at, None if from_start else f.video_start_s, from_start)
+            # read further only when the count ran out on a sound clock: field pictures are two packets each
+            if state != "short" or len(packets) < limit:
+                break
+        if state == "before":           # the moment comes before the picture starts
+            return chains.TsSeek()
+        if state != "clear":
+            log.warning("the timestamps do not run on up to %d ms: seeking without them", t_ms)
+            return chains.TsSeek(jumps=True)
+        if len(keys) >= back:
+            return chains.TsSeek(keyframe_s=keys[-back])
+        if from_start:
+            return chains.TsSeek()
+    log.warning("no keyframe found in the %d s before %d ms: reading from the start of the file", window, t_ms)
+    return chains.TsSeek()
+
+
+def _walk(packets: list[dict], at: float, video_start: float | None, from_start: bool) -> tuple[list[float], str]:
+    """(keyframe times at or before `at`, what the packets say), in reading order: "clear" (they run on one clock up to
+    `at`), "short" (on one clock, but they end before it), "before" (the first one is the picture's own first, after
+    `at`), else "jumps"."""
+    keys: list[float] = []
+    first = latest = previous = None
+    for packet in packets:
+        pts = _seconds(packet.get("pts_time"))
+        dts = _seconds(packet.get("dts_time"))
+        pts, dts = (dts if pts is None else pts), (pts if dts is None else dts)
+        if pts is None or dts is None:
+            continue
+        if previous is not None and not previous - CLOCK_BACK_S <= dts <= previous + CLOCK_LEAP_S:
+            return keys, "jumps"
+        previous = dts
+        first = pts if first is None else first
+        latest = pts if latest is None else max(latest, pts)
+        if "K" in packet.get("flags", "") and pts <= at:
+            keys.append(pts)
+        if dts > at + 0.5:
+            break
+    if latest is None:
+        return keys, "jumps"
+    if not from_start and first > at:  # pyright: ignore[reportOptionalOperand] - set together with `latest`
+        return keys, "before" if video_start is not None and first <= video_start + 0.5 else "jumps"  # pyright: ignore[reportOptionalOperand] - set together with `latest`
+    return keys, "short" if latest < at - 1 else "clear"
 
 
 def _fingerprint(path: Path) -> str:
     st = os.stat(path)
-    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode()).hexdigest()[:16]
+    return hashlib.sha1(f"{path}|{st.st_size}|{st.st_mtime_ns}".encode(), usedforsecurity=False).hexdigest()[:16]
+
+
+def _row_key(fingerprint: str) -> str:
+    """What the `probe.fingerprint` column holds: the file's fingerprint and the layout of `facts`. Raise the number when
+    `MediaFacts` changes. A row of another layout is probed again, by this version and by an older one after a roll back
+    (which cannot read a field it does not know)."""
+    return f"{fingerprint}/5"
 
 
 def _lookup(ctx: MediaContext, item_id: int) -> tuple[MediaFacts | None, Path, str, int]:
@@ -103,7 +189,7 @@ def _lookup(ctx: MediaContext, item_id: int) -> tuple[MediaFacts | None, Path, s
             raise FileNotFoundError(f"item {item_id} has no readable media file")
         fingerprint = _fingerprint(path)
         row = con.execute("SELECT fingerprint, facts FROM probe WHERE item_id = ?", (item_id,)).fetchone()
-        cached = MediaFacts(**json.loads(row["facts"])) if row is not None and row["fingerprint"] == fingerprint else None
+        cached = MediaFacts(**json.loads(row["facts"])) if row is not None and row["fingerprint"] == _row_key(fingerprint) else None
         return cached, path, fingerprint, item["duration_ms"]
     finally:
         con.close()
@@ -114,8 +200,10 @@ def _store(ctx: MediaContext, item_id: int, fingerprint: str, found: MediaFacts)
     try:
         con.execute("INSERT INTO probe(item_id, fingerprint, facts, crop, probed_at) VALUES (?, ?, ?, NULL, ?) "
                     "ON CONFLICT(item_id) DO UPDATE SET fingerprint = excluded.fingerprint, facts = excluded.facts, "
-                    "crop = NULL, probed_at = excluded.probed_at",
-                    (item_id, fingerprint, json.dumps(asdict(found)), int(time.time())))
+                    # the same file probed again for a new layout keeps the crop already detected for it
+                    "crop = CASE WHEN probe.fingerprint IN (excluded.fingerprint, ?) THEN probe.crop END, "
+                    "probed_at = excluded.probed_at",
+                    (item_id, _row_key(fingerprint), json.dumps(asdict(found)), int(time.time()), fingerprint))
     finally:
         con.close()
 
@@ -216,17 +304,18 @@ def _stored_crop(ctx: MediaContext, item_id: int, fingerprint: str) -> str | Non
     con = ctx.connect()
     try:
         row = con.execute("SELECT crop FROM probe WHERE item_id = ? AND fingerprint = ?",
-                          (item_id, fingerprint)).fetchone()
+                          (item_id, _row_key(fingerprint))).fetchone()
         return row["crop"] if row is not None else None
     finally:
         con.close()
 
 
 def _save_crop(ctx: MediaContext, item_id: int, fingerprint: str, found: str | None) -> None:
+    """A detection fills an empty answer only; one the person set while it ran stands."""
     con = ctx.connect()
     try:
-        con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ?",
-                    (found or NO_CROP, item_id, fingerprint))
+        con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ? AND crop IS NULL",
+                    (found or NO_CROP, item_id, _row_key(fingerprint)))
     finally:
         con.close()
 
@@ -259,7 +348,8 @@ async def crop(ctx: MediaContext, item_id: int) -> str | None:
 async def _detect_and_save(ctx: MediaContext, item_id: int, f: MediaFacts) -> str | None:
     found = await detect_crop(ctx.runner, f)           # no connection is held while FFmpeg runs
     await asyncio.to_thread(_save_crop, ctx, item_id, f.fingerprint, found)
-    return found
+    kept = await asyncio.to_thread(_stored_crop, ctx, item_id, f.fingerprint)
+    return found if kept is None else kept or None      # the answer that stands, which may be one set while this ran
 
 
 async def stored_crop(ctx: MediaContext, item_id: int) -> str | None:
@@ -270,3 +360,38 @@ async def stored_crop(ctx: MediaContext, item_id: int) -> str | None:
     if known[1] is None:
         ctx.crops.request(ctx, item_id, crop)
     return known[1] or None
+
+
+async def crop_state(ctx: MediaContext, item_id: int) -> dict:
+    """What the editor shows: "cropped" (with the rectangle's size), "uncropped", "unknown" (not detected yet) or "off"
+    (the `auto_crop` setting is off, so a stored answer is ignored). Starts no detection."""
+    known = await _known(ctx, item_id)
+    if known is None:
+        return {"state": "off", "width": None, "height": None}
+    stored = known[1]
+    if stored is None:
+        return {"state": "unknown", "width": None, "height": None}
+    if stored == NO_CROP:
+        return {"state": "uncropped", "width": None, "height": None}
+    width, height = stored.split(":")[:2]
+    return {"state": "cropped", "width": int(width), "height": int(height)}
+
+
+def _replace_crop(ctx: MediaContext, item_id: int, fingerprint: str, value: str | None) -> None:
+    con = ctx.connect()
+    try:
+        con.execute("UPDATE probe SET crop = ? WHERE item_id = ? AND fingerprint = ?", (value, item_id, _row_key(fingerprint)))
+    finally:
+        con.close()
+
+
+async def set_crop(ctx: MediaContext, item_id: int, mode: str) -> dict:
+    """The person's answer for one file version. "never" stores `NO_CROP`; "detect" clears the answer and detects again.
+
+    A detection that is already running for this file joins this one (one flight), so "detect" may return that run's
+    answer rather than a fresh decode: same file, same result."""
+    f = await facts(ctx, item_id)
+    await asyncio.to_thread(_replace_crop, ctx, item_id, f.fingerprint, NO_CROP if mode == "never" else None)
+    if mode == "detect":
+        await crop(ctx, item_id)
+    return await crop_state(ctx, item_id)
