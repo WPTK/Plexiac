@@ -58,10 +58,13 @@ class Speller:
     a collision only adds a word to measure."""
 
     def __init__(self, terms: Iterable[tuple[str, int]]):
-        pairs = list(terms)
-        self._words = [term for term, _ in pairs]
-        self._docs = np.fromiter((docs for _, docs in pairs), np.int32, len(pairs))
-        lengths = np.fromiter(map(len, self._words), np.int64, len(pairs))
+        self._words: list[str] = []
+        counts: list[int] = []
+        for term, docs in terms:    # the pairs are not kept: that many tuples set off full garbage collections
+            self._words.append(term)
+            counts.append(docs)
+        self._docs = np.asarray(counts, np.int32)
+        lengths = np.fromiter(map(len, self._words), np.int64, len(self._words))
         by_len = np.argsort(lengths, kind="stable")
         filed = [np.empty(0, np.uint64)]                               # key in the high half, word number in the low
         for length, count in zip(*(a.tolist() for a in np.unique(lengths, return_counts=True)), strict=True):
