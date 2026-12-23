@@ -66,13 +66,21 @@ def test_typing_asks_for_no_frame_of_a_list_that_is_replaced(page_wide, app_url)
     page = page_wide
     wire = Wire(page)
     tiny_frames(page)
+    page.clock.install()
     page.goto(app_url + "/search?q=zzqq")
+    # Frames start once the results have been still for 300 ms, and an intermediate list on a slow runner can be: the
+    # page's clock is held, and moved only far enough for each search to be sent (180 ms after the last key). Held before
+    # the box is emptied, or the empty box would be acted on and leave for the start page.
+    page.clock.pause_at(page.evaluate("Date.now()") + 1000)
     page.locator("#q").fill("")
     lists: list[str] = []
     page.on("request", lambda r: lists.append(r.url) if re.search(r"/search\?", r.url) and "prefix=1" in r.url else None)
     for chunk, expected in (("are you k", "are you k"), ("idd", "are you kidd"), ("ing", QUERY)):
         with page.expect_response(lambda r, e=expected: "/search?" in r.url and parse_qs(urlsplit(r.url).query).get("q") == [e]):
             page.keyboard.type(chunk, delay=0)
+            page.clock.run_for(200)
+        page.wait_for_function("(q) => new URL(location.href).searchParams.get('q') === q", arg=expected)
+    page.clock.resume()
     at_query(page, QUERY)                           # the answer is swapped in, not only received
     assert len(lists) >= 2, "the test did not search more than once"
     hrefs = page.locator("#wall .hit a.go").evaluate_all("(a) => a.map((x) => x.getAttribute('href'))")
@@ -223,6 +231,45 @@ def test_back_while_a_search_loads_ends_the_request_and_shows_no_error(page_wide
     at_query(page, "harbor")
     wait_for_items(page, saw)
     assert saw == ["saw sendAbort"], saw
+
+
+# As the page goes, what is on it: the error box, and whether any result is shown. Kept in sessionStorage for the next page
+# to read: what a page says while it is being unloaded does not reach the test from every engine.
+LEFT_WITH = """
+addEventListener('pagehide', () => sessionStorage.setItem('left',
+  'box=' + !!document.querySelector('#results [role=alert]')
+  + ' results=' + ([...document.querySelectorAll('#wall .hit')].some((e) => e.offsetParent) ? 'shown' : 'gone')));
+"""
+
+
+@pytest.mark.parametrize("step", ["back", "forward"])
+def test_back_or_forward_to_another_page_while_a_search_loads_leaves_no_error_box(page_wide, app_url, step):
+    """Back and Forward to another document give the page no moment to end its request first, and WebKit reports the
+    request it then ends itself as a network failure. The page being left must not keep "Could not reach the server"."""
+    page = page_wide
+    tiny_frames(page)
+    page.add_init_script(LEFT_WITH)
+    page.goto(app_url + "/search?q=harbor")
+    wait_wall(page)
+    page.goto(app_url + "/search?q=kidding")
+    wait_wall(page)
+    if step == "forward":
+        page.go_back()
+        at_query(page, "harbor")
+    held: list = []
+    page.route(lambda u: "/search?" in u and "q=glove" in u, held.append)   # never answers
+    page.locator("#q").fill("glove")
+    wait_for_items(page, held)
+    page.evaluate("sessionStorage.removeItem('left')")
+    if step == "back":
+        page.go_back()
+        at_query(page, "harbor")
+    else:
+        page.go_forward()
+        at_query(page, "kidding")
+    assert page.evaluate("sessionStorage.getItem('left')") == "box=false results=shown"
+    # WebKit's htmx logs the request it could not send; that line is the browser ending it, and nothing else is let by.
+    page.guard.problems[:] = [p for p in page.guard.problems if "htmx:sendError" not in p]
 
 
 def test_a_new_search_with_the_same_count_is_still_announced(page_wide, app_url):

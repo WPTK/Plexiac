@@ -20,7 +20,7 @@ from plexiac.plex.sync import sync_library
 from plexiac.web import pages_search
 from plexiac.web.app import create_app
 from plexiac.web.pages_search import offset_words, segments, timecode
-from test_integration_m1 import FakeServer, until_idle
+from test_integration_m1 import FakeServer, settle_search, until_idle
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 from gate import real_media as gate_real_media
@@ -42,7 +42,7 @@ async def site(tmp_path):
         await until_idle(crawler)
         app.state.con.execute("UPDATE library SET path_ok = 1")
         app.state.con.commit()
-        app.state.search_ready.wait(10)
+        await settle_search(app)
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
             client.app = app
             yield client

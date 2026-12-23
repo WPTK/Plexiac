@@ -108,10 +108,23 @@ if (field() && results()) {
     retry.dataset.retry = "";
     retry.textContent = "Try again";
     box.append(line, retry);
-    results().replaceChildren(box);
+    // What was there is hidden, not removed, so that it can come back with its pictures (see sendError below).
+    results().querySelector(":scope > .empty[role=alert]")?.remove();
+    const hidden = [...results().children].filter((node) => !node.hidden);
+    for (const node of hidden) node.hidden = true;
+    results().prepend(box);
+    return () => { box.remove(); for (const node of hidden) node.hidden = false; };
   };
   document.body.addEventListener("htmx:responseError", () => showError("The search failed."));
-  document.body.addEventListener("htmx:sendError", () => showError("Could not reach the server."));
+  // Back and Forward to another document: WebKit fails the request still on its way as a network error, and says so
+  // before it says anything about leaving, so at this moment the two cannot be told apart. The box is therefore taken
+  // back if the page turns out to be leaving: beforeunload follows at once (pagehide covers Safari on iOS, which has no
+  // beforeunload). A page kept in the back/forward cache then comes back with its results, not with the box.
+  document.body.addEventListener("htmx:sendError", () => {
+    const undo = showError("Could not reach the server.");
+    window.addEventListener("beforeunload", undo, { once: true });
+    window.addEventListener("pagehide", undo, { once: true });
+  });
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "submit-search");
   });

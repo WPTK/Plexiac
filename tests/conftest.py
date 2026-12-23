@@ -29,6 +29,13 @@ def con(tmp_path: Path) -> sqlite3.Connection:
     c.close()
 
 
+@pytest.fixture(autouse=True)
+def no_pressure_file(monkeypatch):
+    """The machine running the tests is not the one being measured: its processor pressure reads as unknown unless a
+    test sets it. Read for real, a busy runner makes a crawler slow down, or wait, in a test about something else."""
+    monkeypatch.setattr("plexiac.crawler.worker.read_pressure", lambda: None)
+
+
 def pytest_addoption(parser):
     parser.addoption("--flow-report", default=None, metavar="FOLDER",
                      help="where the browser pass writes its results and pictures (default: a temporary folder); "

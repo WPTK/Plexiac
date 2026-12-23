@@ -78,6 +78,8 @@ plus a "Maintenance" section for upkeep that users do not see.
   and one video could come out as a single flat colour.
 - Leaving the results while a search was still loading (Show in the filter, or a tap on a result) no longer runs the
   "Could not reach the server." answer in Safari.
+- In Safari, Back or Forward to another page while a search is still loading no longer leaves "Could not reach the
+  server" on the page being left.
 
 ### Security
 
