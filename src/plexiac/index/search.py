@@ -187,9 +187,9 @@ class Searcher:
         during the load is picked up by a later search."""
         while True:
             self._speller_wake.wait()
+            self._speller_wake.clear()    # before the check, so a wake from close() is never erased
             if self._closing.is_set():
                 return
-            self._speller_wake.clear()
             try:
                 con = self._connections()
                 generation = vocab_generation(con)
@@ -247,9 +247,9 @@ class Searcher:
     def _warm_loop(self) -> None:
         while True:
             self._warm_wake.wait()
+            self._warm_wake.clear()    # before the check, so a wake from close() is never erased
             if self._closing.is_set():
                 return
-            self._warm_wake.clear()
             try:
                 self._warm_pass()
             except Exception:
