@@ -73,7 +73,7 @@ fixture the lane that reads it and the word the gate searches for.
 | `vfr.mp4` | Genuinely variable frame rate (irregular gaps between frames). Wrong frame counts show. |
 | `subs_ass_srt.mkv` | 12 s, one embedded SRT track and one embedded ASS track, a line per second naming the second, and a different colour each second. Indexed through the app's own embedded-subtitle ingest; a search hit is checked against the picture. |
 | `reader_pictures.mkv` | A minute of 320x180 MPEG-2 with two Blu-ray picture-subtitle tracks written by `generators/pgs.py`: three lines of English (the gate searches for "keys") and one line tagged Japanese that says a word the English track never says ("quarry"). For the picture reader and its other-language check. |
-| `reader_captions.m2v` | A bare MPEG-2 stream (no container): a minute of 64x64 MPEG-2 with closed captions (EIA-608 in the A/53 user data) written by `generators/a53.py`, a line every ten seconds (the gate searches for "kenobi"). For the closed-caption reader. |
+| `reader_captions.m2v` | A bare MPEG-2 stream (no container): a minute of 64x64 MPEG-2 with closed captions (EIA-608 in the A/53 user data) written by `generators/a53.py`, a line every ten seconds (the gate searches for "library"). For the closed-caption reader. |
 | `reader_speech.mkv` | Built only when a recording is handed in with `--speech-sample`: the recording as the English audio (stream 1) of a small generated picture, no subtitle track. In CI it is the eleven-second public-domain speech that ships with the speech program's source; the gate searches for "country". For the speech reader. |
 
 ## The budgets
@@ -104,17 +104,17 @@ budget means "the measured value must be at most the limit".
 | Pressure answers that were not a result or a 429 with `Retry-After` | 0 |
 | Paths changed outside `/data` and `/tmp` (after the ones present at start), plus writes to the read-only root | 0 |
 | Media files changed | 0 |
-| Picture reader: most memory of its processes at one sample (FFmpeg, Tesseract, growth of the app process) | 250 MiB |
-| Closed-caption reader: the same (FFmpeg, growth of the app process) | 150 MiB |
-| Speech reader: the same (FFmpeg, the speech program, growth of the app process) | 600 MiB |
+| Picture reader: most memory of its processes at one sample (FFmpeg, Tesseract, growth of the app process) | 150 MiB |
+| Closed-caption reader: the same (FFmpeg, growth of the app process) | 77 MiB |
+| Speech reader: the same (FFmpeg, the speech program, growth of the app process) | 300 MiB |
 
 Each format's minute-20 and minute-1 clips are preceded by a throwaway render at another time, and minute 1 is measured first, so
 start-up cost never lands on the minute-20 time.
 
-The three reader limits are not calibrated yet. They are the limits set from the experiment notes before any run in this
-container (all three sit well above what those experiments measured, and inside the 2 GiB with the app's own memory and the
-FFmpeg budget). The first runs with `--calibrate` record the measured value in `gate-metrics.json`; tighten each to about 1.5x
-the highest of three runs, in a pull request that says so.
+The three reader limits were tightened on 2026-12-22 from the first run in the container (picture 103 MiB, captions
+51.6 MiB, speech 200 MiB measured), to about 1.5x each. They describe the small fixtures: a picture track on a 1080p or
+4K canvas makes FFmpeg and Tesseract hold more, and that has not been measured. The picture reader itself refuses a
+canvas over 3840x2160 and holds at most 32 MiB of cropped pictures before reading them.
 
 The time budgets were calibrated on 2026-12-20 from four runs (two on a 4-core Linux box, two on the CI runner): each
 is about twice the slowest value seen, with a floor of 0.5 s (50 ms for the cached figure) for figures too small to

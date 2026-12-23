@@ -21,7 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from plexiac.media.chains import input_threads, output_threads
-from plexiac.media.runner import ffmpeg_argv, spawn_low_priority
+from plexiac.media.runner import communicate_tail, ffmpeg_argv, spawn_low_priority
 
 if TYPE_CHECKING:       # the table in crawler/readers.py imports this module, so this one cannot import it back
     from plexiac.crawler.readers import ReadOpts
@@ -72,10 +72,10 @@ async def run_process(argv: list[str], stdin: bytes | None, timeout_s: float) ->
     proc = await spawn_low_priority(*argv, stdin=asyncio.subprocess.DEVNULL if stdin is None else asyncio.subprocess.PIPE,
                                     stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     try:
-        out, err = await asyncio.wait_for(proc.communicate(stdin), timeout_s)
+        out, err = await asyncio.wait_for(communicate_tail(proc, stdin), timeout_s)
     except BaseException:
         proc.kill()
-        await proc.communicate()      # reap it and close its pipes
+        await communicate_tail(proc)  # reap it and close its pipes
         raise
     return proc.returncode if proc.returncode is not None else -1, out, err
 

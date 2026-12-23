@@ -8,6 +8,7 @@ import json
 import os
 import subprocess
 import sys
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -131,6 +132,30 @@ async def spawn_low_priority(*argv: str, low_priority: bool = True, **kwargs: An
     if low_priority:
         _lower_priority(proc.pid)
     return proc
+
+
+STDERR_KEEP = 4096
+
+
+async def communicate_tail(proc: asyncio.subprocess.Process, data: bytes | None = None) -> tuple[bytes, bytes]:
+    """`communicate()` for a child that may write without end to stderr: all of stdout, the last `STDERR_KEEP` bytes of
+    stderr."""
+    tail: deque[int] = deque(maxlen=STDERR_KEEP)
+
+    async def feed() -> None:
+        if data is not None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.write(data)
+                await proc.stdin.drain()
+            proc.stdin.close()
+
+    async def drain() -> None:
+        while chunk := await proc.stderr.read(65536):
+            tail.extend(chunk[-STDERR_KEEP:])
+
+    _, out, _ = await asyncio.gather(feed(), proc.stdout.read(), drain())
+    await proc.wait()
+    return out, bytes(tail)
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:

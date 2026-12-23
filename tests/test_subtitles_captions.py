@@ -147,14 +147,33 @@ def test_a_line_that_is_said_again_later_is_kept():
 
 # ---- the process, with a fake start --------------------------------------------------------------------------------
 
+class Once:
+    """A pipe that gives its bytes and then ends."""
+
+    def __init__(self, data):
+        self.data = data
+
+    async def read(self, n=-1):
+        data, self.data = self.data, b""
+        return data
+
+
 class FakeProc:
     def __init__(self, out=b"", code=0, hang=False):
         self.out, self.returncode, self.hang, self.killed, self.pid = out, code, hang, False, 1
+        self.stderr = Once(b"boom")
 
-    async def communicate(self):
+    @property
+    def stdout(self):
+        return self
+
+    async def read(self, n=-1):
         while self.hang and not self.killed:
             await asyncio.sleep(0.01)
-        return self.out, b"boom"
+        return self.out
+
+    async def wait(self):
+        return self.returncode
 
     def kill(self):
         self.killed = True
@@ -298,7 +317,7 @@ def test_the_switch_is_usable_now_that_the_reader_exists(con):
 
 @pytest.fixture
 def clip(tmp_path):
-    return make_captioned(FFMPEG, tmp_path / "cc.m2v", roll_up_script(["HELLO THERE", "GENERAL KENOBI"], 45), seconds=4)
+    return make_captioned(FFMPEG, tmp_path / "cc.m2v", roll_up_script(["PLEASE CLOSE THE WINDOW", "THE LIBRARY OPENS MONDAY"], 45), seconds=4)
 
 
 @pytest.mark.parametrize("pace", [ReadNow(None, 1), ReadNow(50.0, 2)])
@@ -312,8 +331,8 @@ class TestRealFfmpeg:
         srt = await read_captions(None, media, {"media": {"container": "m2v", "height": 64}},
                                   opts(live=lambda: pace, readrate=pace.readrate, threads=pace.threads))
         text = srt.decode()
-        assert "HELLO THERE" in text and "GENERAL KENOBI" in text
-        assert text.count("HELLO THERE") == 1                       # the roll-up repeat was merged
+        assert "PLEASE CLOSE THE WINDOW" in text and "THE LIBRARY OPENS MONDAY" in text
+        assert text.count("PLEASE CLOSE THE WINDOW") == 1                       # the roll-up repeat was merged
         assert "<font" not in text and "{\\an" not in text          # plain text, no markup
 
 

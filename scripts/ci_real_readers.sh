@@ -10,7 +10,7 @@
 # is skipped here fails the run: a real-program test that did not run proves nothing.
 set -eu
 python -m ensurepip >/dev/null
-python -m pip install --quiet --no-cache-dir --root-user-action=ignore pytest pytest-asyncio
+python -m pip install --quiet --no-cache-dir --root-user-action=ignore pytest==9.2.0 pytest-asyncio==1.5.0
 cd /repo
 if [ -n "${PLEXIAC_SPEECH_SAMPLE:-}" ]; then
     # for the log: what the speech program itself says about the recording, before any test judges it (the recording

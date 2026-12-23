@@ -3,11 +3,13 @@ faked (a `run` callable); the tests that need the real program skip when it is n
 job only."""
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 import shutil
 import struct
+import sys
 from pathlib import Path
 
 import pytest
@@ -192,15 +194,9 @@ async def test_output_the_reader_cannot_parse_is_an_error_not_silence():
 async def test_every_process_the_reader_starts_goes_through_the_low_priority_helper(monkeypatch):
     started = []
 
-    class Proc:
-        returncode = 0
-
-        async def communicate(self, data=None):
-            return b"out", b""
-
     async def fake_spawn(*argv, **kw):
         started.append((argv, kw))
-        return Proc()
+        return await asyncio.create_subprocess_exec(sys.executable, "-c", "import sys; sys.stdout.write('out')", **kw)
     monkeypatch.setattr(speech, "spawn_low_priority", fake_spawn)
     assert await speech.run_process(["ffmpeg", "-x"], None, 5) == (0, b"out", b"")
     assert await speech.run_process(["whisper-cli"], b"data", 5) == (0, b"out", b"")
@@ -318,3 +314,9 @@ async def test_real_whisper_writes_the_words_of_recorded_speech(tmp_path):
     heard = re.sub(r"[^a-z ]", "", " ".join(c.text for c in cues).lower())
     assert "ask not what your country can do for you" in heard, heard
     assert cues and cues[0].start_ms < 3000 and cues[-1].end_ms <= 12_000, [(c.start_ms, c.end_ms) for c in cues]
+
+
+async def test_only_the_end_of_what_a_program_writes_to_stderr_is_kept():
+    noisy = "import sys; sys.stderr.write('x' * 3_000_000 + 'the end'); sys.stdout.write('out')"
+    code, out, err = await speech.run_process([sys.executable, "-c", noisy], None, 60)
+    assert (code, out) == (0, b"out") and len(err) <= 4096 and err.endswith(b"the end")

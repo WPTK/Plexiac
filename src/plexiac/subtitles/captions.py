@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from plexiac.media.runner import MEDIA_FORMATS, PROTOCOLS, ffmpeg_argv, spawn_low_priority
+from plexiac.media.runner import MEDIA_FORMATS, PROTOCOLS, communicate_tail, ffmpeg_argv, spawn_low_priority
 
 if TYPE_CHECKING:
     from plexiac.crawler.readers import ReadNow, ReadOpts
@@ -93,7 +93,7 @@ async def _run(argv: list[str], cwd: str, started: ReadNow, opts: ReadOpts, dead
     the new pace). Killed on timeout and on cancellation."""
     proc = await spawn_low_priority(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                     stderr=asyncio.subprocess.PIPE, cwd=cwd)
-    done = asyncio.ensure_future(proc.communicate())
+    done = asyncio.ensure_future(communicate_tail(proc))
     try:
         while True:
             finished, _ = await asyncio.wait({done}, timeout=min(POLL_S, max(0.01, deadline - time.monotonic())))

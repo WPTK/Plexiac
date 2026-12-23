@@ -32,6 +32,8 @@ from plexiac.subtitles.extract import ExtractError
 from plexiac.subtitles.select import is_english_code
 
 BATCH = 40                       # crops per Tesseract process
+BATCH_BYTES = 32 * 2**20         # and no more crop pixels than this held at once (40 full 4K crops would be 330 MB)
+MAX_PIXELS = 3840 * 2160         # a subtitle canvas is as large as its video; anything bigger is not read
 PAD = 12                         # white margin around a crop, pixels
 INK = 245                        # a pixel darker than this is part of a picture (the canvas is white after the graph)
 SMALL_FRAME = 720                # a canvas shorter than this (DVD) is enlarged 2x before reading
@@ -106,6 +108,8 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
     try:
         while (info := await infos.get()) is not None:
             pts, width, height = info
+            if width * height > MAX_PIXELS:       # the size is the file's claim: check it before holding a frame that big
+                raise ExtractError(f"a subtitle picture of {width}x{height} is larger than a 4K picture")
             try:
                 gray = await proc.stdout.readexactly(width * height)
             except asyncio.IncompleteReadError as exc:
@@ -248,7 +252,7 @@ async def read_track(path: Path, stream_index: int, opts: Any, *, ffmpeg: str, t
         open_cue = [frame.pts_us, None, ""]
         cues.append(open_cue)
         batch.append((len(cues) - 1, crop))
-        if len(batch) >= BATCH:
+        if len(batch) >= BATCH or sum(c.nbytes for _, c in batch) >= BATCH_BYTES:
             await flush()
     await flush()
     spans = [(a, b if b is not None and b > a else a + FIXED_US, text) for a, b, text in cues]

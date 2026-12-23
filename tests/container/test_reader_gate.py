@@ -26,7 +26,7 @@ def manifest_files(speech=True):
         {"name": "reader_pictures.mkv", "tags": ["reader"], "reader": {"lane": "ocr", "word": WORD, "other_word": DECOY},
          "subtitles": [{"index": ENGLISH, "codec": "hdmv_pgs_subtitle", "language": "eng"},
                        {"index": OTHER, "codec": "hdmv_pgs_subtitle", "language": "jpn"}]},
-        {"name": "reader_captions.m2v", "tags": ["reader"], "reader": {"lane": "captions", "word": "kenobi"}, "subtitles": []}]
+        {"name": "reader_captions.m2v", "tags": ["reader"], "reader": {"lane": "captions", "word": "library"}, "subtitles": []}]
     if speech:
         files.append({"name": "reader_speech.mkv", "tags": ["reader"], "reader": {"lane": "speech", "word": "country"}, "subtitles": []})
     return files
@@ -40,7 +40,7 @@ class FakeApp:
         self.item = item or {"id": item_id, "sub_state": "indexed", "sub_source": lane, "n_cues": 3,
                              "sub_detail": {"reason": "", "track": {"index": ENGLISH, "language": "eng"}}}
         self.lanes = lanes or {"pending": 0, "running": 0, "done": 1, "failed": 0}
-        self.hits = hits if hits is not None else {WORD: [{"item_id": item_id}], "kenobi": [{"item_id": item_id}],
+        self.hits = hits if hits is not None else {WORD: [{"item_id": item_id}], "library": [{"item_id": item_id}],
                                                   "country": [{"item_id": item_id}], DECOY: []}
         self.cues = list(cues)
         self.requests = []
@@ -159,7 +159,7 @@ def test_the_other_track_check_needs_one_job_on_the_english_track_and_none_of_it
 def test_each_reader_has_a_stated_limit_inside_the_container(gate):
     rows = {b["name"]: b for b in gate.BUDGETS}
     assert {n: (rows[n]["limit"], rows[n]["unit"]) for n in ("reader_rss_ocr", "reader_rss_captions", "reader_rss_speech")} == {
-        "reader_rss_ocr": (250, "MiB"), "reader_rss_captions": (150, "MiB"), "reader_rss_speech": (600, "MiB")}
+        "reader_rss_ocr": (150, "MiB"), "reader_rss_captions": (77, "MiB"), "reader_rss_speech": (300, "MiB")}
     assert all(b["limit"] < 2048 for b in rows.values() if b["unit"] == "MiB")             # and so inside the 2 GB
     assert len({b["name"] for b in gate.BUDGETS}) == len(gate.BUDGETS)
 
@@ -256,6 +256,16 @@ def test_the_first_search_after_new_titles_may_miss_them_so_the_step_asks_again(
     g.http.call = first_answer_is_stale
     run(g, "ocr")
     assert stale and g.c["reader_ocr_found"]["ok"] is True, g.c["reader_ocr_found"]["detail"]
+
+
+def test_the_other_track_check_is_not_run_when_the_title_was_never_found(reader_gate):
+    """A search that does not find the title at all says nothing about which track was read."""
+    app = FakeApp(10, "ocr")
+    app.hits[WORD] = []
+    g = reader_gate("ocr", app=app)
+    run(g, "ocr")
+    assert g.c["reader_ocr_other_track_unread"]["ok"] is None
+    assert "after 10 searches" in g.c["reader_ocr_found"]["detail"]
 
 
 def test_a_job_on_the_other_language_track_fails_the_picture_reader(reader_gate):

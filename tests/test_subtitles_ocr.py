@@ -490,3 +490,17 @@ async def test_real_ffmpeg_gives_the_picture_cues_the_right_times_with_a_stand_i
     path = make_subtitled(shutil.which("ffmpeg"), tmp_path / "m.mkv", cues)
     out = await read_track(path, 1, OPTS, ffmpeg=shutil.which("ffmpeg"), tesseract="tesseract", recognise=Tess(["First", "Second"]))
     assert [(c.text, c.start_ms, c.end_ms) for c in parse(out, "srt")] == [("First", 1000, 2500), ("Second", 3000, 4500)]
+
+
+async def test_a_frame_larger_than_a_4k_picture_is_refused_before_it_is_read(monkeypatch):
+    proc = FakeFfmpeg([showinfo(0, "0", 3841, 2160)], b"")
+    with pytest.raises(ExtractError, match="larger than"):
+        await frames_from(monkeypatch, proc)
+    assert proc.killed
+
+
+async def test_a_batch_is_read_early_when_its_pictures_hold_too_many_bytes(monkeypatch):
+    monkeypatch.setattr(ocr, "BATCH_BYTES", 1, raising=False)           # every picture is over it
+    tess = Tess()
+    out = await read([inked(1_000_000), blank(2_000_000), inked(3_000_000, shift=5), blank(4_000_000)], tess)
+    assert len(tess.calls) == 2 and len(parse(out, "srt")) == 2

@@ -83,13 +83,13 @@ BUDGETS: list[dict[str, Any]] = [
     {"name": "rootfs_stray_writes", "limit": 0, "unit": "count", "what": "changed paths outside /data and /tmp (docker diff, after the ones present at start) plus successful writes to the read-only root"},
     {"name": "media_changes", "limit": 0, "unit": "count", "what": "fixture files whose hash changed"},
     # The optional readers, one row each: the most memory at one sample that the reader's own processes held while its title
-    # was read (FFmpeg and ffprobe, Tesseract or the speech program, and how much the app process grew). The limits are the
-    # ones set from the experiment notes before any run in this container; the measured value is recorded by the first
-    # --calibrate run and the limit is tightened from it, never loosened (docs/qa/container-gate.md).
-    # shortcut: not yet measured in the container; calibrate on the first three CI runs, then keep about 1.5x the highest.
-    {"name": "reader_rss_ocr", "limit": 250, "unit": "MiB", "what": "most memory the picture reader's processes held at one sample"},
-    {"name": "reader_rss_captions", "limit": 150, "unit": "MiB", "what": "most memory the closed-caption reader's processes held at one sample"},
-    {"name": "reader_rss_speech", "limit": 600, "unit": "MiB", "what": "most memory the speech reader's processes held at one sample"},
+    # was read (FFmpeg and ffprobe, Tesseract or the speech program, and how much the app process grew). The first limits
+    # were set from experiment notes before any run in this container; the measured value is recorded by a
+    # --calibrate run and the limit is tightened from it, never loosened (docs/qa/container-gate.md). Tightened on
+    # 2026-12-22 from the first CI run: 103, 51.6 and 200 MiB measured, about 1.5x each. Measured on the small fixtures.
+    {"name": "reader_rss_ocr", "limit": 150, "unit": "MiB", "what": "most memory the picture reader's processes held at one sample"},
+    {"name": "reader_rss_captions", "limit": 77, "unit": "MiB", "what": "most memory the closed-caption reader's processes held at one sample"},
+    {"name": "reader_rss_speech", "limit": 300, "unit": "MiB", "what": "most memory the speech reader's processes held at one sample"},
 ]
 
 # Yes/no checks. Each must run and pass. Names only; the code below fills them in.
@@ -982,15 +982,15 @@ class Gate:
             time.sleep(1)
         return False, lanes
 
-    def search_for(self, word: str, item_id: int) -> list[dict[str, Any]]:
-        """The hits for `word`, asked again each second until this title is among them or `SEARCH_TRIES` is used up. The
+    def search_for(self, word: str, item_id: int) -> tuple[list[dict[str, Any]], int]:
+        """The hits for `word` and how many searches it took, asked again each second until this title is among them or `SEARCH_TRIES` is used up. The
         app answers the first search after an index change from the titles it already had and reloads behind it."""
-        for left in reversed(range(SEARCH_TRIES)):
+        for tries in range(1, SEARCH_TRIES + 1):
             hits = json.loads(self.get(f"/api/search?q={word}")[2]).get("hits", [])
-            if not left or any(h.get("item_id") == item_id for h in hits):
+            if tries == SEARCH_TRIES or any(h.get("item_id") == item_id for h in hits):
                 break
             time.sleep(1)
-        return hits
+        return hits, tries
 
     def reader_step(self, lane: str) -> None:
         assert self.sampler
@@ -1028,9 +1028,12 @@ class Gate:
                 self.ok(n, False, stuck)
             return
         self.ok(f"reader_{lane}_indexed", *indexed_verdict(lane, item, cues))
-        hits = self.search_for(facts["word"], item_id)
-        self.ok(f"reader_{lane}_found", *found_verdict(facts["word"], item_id, hits, cues))
-        if lane == "ocr":
+        hits, tries = self.search_for(facts["word"], item_id)
+        found, detail = found_verdict(facts["word"], item_id, hits, cues)
+        self.ok(f"reader_{lane}_found", found, f"{detail} (after {tries} searches)")
+        if lane == "ocr" and not found:       # the other word's absence means nothing while the title itself is not found
+            self.ok("reader_ocr_other_track_unread", None, "not run: the search for the title's own word did not find it")
+        elif lane == "ocr":
             english = next(t["index"] for t in self.files[case.fixture]["subtitles"] if t["language"] == "eng")
             other = json.loads(self.get(f"/api/search?q={facts['other_word']}")[2]).get("hits", [])
             self.ok("reader_ocr_other_track_unread", *other_track_verdict(item, english, lanes, facts["other_word"], other))

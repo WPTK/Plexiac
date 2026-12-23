@@ -309,16 +309,15 @@ class Crawler:
         if self._reader is None:
             return
         task, job = self._reader
-        if not task.done() and not reader_on(job.lane, s):
-            await self._stop_reader()
-        elif task.done():
-            self._reader = None
-            if not task.cancelled() and task.exception() is not None:    # _process never raises; this is a bug, not a job
-                self._errors += 1
-                log.error("reader job ended with an error", exc_info=task.exception())
+        if not task.done() and reader_on(job.lane, s):
+            return
+        await self._stop_reader()      # also for one that ended: cancelled by pause() before it started, its job is still claimed
+        if not task.cancelled() and task.exception() is not None:        # _process never raises; this is a bug, not a job
+            self._errors += 1
+            log.error("reader job ended with an error", exc_info=task.exception())
 
     async def _stop_reader(self) -> None:
-        """Cancel the running reader job and wait until it is back to pending (its child processes end with it)."""
+        """Cancel the reader job if it still runs and wait until it is back to pending (its child processes end with it)."""
         reader, self._reader = self._reader, None
         if reader is not None:
             reader[0].cancel()

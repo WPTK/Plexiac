@@ -194,10 +194,11 @@ READER_TAGS = {
 PICTURE_CUES = [(5000, 7500, "Where did you put the keys"), (20000, 22500, "That is not what he said"),
                 (40000, 42500, "I think we should go now")]
 OTHER_TRACK_CUES = [(12000, 14500, "Zebra quarry whistle")]
-CAPTION_LINES = ["HELLO THERE", "GENERAL KENOBI", "YOU ARE A BOLD ONE", "HE WAS NOT WRONG", "SO UNCIVILIZED"]
+CAPTION_LINES = ["THE TRAIN LEAVES AT NOON", "THE LIBRARY OPENS MONDAY", "PLEASE CLOSE THE WINDOW", "WATER THE GARDEN TONIGHT",
+                 "THAT IS ALL FOR TODAY"]
 READER_FACTS: dict[str, dict[str, Any]] = {
     PICTURES: {"lane": "ocr", "word": "keys", "other_word": "quarry"},
-    CAPTIONS: {"lane": "captions", "word": "kenobi"},
+    CAPTIONS: {"lane": "captions", "word": "library"},
     SPEECH: {"lane": "speech", "word": "country"},       # the recording is a public-domain speech that says it
 }
 

@@ -503,3 +503,22 @@ async def test_a_reader_limit_covers_a_read_at_the_slowest_pace_it_may_be_told_t
         assert opts_seen[0].timeout_s >= lane_limit_s("ocr", slowed, hours3)      # the limit of the pace it may be slowed to
         release.set()
         await until(lambda: len(fake.indexed) == 1)
+
+
+async def test_a_pause_before_the_reader_task_first_runs_puts_the_job_back(con, tmp_path, monkeypatch):
+    lib = add_library(con)
+    item = reader_item(con, lib, "Pictures", "ocr", file="/m/p.mkv")
+    reader = FakeReader()
+    monkeypatch.setitem(readers.READERS, "ocr", reader)
+    settings.set(con, "read_pictures", True)
+    crawler = make(tmp_path / "plexiac.db", FakeDeps())
+    announce, paused = crawler._announce, []
+
+    def pause_at_once(decision):                # called right after the reader task is made, before it has run at all
+        announce(decision)
+        paused.append(True)
+        crawler.pause()
+    crawler._announce = pause_at_once
+    async with running(crawler):
+        await until(lambda: paused and states(tmp_path / "plexiac.db")[item] == "pending")
+        assert not reader.calls and crawler.status()["current"] is None
