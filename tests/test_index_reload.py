@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from plexiac import db
+from plexiac.index import store
 from plexiac.index.facets import ItemFacets
 from plexiac.index.search import Searcher
 from plexiac.index.sqlite_engine import SqliteTextIndex
@@ -125,7 +126,7 @@ def test_search_after_a_change_does_not_wait_for_the_reload(rig):
         t.join(WAIT)
 
 
-def test_next_search_after_the_swap_sees_the_new_table_and_cache_is_cleared_at_the_swap(rig):
+def test_next_search_after_the_swap_sees_the_new_table_and_cache_is_cleared_at_the_change(rig):
     a = rig.film("A", tokens=10)
     rig.search()
     calls = rig.engine_calls
@@ -139,12 +140,34 @@ def test_next_search_after_the_swap_sees_the_new_table_and_cache_is_cleared_at_t
     before = calls[0]
     assert rig.search().total_items == 1
     assert rig.entered.wait(WAIT)
-    assert calls[0] == before        # the cache survives until the swap
+    assert calls[0] > before         # the change dropped the cache; the old table does not keep it alive
     rig.gate.set()
     assert rig.searcher.wait_reload(WAIT)
     result = rig.search()
     assert calls[0] > before        # cleared at the swap, so the engine is asked again
     assert sorted(h.item_id for h in result.hits) == [a, b]
+
+
+def test_a_repeated_query_never_answers_from_a_match_made_before_the_change(rig):
+    def remove(item_id):                        # what a sync does with a removed item
+        with db.transaction(rig.con):
+            rig.con.execute("UPDATE item SET gone = 1 WHERE id = ?", (item_id,))
+            store.remove_item(rig.con, rig.engine, item_id)
+
+    def answer():
+        result = rig.search()
+        return result.total_items, sorted(h.item_id for h in result.hits)
+
+    a, b, c = rig.film("A"), rig.film("B"), rig.film("C")
+    assert answer() == (3, [a, b, c])           # the match is cached
+    remove(c)
+    rig.gate.clear()                            # the facet reload is held: the old table is still in use
+    rig.tick()
+    assert answer() == (2, [a, b])
+    assert rig.entered.wait(WAIT)
+    remove(b)                                   # a second change while that reload is still running
+    rig.tick()
+    assert answer() == (1, [a])
 
 
 def test_two_changes_during_one_reload_cause_exactly_one_more(rig):
