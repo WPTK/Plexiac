@@ -94,7 +94,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 - In Safari, Back or Forward to another page while a search is still loading no longer leaves "Could not reach the
   server" on the page being left.
 - While search is still starting, "Could not reach the server" is no longer written over a moment later, and a page
-  you come back to after that error runs the search again.
+  you come back to after that error shows the search its results belong to.
 
 ### Security
 

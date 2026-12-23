@@ -719,17 +719,24 @@ def test_a_navigation_that_only_starts_leaves_the_error_up(page_wide, app_url):
     only_network_errors(page)
 
 
-def test_a_page_restored_after_a_failed_search_runs_it_again(page_wide, app_url):
-    """The box says one thing and the results another once the error is taken back, so the search is run again."""
+def test_a_page_restored_after_a_failed_search_shows_its_own_query_and_asks_for_nothing(page_wide, app_url):
+    """Once the error is taken back the results are the earlier ones, so the box goes back to their query. A new search
+    here would drop the Forward history and replace what "Show more" had added."""
     page = page_wide
     search_page(page, app_url)
     pattern = cut(page, "glove")
     page.locator("#q").fill("glove")
     expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
     page.unroute(pattern)
+    searches: list[str] = []
+    page.on("request", lambda r: searches.append(r.url) if "/search?" in r.url else None)
     leave_and_restore(page, "pagehide", "pageshow")
-    at_query(page, "glove")
+    expect(page.locator("#q")).to_have_value("harbor")
     expect(page.locator("#results [role=alert]")).to_have_count(0)
+    page.wait_for_timeout(600)                       # past the typing delay
+    assert searches == []
+    page.locator("#q").fill("glove")                 # the words that failed, typed again, are a new search
+    at_query(page, "glove")
     only_network_errors(page)
 
 
@@ -764,4 +771,23 @@ def test_the_warming_poll_does_not_overwrite_the_error_and_resumes_when_it_is_ta
     expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
     leave_and_restore(page, "pagehide")              # taken back, not restored: the poll is all that can run
     wait_for_items(page, polls)
+    only_network_errors(page)
+
+
+def test_a_warming_poll_already_on_its_way_does_not_overwrite_the_error(page_wide, app_url):
+    page = page_wide
+    search_page(page, app_url)
+    answer(page, "kidding", '<div class="empty" role="status" hx-get="/search?q=the" hx-trigger="load" '
+                            'hx-target="#results"><p class="none">Starting the search</p></div>')
+    held: list = []
+    page.route(lambda u: u.endswith("/search?q=the"), held.append)
+    page.locator("#q").fill("kidding")
+    wait_for_items(page, held)
+    cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    with contextlib.suppress(Exception):             # an ended request may refuse its answer
+        held[0].fulfill(content_type="text/html", body='<p class="none">Late answer</p>')
+    page.wait_for_timeout(500)
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
     only_network_errors(page)

@@ -135,6 +135,7 @@ if (field() && results()) {
     retry.textContent = "Try again";
     box.append(line, retry);
     const polls = [...results().querySelectorAll("[hx-trigger]")].map((node) => {
+      window.htmx.trigger(node, "htmx:abort");     // and a request of its own already on the way is ended
       const place = document.createComment("");
       node.replaceWith(place);
       return [place, node];
@@ -160,14 +161,20 @@ if (field() && results()) {
   // Back and Forward to another document: WebKit fails the request still on its way as a network error, and says so
   // before it says anything about leaving, so at that moment the two cannot be told apart. The box is therefore taken
   // back when the page really is left (pagehide; beforeunload also fires for a navigation that never happens). A page
-  // kept in the back/forward cache then comes back with the box's words in the field and older results, so on the way
-  // back the search is run again.
-  let again = false;
-  window.addEventListener("pagehide", () => { if (takeBack?.()) again = true; }, true);
+  // kept in the back/forward cache then comes back with older results, so the field goes back to their query, the one in
+  // the address. Nothing is requested: that would drop the Forward history and what "Show more" had added.
+  let tookBack = false;
+  window.addEventListener("pagehide", () => { if (takeBack?.()) tookBack = true; }, true);
   window.addEventListener("pageshow", (event) => {
-    if (!again || !event.persisted) return;
-    again = false;
-    window.htmx.trigger(field(), "submit-search");
+    if (!tookBack || !event.persisted) return;
+    tookBack = false;
+    // htmx remembers the last value it searched for and ignores it typed again ("changed"), and only a new element
+    // forgets it.
+    const old = field();
+    const fresh = old.cloneNode(true);
+    fresh.value = new URL(location.href).searchParams.get("q") ?? "";
+    old.replaceWith(fresh);
+    window.htmx.process(fresh);
   });
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "submit-search");
