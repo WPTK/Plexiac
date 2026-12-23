@@ -17,13 +17,18 @@ if (new URLSearchParams(location.search).has("deleted")) {
 }
 
 // The arrow on the page of one piece is a link to Saved. When Saved is the entry just behind, going back to it keeps the
-// loads "Show more" added and the place in the list; the link would draw the first load again, from the top.
-// Without the Navigation API, or when the piece was opened from somewhere else, the link is followed.
-if (document.querySelector("[data-saved-item]")) {
-  document.querySelector(".bar a[aria-label=Back]")?.addEventListener("click", (event) => {
-    const nav = window.navigation;
-    const previous = nav?.canGoBack ? nav.entries()[nav.currentEntry.index - 1]?.url : null;
-    if (!previous || new URL(previous).pathname !== event.currentTarget.pathname) return;
+// loads "Show more" added and the place in the list; the link would draw the first load again, from the top. Saved sends a
+// same-origin referrer (saved.html), believed only on a brand-new entry and then kept in history.state, as search.js does.
+// A piece opened from anywhere else follows the link.
+const arrow = document.querySelector("[data-saved-item]") && document.querySelector(".bar a[aria-label=Back]");
+if (arrow) {
+  let from = null;
+  try { from = new URL(document.referrer); } catch { /* none */ }
+  if (from?.origin === location.origin && from.pathname === arrow.pathname && history.length > 1 && history.state === null) {
+    history.replaceState({ fromSaved: true }, "");
+  }
+  arrow.addEventListener("click", (event) => {
+    if (!history.state?.fromSaved) return;
     event.preventDefault();
     history.back();
   });

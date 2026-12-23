@@ -474,7 +474,6 @@ def test_back_to_saved_returns_to_the_same_scroll(page_wide, saved_app_url):
     assert abs(after - 1800) <= 4, f"scroll came back to {after}, not 1800"
 
 
-@pytest.mark.chromium_only("the arrow reads the previous entry from the Navigation API")
 def test_the_back_arrow_of_a_piece_returns_to_saved_as_it_was(page_phone, saved_app_url):
     """The arrow in the bar goes back one step, as the browser's Back does: the loads "Show more" added and the place in
     the list are still there. A piece opened from anywhere else keeps the plain link to Saved."""
