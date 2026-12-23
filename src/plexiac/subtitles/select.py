@@ -10,14 +10,22 @@ TEXT_CODECS = frozenset({"srt", "subrip", "ass", "ssa", "mov_text", "webvtt", "v
 BITMAP_CODECS = frozenset({"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvdsub", "dvb_subtitle",
                            "dvbsub", "xsub"})
 CAPTION_CODECS = frozenset({"eia_608", "eia_708"})
+# The picture formats the picture reader can render. The others (DVB, XSUB) stay "images that cannot be read".
+READABLE_BITMAP_CODECS = frozenset({"pgs", "hdmv_pgs_subtitle", "vobsub", "dvd_subtitle", "dvdsub"})
 
 _ENGLISH = re.compile(r"en(g|[-_].*)?", re.IGNORECASE)
 _NOT_DIALOGUE = re.compile(r"\b(commentary|commentaries|signs|songs)\b", re.IGNORECASE)
+# Audio that is not the programme itself: a spoken commentary, or a track that describes the picture.
+_NOT_PROGRAMME_AUDIO = re.compile(r"\b(commentary|commentaries|audio description|descriptive|described)\b", re.IGNORECASE)
 _SDH_TITLE = re.compile(r"\bsdh\b|hearing[ -]impaired", re.IGNORECASE)
 
 
+def is_english_code(language: str | None) -> bool:
+    return language is not None and _ENGLISH.fullmatch(language.strip()) is not None
+
+
 def _is_english(track: SubtitleTrack) -> bool:
-    return track.language is not None and _ENGLISH.fullmatch(track.language.strip()) is not None
+    return is_english_code(track.language)
 
 
 def _is_sdh(track: SubtitleTrack) -> bool:
@@ -49,12 +57,46 @@ def choose_track(tracks: list[SubtitleTrack], has_closed_captions: bool, prefer_
         return TrackChoice("embedded", best, f"Using the {label}{kind} {best.codec} track inside the video file.")
 
     english = [t for t in dialogue if _is_english(t) or t.language is None]
-    if any(t.codec.lower() in BITMAP_CODECS for t in english):
-        return TrackChoice("bitmap", None, "The only English subtitles are images, which cannot be searched yet.")
+    pictures = [t for t in english if t.codec.lower() in BITMAP_CODECS]
+    if pictures:
+        # Only a track tagged English is ever handed to the picture reader, which has English data only: reading an
+        # untagged one with it could turn another language into nonsense and index that.
+        readable = [t for t in pictures if _is_english(t) and t.codec.lower() in READABLE_BITMAP_CODECS and t.index is not None]
+        best = readable[0] if readable else None
+        return TrackChoice("bitmap", best, "The only English subtitles are images, which cannot be searched yet.",
+                           "ocr" if best else None)
     if has_closed_captions or any(t.codec.lower() in CAPTION_CODECS for t in dialogue):
-        return TrackChoice("captions", None, "The only subtitles are closed captions inside the video stream.")
+        return TrackChoice("captions", None, "The only subtitles are closed captions inside the video stream.", "captions")
     if any(t.language is not None and not _is_english(t) for t in dialogue):
         return TrackChoice("foreign", None, "Subtitles exist only in other languages.")
     if tracks:
         return TrackChoice("none", None, "The only subtitle tracks are forced, commentary, signs or songs.")
-    return TrackChoice("none", None, "The file has no subtitle tracks.")
+    return TrackChoice("none", None, "The file has no subtitle tracks.", "speech")
+
+
+NO_ENGLISH_AUDIO = "No English audio track."
+
+
+def english_audio_index(streams: list[dict]) -> int | None:
+    """The FFmpeg stream index of the audio the speech reader should listen to, or None when there is none it can read.
+    The reader's model knows English only, so a title qualifies only through an audio stream tagged English, or tagged
+    with no language at all (the same last resort the subtitle choice makes); a spoken commentary or a track that
+    describes the picture never does. A labelled English stream beats an unlabelled one; ties keep Plex's order."""
+    found = []
+    for s in streams:
+        if s.get("streamType") != 2 or type(s.get("index")) is not int:
+            continue
+        code = (s.get("languageCode") or "").strip()
+        if _NOT_PROGRAMME_AUDIO.search(s.get("title") or s.get("displayTitle") or ""):
+            continue
+        if code and _ENGLISH.fullmatch(code) is None:
+            continue
+        found.append((not code, s["index"]))
+    return min(found, key=lambda f: f[0], default=(False, None))[1]
+
+
+def with_audio(choice: TrackChoice, audio_index: int | None) -> TrackChoice:
+    """A title the speech reader would take, but with no audio it can read, gets no reader: nothing is queued."""
+    if choice.reader == "speech" and audio_index is None:
+        return TrackChoice("none", None, NO_ENGLISH_AUDIO)
+    return choice

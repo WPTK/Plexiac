@@ -20,6 +20,7 @@ from plexiac import settings
 from plexiac.db import transaction
 from plexiac.models import PlexItem, TrackChoice
 from plexiac.plex.client import PlexClient
+from plexiac.subtitles.select import with_audio
 
 SAMPLE_FILES = 5   # how many files check_paths tries per library
 
@@ -55,7 +56,10 @@ def _sub_source(choice: TrackChoice) -> str | None:
 
 def _fingerprint(item: PlexItem, choice: TrackChoice) -> str:
     track = choice.track.stream_id if choice.track else None
-    raw = json.dumps([item.file, item.file_size, track, choice.state])
+    parts = [item.file, item.file_size, track, choice.state]
+    if choice.reader:       # only a row a reader is set for: every other row keeps the fingerprint it had before readers
+        parts.append(choice.reader)
+    raw = json.dumps(parts)
     return hashlib.sha1(raw.encode()).hexdigest()
 
 
@@ -85,7 +89,7 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
     seen: set[str] = set()
     async for item in client.items(lib["plex_key"], "episode" if lib["kind"] == "show" else "movie"):
         seen.add(item.rating_key)
-        choice = choose(item.subtitle_tracks, item.has_closed_captions, prefer_sdh)
+        choice = with_audio(choose(item.subtitle_tracks, item.has_closed_captions, prefer_sdh), item.media.get("audio_index"))
         values = (library_id, item.kind, item.title, item.show_title, item.season, item.episode, item.year,
                   item.air_date, item.duration_ms, item.added_at, item.updated_at, item.last_viewed_at,
                   int(item.watched), _facets(item), item.resolution, item.hdr, json.dumps(item.media, sort_keys=True), 0)
@@ -135,16 +139,20 @@ def _default_engine(con: sqlite3.Connection):
 
 
 def _decide(con: sqlite3.Connection, item_id: int, item: PlexItem, choice: TrackChoice, fingerprint: str) -> None:
-    """Record the subtitle decision and queue the item when there is a track to read."""
-    needs_job = choice.state in ("api", "embedded")
-    detail = json.dumps({"state": choice.state, "reason": choice.reason,
-                         "track": asdict(choice.track) if choice.track else None})
+    """Record the subtitle decision and queue the item when there is a track to read, or a reader that can make text.
+    A title waiting for a reader keeps the state it was decided to have (the coverage report shows it); its job sits
+    pending until the reader's switch is on and the crawler gets to it."""
+    lane = choice.reader or (choice.state if choice.state in ("api", "embedded") else None)
+    detail = {"state": choice.state, "reason": choice.reason, "track": asdict(choice.track) if choice.track else None}
+    if choice.reader:
+        detail["reader"] = choice.reader
     con.execute("UPDATE item SET sub_state = ?, sub_source = ?, sub_detail = ?, sub_fingerprint = ? WHERE id = ?",
-                ("pending" if needs_job else choice.state, _sub_source(choice), detail, fingerprint, item_id))
+                ("pending" if lane and not choice.reader else choice.state, _sub_source(choice), json.dumps(detail),
+                 fingerprint, item_id))
     con.execute("DELETE FROM job WHERE item_id = ?", (item_id,))
-    if needs_job:
+    if lane:
         con.execute("INSERT INTO job(item_id, lane, state, priority, updated_at) VALUES (?, ?, 'pending', ?, ?)",
-                    (item_id, choice.state, _priority(item), int(time.time())))
+                    (item_id, lane, _priority(item), int(time.time())))
 
 
 def _is_windows(path: str) -> bool:

@@ -11,8 +11,13 @@ def stream(kind: int, **kw) -> dict:
     return {"streamType": kind, **kw}
 
 
+def aud(index: int, lang: str | None = "eng", **kw) -> dict:
+    """One audio stream, English unless told otherwise."""
+    return stream(2, codec="aac", index=index, **({"languageCode": lang} if lang else {}), **kw)
+
+
 def media(*, res: str = "1080", size: int = 1000, file: str = "/data/Films/A Film (2001)/a.mkv",
-          hdr: str | None = None, subs: tuple[dict, ...] = ()) -> dict:
+          hdr: str | None = None, subs: tuple[dict, ...] = (), audio: tuple[dict, ...] | None = None) -> dict:
     video = stream(1, codec="h264", scanType="progressive")
     if hdr == "hdr":
         video["colorTrc"] = "smpte2084"
@@ -22,7 +27,7 @@ def media(*, res: str = "1080", size: int = 1000, file: str = "/data/Films/A Fil
         video["DOVIPresent"] = True
         video["DOVIProfile"] = 5
     return {"videoResolution": res, "container": "mkv", "videoCodec": "h264", "width": 1920, "height": 1080,
-            "Part": [{"file": file, "size": size, "Stream": [video, stream(2, codec="aac"), *subs]}]}
+            "Part": [{"file": file, "size": size, "Stream": [video, *(audio if audio is not None else (aud(1, "eng"),)), *subs]}]}
 
 
 def sub(stream_id: int, *, key: str | None = None, index: int | None = None, codec: str = "srt", lang: str = "eng",

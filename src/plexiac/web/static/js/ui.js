@@ -157,8 +157,9 @@ document.addEventListener("click", (event) => {
 // for a request the person walked away from. Ended by the page itself first, the same request is an abort, which is
 // what it is. The page knows it is leaving when a plain link or a plain form goes ahead, or when its own script
 // loads another address (those call leaving() themselves).
-// shortcut: Back and Forward give the page no moment before the browser ends its requests (pagehide comes after);
-// upgrade if a browser offers one that does not cost the back/forward cache.
+// Back and Forward between entries htmx made stay in this document: popstate runs here before htmx loads the page again.
+// shortcut: Back and Forward to another document give the page no moment before the browser ends its requests
+// (pagehide comes after); upgrade if a browser offers one that does not cost the back/forward cache.
 const asking = new Set();
 document.addEventListener("htmx:beforeSend", (event) => { asking.add(event.detail.elt); });
 document.addEventListener("htmx:afterRequest", (event) => { asking.delete(event.detail.elt); });
@@ -176,3 +177,4 @@ window.addEventListener("click", (event) => {
   leaving();
 });
 window.addEventListener("submit", (event) => { if (!event.defaultPrevented) leaving(); });
+window.addEventListener("popstate", (event) => { if (event.state?.htmx) leaving(); });

@@ -537,7 +537,10 @@ class Gate:
 
     @staticmethod
     def _waiting(status: dict[str, Any]) -> int:
-        return sum(v.get("pending", 0) + v.get("running", 0) for v in Gate._lanes(status).values())
+        """Jobs the page counts as waiting: the lanes of an optional reader that is switched off wait without end and are
+        left out (`readers` in the crawler status says which are off), as `waiting_to_read` in crawler/worker.py does."""
+        off = {lane for lane, on in ((status.get("crawler") or {}).get("readers") or {}).items() if not on}
+        return sum(v.get("pending", 0) + v.get("running", 0) for lane, v in Gate._lanes(status).items() if lane not in off)
 
     @staticmethod
     def _state(status: dict[str, Any]) -> str:
@@ -545,7 +548,8 @@ class Gate:
 
     def _notice(self) -> tuple[str, str, list[str]]:
         """The Start page carries "Still reading subtitles: N of M titles" while jobs wait (pending or running, in
-        enabled libraries: `WAITING` in crawler/worker.py, the same count the lane counts of /api/status show)."""
+        enabled libraries: `waiting_to_read` in crawler/worker.py, the same count the lane counts of /api/status show, less
+        the lanes of an optional reader that is switched off)."""
         for _ in range(3):
             before = self._status()
             page = self.call("start page", "GET", "/")
