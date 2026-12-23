@@ -10,6 +10,7 @@ from typing import Any
 import httpx
 
 from plexiac.models import PlexItem, SubtitleTrack
+from plexiac.subtitles.select import english_audio_index
 
 PRODUCT = "Plexiac"
 MAX_CAST = 20                      # "main cast": the first people Plex lists
@@ -126,6 +127,7 @@ def parse_item(meta: dict, library_key: str, show: dict | None = None) -> PlexIt
              "scan_type": v.get("scanType"), "pixel_aspect": v.get("pixelAspectRatio"),
              "dovi_profile": v.get("DOVIProfile"), "width": media.get("width"), "height": media.get("height"),
              "file": item.file, "size": item.file_size}
+    facts["audio_index"] = english_audio_index(_streams(media))       # the stream the speech reader would listen to
     item.media = {k: val for k, val in facts.items() if val is not None}
     item.subtitle_tracks = [_track(s) for s in subs if (s.get("codec") or "").lower() not in CAPTION_CODECS]
     item.has_closed_captions = bool(v.get("closedCaptions")) or any(

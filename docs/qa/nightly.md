@@ -49,16 +49,21 @@ two formats spliced together, deeply nested override tags, a megabyte on one lin
 Nothing comes from a real library.
 
 The contract is the one `parse` documents: it returns cues or raises `ValueError`. Any other exception is a failure, and so
-is `decode` raising at all, an input that takes over `--timeout` seconds, or one that allocates over `--memory-mib` at its
-peak. The time limit uses a worker thread, not `signal.alarm`, so it works on Windows; a call that hangs cannot be killed, so
-it is reported and the run stops. Memory is measured with `tracemalloc` on a second run of any input that took 0.05 s or more
-(tracing slows a call several times over and would blame slow inputs for being slow).
+is an input that takes over `--timeout` seconds or one that allocates over `--memory-mib` at its peak.
+
+Every call runs in the reader process the server uses (`plexiac.subtitles.isolated`), not in the script's own process. A reader
+that holds the interpreter lock, such as a regular expression that takes minutes, cannot freeze the run: the script stops the
+process by its own process id when the time is up, prints `FAIL input N (...): took longer than T s and the reader process was
+stopped`, keeps the input, and exits 1. A call that finishes after the limit is a failure too. The input is written to `--out`
+(`fail-SEED-N.bin` and `.json`) before each call and removed when the call is fine, so a run that is cancelled or dies in the
+middle of a call still leaves the input that was running. Memory is measured inside the reader process with `tracemalloc` on a
+second run of any input that took 0.05 s or more (tracing slows a call several times over and would blame slow inputs for being slow).
 
 The script puts the checkout's own `src` first on the path, so it never fuzzes an installed or editable copy of another tree. Before fuzzing, a self-test checks that the reader it imported lives under that `src`. It then replays the inputs that once broke a reader. One of them is random bytes with a TTML hint, which let the XML reader's own error out. If any of them fails again the run stops with exit code 1.
 
-A failing input is saved as `fail-SEED-N.bin` with a `.json` beside it (seed, hint, reason). Replay it with
-`parse(open(path, "rb").read(), hint)`. The same `--seed` generates the same inputs. Speed is about 150 to 200 inputs a second
-on a laptop, so a 300-second run covers 40,000 or more.
+A failing input stays as `fail-SEED-N.bin` with a `.json` beside it (seed, hint, reason). Replay it with
+`parse(open(path, "rb").read(), hint)` in a process you can stop. The same `--seed` generates the same inputs. Speed is about 100 inputs a second
+on a laptop (each call crosses a pipe and each input is written to disk first), so a 300-second run covers 40,000 or more.
 
 ## In the nightly workflow
 

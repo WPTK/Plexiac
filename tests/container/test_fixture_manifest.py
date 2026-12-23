@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import itertools
 
+import pytest
+
 
 def good_file(name="a.mkv"):
     return {"name": name, "tags": ["x"], "duration": 1.0, "width": 2, "height": 2, "codec": "h264", "pix_fmt": "yuv420p",
@@ -66,3 +68,110 @@ def test_variable_frame_rate_detector(fixtures):
     assert fixtures.distinct_gaps([0, 1, 2, 3]) == 1
     assert fixtures.distinct_gaps([0, 1, 3, 4]) == 2
     assert fixtures.distinct_gaps([3, 0, 1, 4]) == 2          # order does not matter
+
+
+# ---- the optional readers' fixtures: cache key, facts and checks ------------------------------------------------------------
+
+def test_the_key_changes_with_every_file_the_fixtures_are_built_from(fixtures, tmp_path):
+    gens = tmp_path / "generators"
+    gens.mkdir()
+    (gens / "a53.py").write_text("one", encoding="utf-8")
+    (gens / "pgs.py").write_text("two", encoding="utf-8")
+    base = fixtures.cache_key("s", "ffmpeg 7.1", fixtures.key_extra(None, gens))
+    assert base == fixtures.cache_key("s", "ffmpeg 7.1", fixtures.key_extra(None, gens))
+    (gens / "pgs.py").write_text("two, changed", encoding="utf-8")
+    assert fixtures.cache_key("s", "ffmpeg 7.1", fixtures.key_extra(None, gens)) != base
+    (gens / "pgs.py").write_text("two", encoding="utf-8")
+    (gens / "extra.py").write_text("a new generator", encoding="utf-8")
+    assert fixtures.cache_key("s", "ffmpeg 7.1", fixtures.key_extra(None, gens)) != base
+
+
+def test_the_key_says_whether_a_recording_was_given_and_which(fixtures, tmp_path):
+    none = fixtures.key_extra(None)
+    one, two = tmp_path / "one.wav", tmp_path / "two.wav"
+    one.write_bytes(b"voice")
+    two.write_bytes(b"another voice")
+    keys = {fixtures.cache_key("s", "v", extra) for extra in (none, fixtures.key_extra(one), fixtures.key_extra(two))}
+    assert len(keys) == 3
+    assert fixtures.key_extra(one) == fixtures.key_extra(one)
+    assert fixtures.cache_key("s", "v") == fixtures.cache_key("s", "v", "")          # no extra: the key is what it was
+
+
+def test_the_real_generators_are_part_of_the_key(fixtures):
+    names = {p.name for p in fixtures.GENERATORS.glob("*.py")}
+    assert {"a53.py", "pgs.py"} <= names
+    extra = fixtures.key_extra(None)
+    assert "a53.py:" in extra and "pgs.py:" in extra and extra.endswith("speech:none")
+
+
+def test_the_key_command_takes_the_recording(fixtures, tmp_path, monkeypatch, capsys):
+    wav = tmp_path / "jfk.wav"
+    wav.write_bytes(b"voice")
+    monkeypatch.setattr(fixtures, "ffmpeg_version_line", lambda: "ffmpeg version 7.1")
+    keys = []
+    for argv in (["--key"], ["--key", "--speech-sample", str(wav)]):
+        monkeypatch.setattr("sys.argv", ["build_ci_fixtures.py", *argv])
+        assert fixtures.main() == 0
+        keys.append(capsys.readouterr().out.strip())
+    assert keys[0] != keys[1] and all(len(k) == 16 for k in keys)
+    monkeypatch.setattr("sys.argv", ["build_ci_fixtures.py", "--key", "--speech-sample", str(tmp_path / "missing.wav")])
+    with pytest.raises(SystemExit):
+        fixtures.main()
+
+
+def test_each_reader_fixture_holds_the_word_the_gate_searches_for(fixtures):
+    assert set(fixtures.READER_FACTS) == set(fixtures.READER_TAGS) == {fixtures.PICTURES, fixtures.CAPTIONS, fixtures.SPEECH}
+    english = " ".join(t for _, _, t in fixtures.PICTURE_CUES).lower()
+    other = " ".join(t for _, _, t in fixtures.OTHER_TRACK_CUES).lower()
+    facts = fixtures.READER_FACTS[fixtures.PICTURES]
+    assert facts["word"] in english and facts["other_word"] in other and facts["other_word"] not in english
+    assert fixtures.READER_FACTS[fixtures.CAPTIONS]["word"] in " ".join(fixtures.CAPTION_LINES).lower()
+    assert {f["lane"] for f in fixtures.READER_FACTS.values()} == {"ocr", "captions", "speech"}
+    assert all("reader" in tags for tags in fixtures.READER_TAGS.values())       # the first seed leaves these out
+
+
+def test_the_picture_and_caption_fixtures_are_about_a_minute_and_the_cues_fit_in_it(fixtures):
+    assert 30 <= fixtures.READER_SECONDS <= 90
+    assert all(end <= fixtures.READER_SECONDS * 1000 for _, end, _ in [*fixtures.PICTURE_CUES, *fixtures.OTHER_TRACK_CUES])
+    assert len(fixtures.CAPTION_LINES) * 10 <= fixtures.READER_SECONDS             # a line every ten seconds
+
+
+def _verifiable(fx, *extra):
+    base = good_file
+    files = [{**base("uhd_hdr10.mkv"), "width": 3840, "height": 2160, "codec": "hevc", "pix_fmt": "yuv420p10le",
+              "color_transfer": "smpte2084", "color_primaries": "bt2020"},
+             {**base("uhd_hlg.mkv"), "width": 3840, "height": 2160, "codec": "hevc", "pix_fmt": "yuv420p10le",
+              "color_transfer": "arib-std-b67", "color_primaries": "bt2020"},
+             {**base("interlaced_mpeg2.ts"), "field_order": "tt", "codec": "mpeg2video"},
+             {**base("anamorphic.mkv"), "sar": "32:27"},
+             {**base("subs_ass_srt.mkv"), "subtitles": [{}, {}]},
+             {**base("long_letterbox.mkv"), "duration": fx.LONG_SECONDS}]
+    return files + list(extra)
+
+
+def reader_files(fx, **change):
+    pgs = {"codec": "hdmv_pgs_subtitle"}
+    pictures = {**good_file(fx.PICTURES), "subtitles": [{**pgs, "language": "eng", "index": 1}, {**pgs, "language": "jpn", "index": 2}]}
+    captions = {**good_file(fx.CAPTIONS), "codec": "mpeg2video"}
+    speech = {**good_file(fx.SPEECH), "audio": [{"index": 1, "language": "eng"}]}
+    return [{**pictures, **change.get("pictures", {})}, {**captions, **change.get("captions", {})},
+            {**speech, **change.get("speech", {})}]
+
+
+def test_verify_accepts_the_reader_fixtures_as_built(fixtures):
+    assert fixtures.verify(_verifiable(fixtures, *reader_files(fixtures))) == []
+    assert fixtures.verify(_verifiable(fixtures, *reader_files(fixtures)[:2])) == []          # no recording: no speech file
+
+
+def test_verify_rejects_a_picture_file_without_its_other_language_track(fixtures):
+    one = [{"codec": "hdmv_pgs_subtitle", "language": "eng", "index": 1}]
+    bad = fixtures.verify(_verifiable(fixtures, *reader_files(fixtures, pictures={"subtitles": one})))
+    assert bad and fixtures.PICTURES in bad[0]
+    swapped = [{"codec": "hdmv_pgs_subtitle", "language": "jpn", "index": 1}, {"codec": "hdmv_pgs_subtitle", "language": "eng", "index": 2}]
+    assert fixtures.verify(_verifiable(fixtures, *reader_files(fixtures, pictures={"subtitles": swapped})))
+
+
+def test_verify_rejects_a_speech_file_with_the_wrong_audio_or_a_subtitle_track(fixtures):
+    assert fixtures.verify(_verifiable(fixtures, *reader_files(fixtures, speech={"audio": [{"index": 1, "language": "fra"}]})))
+    assert fixtures.verify(_verifiable(fixtures, *reader_files(fixtures, speech={"audio": []})))
+    assert fixtures.verify(_verifiable(fixtures, *reader_files(fixtures, speech={"subtitles": [{"codec": "subrip"}]})))

@@ -8,8 +8,10 @@ import json
 import os
 import subprocess
 import sys
+from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from plexiac.media.admission import DEFAULT_BUDGET_MB, PROBE_MB, Admission
 
@@ -121,6 +123,41 @@ def _lower_priority(pid: int) -> None:
     if sys.platform != "win32":
         with contextlib.suppress(OSError, AttributeError):
             os.setpriority(os.PRIO_PROCESS, pid, 10)
+
+
+async def spawn_low_priority(*argv: str, low_priority: bool = True, **kwargs: Any) -> asyncio.subprocess.Process:
+    """Start a child process below normal priority. The one place a process is started and deprioritised: the FFmpeg
+    runner uses it, and so does every reader of the crawler that starts a child of its own."""
+    proc = await asyncio.create_subprocess_exec(*argv, **kwargs, **_process_kwargs(low_priority))
+    if low_priority:
+        _lower_priority(proc.pid)
+    return proc
+
+
+STDERR_KEEP = 4096
+
+
+async def communicate_tail(proc: asyncio.subprocess.Process, data: bytes | None = None) -> tuple[bytes, bytes]:
+    """`communicate()` for a child that may write without end to stderr: all of stdout, the last `STDERR_KEEP` bytes of
+    stderr."""
+    tail: deque[int] = deque(maxlen=STDERR_KEEP)
+
+    async def feed() -> None:
+        if proc.stdin is None:
+            return
+        if data is not None:
+            with contextlib.suppress(BrokenPipeError, ConnectionResetError):
+                proc.stdin.write(data)
+                await proc.stdin.drain()
+        proc.stdin.close()      # as communicate() does, with or without data
+
+    async def drain() -> None:
+        while chunk := await proc.stderr.read(65536):
+            tail.extend(chunk[-STDERR_KEEP:])
+
+    _, out, _ = await asyncio.gather(feed(), proc.stdout.read(), drain())
+    await proc.wait()
+    return out, bytes(tail)
 
 
 async def _stop(proc: asyncio.subprocess.Process) -> None:
@@ -258,11 +295,9 @@ class Runner:
     async def _spawn(self, flight: _Flight, cmd: list[str], args: list[str], timeout_s: float,
                      capture_stdout: bool, low_priority: bool, on_start: Callable[[int], None] | None,
                      on_stderr: Callable[[str], None] | None) -> bytes:
-        proc = await asyncio.create_subprocess_exec(
+        proc = await spawn_low_priority(
             *cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE if capture_stdout else subprocess.DEVNULL,
-            stderr=subprocess.PIPE, **_process_kwargs(low_priority))
-        if low_priority:
-            _lower_priority(proc.pid)
+            stderr=subprocess.PIPE, low_priority=low_priority)
         if on_start is not None:
             with contextlib.suppress(Exception):      # a faulty observer must not fail the render
                 on_start(proc.pid)

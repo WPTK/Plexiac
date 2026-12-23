@@ -7,13 +7,11 @@ from __future__ import annotations
 
 import http.server
 import json
-import shutil
 import signal
 import socket
 import subprocess
 import threading
 import time
-from types import SimpleNamespace
 
 import pytest
 
@@ -72,34 +70,6 @@ class FakeDocker:
 
     def rm_targets(self):
         return [c[-1] for c in self.calls if c[:2] == ("rm", "-f")]
-
-
-@pytest.fixture
-def free_port():
-    s = socket.socket()
-    s.bind(("127.0.0.1", 0))
-    port = s.getsockname()[1]
-    s.close()
-    return port
-
-
-@pytest.fixture
-def make_gate(gate, tmp_path, free_port):
-    made = []
-
-    def make(files=None):
-        fx = tmp_path / "fx"
-        fx.mkdir(exist_ok=True)
-        (fx / "manifest.json").write_text(json.dumps({"key": "k", "files": files or []}), encoding="utf-8")
-        a = SimpleNamespace(image="img:t", fixtures=str(fx), out=str(tmp_path / "out"), name="gate-test", port=free_port, calibrate=False)
-        g = gate.Gate(a)
-        g.ids = {"uhd_hdr10.mkv": 1, "uhd_hlg.mkv": 2, "long_letterbox.mkv": 3}
-        g.cid = "cid-main"
-        made.append(g)
-        return g
-    yield make
-    for g in made:
-        shutil.rmtree(g.data_dir, ignore_errors=True)
 
 
 def answers_for(g, monkeypatch, *, status=200, headers=None):

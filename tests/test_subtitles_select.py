@@ -24,8 +24,8 @@ CASES = [
     ("unlabelled last resort", [T("u", lang=None, index=3)], False, False, "embedded", "u"),
     ("labelled beats unlabelled", [T("u", lang=None, index=2), T("e", lang="en", index=3)], False, False, "embedded", "e"),
     ("unlabelled plain loses to labelled sdh", [T("u", lang=None, index=2), T("e", sdh=True, index=3)], False, False, "embedded", "e"),
-    ("bitmap only", [T("p", codec="hdmv_pgs_subtitle", index=3)], False, False, "bitmap", None),
-    ("bitmap beats foreign", [T("p", codec="dvd_subtitle", index=3), T("fr", lang="fre", index=4)], False, False, "bitmap", None),
+    ("bitmap only", [T("p", codec="hdmv_pgs_subtitle", index=3)], False, False, "bitmap", "p"),
+    ("bitmap beats foreign", [T("p", codec="dvd_subtitle", index=3), T("fr", lang="fre", index=4)], False, False, "bitmap", "p"),
     ("captions flag only", [], True, False, "captions", None),
     ("caption codec track", [T("cc", codec="eia_608", lang=None, index=3)], False, False, "captions", None),
     ("other language only", [T("fr", lang="fre", index=3), T("de", lang="ger", index=4)], False, False, "foreign", None),
@@ -50,3 +50,32 @@ def test_choose_track(name, tracks, cc, sdh, state, picked):
 
 def test_text_track_wins_over_captions_flag():
     assert choose_track([T("e", index=3)], True).state == "embedded"
+
+
+# The optional readers: which choice names one, and which track the picture reader is handed.
+READER_CASES = [
+    ("english pgs", [T("p", codec="pgs", index=3)], False, "bitmap", "ocr", "p"),
+    ("english dvd picture track", [T("d", codec="dvd_subtitle", index=3)], False, "bitmap", "ocr", "d"),
+    ("an untagged picture track is never read, the reader knows English only", [T("u", codec="hdmv_pgs_subtitle", lang=None, index=3)], False, "bitmap", None, None),
+    ("tagged english is the one read, untagged is left", [T("u", codec="pgs", lang=None, index=2), T("e", codec="pgs", index=3)], False, "bitmap", "ocr", "e"),
+    ("other language pictures are never read", [T("j", codec="pgs", lang="jpn", index=3)], False, "foreign", None, None),
+    ("english pictures beat other language ones", [T("j", codec="pgs", lang="jpn", index=2), T("e", codec="pgs", index=3)],
+     False, "bitmap", "ocr", "e"),
+    ("forced pictures are not dialogue", [T("f", codec="pgs", forced=True, index=3)], False, "none", None, None),
+    ("a picture format the reader cannot render", [T("v", codec="dvb_subtitle", index=3)], False, "bitmap", None, None),
+    ("a picture track with no stream number", [T("x", codec="pgs", key="/k")], False, "bitmap", None, None),
+    ("captions flag", [], True, "captions", "captions", None),
+    ("caption stream in the list", [T("cc", codec="eia_608", lang=None, index=3)], False, "captions", "captions", None),
+    ("no tracks at all", [], False, "none", "speech", None),
+    ("forced only is not speech work", [T("f", forced=True, index=3)], False, "none", None, None),
+    ("other languages only is not speech work", [T("fr", lang="fre", index=3)], False, "foreign", None, None),
+    ("a text track needs no reader", [T("e", index=3)], True, "embedded", None, "e"),
+    ("a served text track needs no reader", [T("e", key="/k")], False, "api", None, "e"),
+]
+
+
+@pytest.mark.parametrize(("name", "tracks", "cc", "state", "reader", "picked"), READER_CASES, ids=[c[0] for c in READER_CASES])
+def test_which_choices_name_a_reader(name, tracks, cc, state, reader, picked):
+    choice = choose_track(tracks, cc)
+    assert (choice.state, choice.reader) == (state, reader)
+    assert (choice.track.stream_id if choice.track else None) == picked

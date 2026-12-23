@@ -12,6 +12,7 @@ from typing import Any
 
 from .. import settings
 from ..db import transaction
+from ..models import READER_STATE
 from . import store
 
 # Items per transaction. `bench/rebuild_bench.py` tries 25, 50, 100, 200 and 400 on 2,000 generated items (about a
@@ -26,17 +27,24 @@ def requeue_lane(item: sqlite3.Row, job_lane: str | None) -> str | None:
     """Where an item's text has to be read again: the lane of the job that reads it, or None when no job can.
 
     THE one place that decides this. It looks only at what was recorded about the item (its state, the chosen track,
-    where its text came from), never at the index, which a rebuild has just emptied. A new way to get text (picture
-    recognition, closed captions, speech) adds its own branch here, and a test over every state keeps an item from
-    being left marked as read with no text and no job."""
+    where its text came from), never at the index, which a rebuild has just emptied. A new way to get text adds its own
+    branch here, and a test over every state and source keeps an item from being left marked as read with no text and
+    no job."""
     if item["gone"]:
         return None
+    detail = json.loads(item["sub_detail"]) if item["sub_detail"] else {}
+    # the sync records which reader a title waits for; the source says which one made its text (the same name)
+    reader = detail.get("reader") or item["sub_source"]
+    if reader in READER_STATE:
+        # A title with no usable subtitle track, for which an optional reader (pictures, captions, speech) can make
+        # text. Its text exists only in the index, so a title that was read, failed, or is marked as waiting goes back
+        # to the reader. One that is still waiting for it keeps its job, and one the reader found nothing in is not read
+        # again: that would repeat hours of work for the same empty answer.
+        return reader if item["sub_state"] in ("indexed", "failed", "pending") else None
     if item["sub_state"] not in ("indexed", "none", "failed", "pending"):
         return None               # bitmap, captions, foreign: decided from Plex's own metadata, not from the index
-    detail = json.loads(item["sub_detail"]) if item["sub_detail"] else {}
     if not detail.get("track"):
         return None               # nothing recorded to read (no subtitle track)
-    # A new source of text is added here: return its lane when `sub_source` (or the detail) names it.
     return job_lane or ("embedded" if item["sub_source"] == "embedded" else "api")
 
 
@@ -52,9 +60,12 @@ def _reset_chunk(con: sqlite3.Connection, engine: Any, ids: list[int]) -> int:
             lane = requeue_lane(item, job[0] if job else None)
             if lane:
                 detail = json.loads(item["sub_detail"])
-                detail["state"] = lane
-                detail.pop("reason", None)
-                con.execute("UPDATE item SET sub_state = 'pending', sub_detail = ? WHERE id = ?", (json.dumps(detail), item_id))
+                # a title waiting for a reader is shown in the state it was decided to have, as the sync leaves it
+                state = READER_STATE.get(lane, "pending")
+                detail["state"] = READER_STATE.get(lane, lane)
+                if lane not in READER_STATE:
+                    detail.pop("reason", None)
+                con.execute("UPDATE item SET sub_state = ?, sub_detail = ? WHERE id = ?", (state, json.dumps(detail), item_id))
                 con.execute("INSERT INTO job(item_id, lane, state, attempts, last_error, updated_at) VALUES (?, ?, 'pending', 0, NULL, ?) "
                             "ON CONFLICT(item_id) DO UPDATE SET lane = excluded.lane, state = 'pending', attempts = 0, "
                             "last_error = NULL, updated_at = excluded.updated_at", (item_id, lane, now))

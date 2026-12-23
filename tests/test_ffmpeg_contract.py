@@ -200,13 +200,17 @@ def test_guard_only_adds_the_whitelists() -> None:
 # --- nothing starts a process except through the one prefix ------------------------------------------------------
 
 PROCESS_START = re.compile(r"create_subprocess_exec|create_subprocess_shell|\bsubprocess\.(run|Popen|call|check_output|check_call)"
-                           r"|os\.system|os\.popen")
+                           r"|os\.system|os\.popen|spawn_low_priority\(")
 # file -> why it may start a process. Anything else that appears here fails the test.
 ALLOWED = {
     "media/runner.py": "the one place that starts FFmpeg and ffprobe, through ffmpeg_argv / ffprobe_argv",
     "subtitles/extract.py": "streams one subtitle track to stdout; its command line is built by ffmpeg_argv",
+    "subtitles/captions.py": "reads closed captions through the movie filter, so it starts its own FFmpeg (outside the Runner's memory weight); its command line is built by ffmpeg_argv",
+    "subtitles/ocr.py": "draws one picture subtitle track to a pipe (command built by ffmpeg_argv), then runs Tesseract on crops",
     "demo.py": "builds public-domain demo media from lavfi test sources: no input file at all",
     "sysinfo.py": "runs `ffmpeg -version`: no input",
+    "subtitles/speech.py": "the speech reader: FFmpeg audio pieces through ffmpeg_argv, then the speech program, both started below normal priority",
+    "subtitles/isolated.py": "starts the subtitle reader process: this same Python with fixed arguments, no media file, no FFmpeg",
 }
 
 
@@ -221,9 +225,19 @@ def test_no_process_is_started_outside_the_runner() -> None:
 
 def test_the_two_allowed_ffmpeg_starters_use_the_prefix_function() -> None:
     assert "ffmpeg_argv(" in (PACKAGE / "subtitles/extract.py").read_text(encoding="utf-8")
+    assert "ffmpeg_argv(" in (PACKAGE / "subtitles/captions.py").read_text(encoding="utf-8")
     runner_src = (PACKAGE / "media/runner.py").read_text(encoding="utf-8")
     assert "ffmpeg_argv(self.ffmpeg, args)" in runner_src and "ffprobe_argv(self.ffprobe, probe_args)" in runner_src
     assert len(re.findall(r"create_subprocess_exec", runner_src)) == 1
+
+
+def test_the_subtitle_reader_process_is_this_python_and_nothing_a_file_can_name() -> None:
+    """The one process start outside FFmpeg: its program is the running interpreter and no part of its command line
+    comes from a library file (the subtitle bytes go down a pipe)."""
+    src = (PACKAGE / "subtitles/isolated.py").read_text(encoding="utf-8")
+    starts = re.findall(r"subprocess\.Popen\(\[([^\]]*)\]", src)
+    assert starts == ['sys.executable, "-P", "-B", "-c", _BOOT, paths, self.target'], starts
+    assert "shell=True" not in src and not re.search(r"os\.system\(|os\.popen\(|create_subprocess", src)
 
 
 def test_a_run_without_a_weight_is_a_type_error() -> None:

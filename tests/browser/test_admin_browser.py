@@ -170,7 +170,7 @@ def test_settings_counts_and_words(page_phone, app_url):
     page = page_phone
     page.goto(app_url + "/settings")
     assert page.locator(".btn.main").count() == 0
-    assert page.locator("h2").count() == 6
+    assert page.locator("h2").count() == 7
     assert len(THEMES) == page.locator(".sw").count() == 24
     for box in page.locator("button, a.btn").all():
         if box.is_visible():
@@ -180,11 +180,16 @@ def test_settings_counts_and_words(page_phone, app_url):
     for sw in page.locator("input[role=switch]").all():
         b = sw.bounding_box()
         assert b["width"] >= 24 and b["height"] >= 16, b
-    assert page.locator("p:not(.row):not(.note)").count() == 0         # no helper sentence under a control
+    # no helper sentence under a control, except the one the owner asked for under each of the three optional readers
+    assert page.locator("p:not(.row):not(.note):not(#sec-readers li > p)").count() == 0
+    sentences = page.locator("#sec-readers li > p").all_inner_texts()
+    assert len(sentences) == page.locator("#sec-readers input[role=switch]").count() == 3
+    assert all(words(x) <= 24 for x in sentences), sentences          # one short sentence, and the reason when a switch is greyed out
     text = page.locator("main").inner_text()
     assert not BANNED.search(text), BANNED.search(text).group(0)
     names = {t.name for t in THEMES} | {x for x in page.locator("#sec-libraries span").all_inner_texts()}
-    interface = [w for w in text.split("\n") if w.strip() and w.strip() not in names]
+    readers = set(page.locator("#sec-readers").inner_text().split("\n"))
+    interface = [w for w in text.split("\n") if w.strip() and w.strip() not in names and w not in readers]
     assert words(" ".join(interface)) <= 40, interface
 
 
