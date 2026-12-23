@@ -312,13 +312,17 @@ async def test_the_app_gives_the_crawler_the_same_budget_as_the_renders(tmp_path
 async def test_the_picture_reader_holds_what_its_canvas_takes(monkeypatch, width, height, measured_mb):
     """`measured_mb` is the most a long track of that canvas held (FFmpeg, Tesseract and the app's growth together)."""
     room = Admission(1100, 2)
-    held = []
+    held, closed = [], []
 
     async def render(argv):
         held.append(room.used_mb)          # what is lent when the picture reaches the reader is the last entry
-        yield ocr.Frame(1_000_000, width, height, bytes([255]) * (width * height))
+        try:
+            yield ocr.Frame(1_000_000, width, height, bytes([255]) * (width * height))
+        finally:
+            closed.append(room.used_mb)    # the FFmpeg child is ended here, while its memory is still lent
     monkeypatch.setattr(ocr, "render_frames", render)
     monkeypatch.setattr(ocr.shutil, "which", lambda name: name)
     await ocr.read_pictures(None, Path("/m/a.mkv"), {"index": 2, "language": "eng"}, opts(room))
     assert held[-1] >= measured_mb and room.used_mb == 0
+    assert closed == held
     assert height > 1080 or held == [admission.OCR_MB]      # an ordinary track is not read twice, nor lent the large share

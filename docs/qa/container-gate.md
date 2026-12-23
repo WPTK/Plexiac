@@ -115,7 +115,7 @@ The three reader limits were tightened on 2026-12-22 from the first run in the c
 51.6 MiB, speech 200 MiB measured), to about 1.5x each. They describe the small fixtures. Long picture tracks hold more: measured on 2026-12-23 outside the gate
 (90 two-line pictures, Latin and Japanese), FFmpeg, Tesseract and the app's growth together peaked at 107 MiB for a
 720x480 canvas, 175 MiB for 1920x1080, 436 MiB for 3840x2160 and 450 MiB for 4096x2304, so the 150 MiB limit holds for the gate's short
-fixture only. Memory admission lends the reader 200 MiB, or 500 MiB for a canvas over 1080p. The picture reader
+fixture only. Memory admission lends the reader 210 MiB, or 540 MiB for a canvas over 1080p. The picture reader
 refuses a canvas over 4096x2304 and holds at most 32 MiB of cropped pictures before reading them.
 
 The time budgets were calibrated on 2026-12-20 from four runs (two on a 4-core Linux box, two on the CI runner): each

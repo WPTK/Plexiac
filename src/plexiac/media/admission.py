@@ -76,8 +76,8 @@ AUDIO_MB = 110                    # FFmpeg decoding one audio stream: nothing bu
 SPEECH_MB = 300                   # the speech program; the container gate's limit for the reader (200 MiB measured)
 # The picture reader: FFmpeg, Tesseract and the app's own growth together, on long tracks of two-line pictures, Latin and
 # Japanese, 1 and 2 threads. FFmpeg draws at the subtitle canvas, whatever the video's size.
-OCR_MB = 200                      # a canvas up to 1080p (175 MiB measured; 107 at 720 x 480)
-OCR_LARGE_MB = 500                # a larger one (450 MiB measured at 4096 x 2304, the largest the reader takes)
+OCR_MB = 210                      # a canvas up to 1080p (175 MiB measured; 107 at 720 x 480)
+OCR_LARGE_MB = 540                # a larger one (450 MiB measured at 4096 x 2304, the largest the reader takes)
 
 
 UNKNOWN_SIZE = (3840, 2160)       # a probe that reports no frame size is assumed to be the largest class
