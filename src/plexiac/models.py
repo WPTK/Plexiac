@@ -128,6 +128,8 @@ class MediaFacts:
     hdr: Literal["SDR", "HDR10", "HLG", "DV5", "DV-HDR10", "DV-HLG", "DV-SDR"]
     fingerprint: str                 # changes when the file changes
     container: str = ""              # ffprobe's format name ("mpegts", "matroska,webm", ...); "" = ffprobe gave none
+    start_s: float | None = None     # the video stream's first timestamp, seconds; None = ffprobe gave none
+    origin_s: float = 0.0            # the file's first timestamp: what a seek before the input counts from
 
 
 @dataclass(frozen=True)

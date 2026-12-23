@@ -70,16 +70,6 @@ def _result(path: Path) -> FrameResult:
     return FrameResult(path, width, height, path.name.endswith(APPROX_SUFFIX))
 
 
-def _seeks(f: MediaFacts, accurate: bool) -> list[tuple[bool, bool]]:
-    """The (accurate, from_start) seeks to try for one still, cheapest first; each next one runs only when FFmpeg
-    exited 0 with no picture, which means the seek found no keyframe. Only a transport stream's seek can miss: any other
-    file with no picture fails at once, not after a second read of the whole file."""
-    if not chains.indexless(f):
-        return [(accurate, False)]
-    quick = [] if accurate else [(False, False)]
-    return [*quick, (True, False), (True, True)]
-
-
 async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: int, accurate: bool,
                    placebo: bool) -> Path:
     """The whole render for one cache key: runs once however many callers wait for it. Returns the cached file."""
@@ -90,6 +80,11 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
     with ctx.scratch() as work:
         out = work / "frame.jpg"
         modes = chains.render_modes(f.hdr, placebo)
+        # A transport stream is sought by its keyframes. A preview takes the quick seek first and pays for the lookup
+        # only when that gave no picture.
+        passes = [False, True] if chains.indexless(f) and not accurate else [accurate]
+        keyframe_s: float | None = None
+        looked = False
         for i, mode in enumerate(modes):
             out.unlink(missing_ok=True)
             timeout = plan.timeout_s * (PLACEBO_TIMEOUT_FACTOR if mode == "placebo" else 1)
@@ -97,10 +92,13 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                 weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
                                            placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
                 tails: list[str] = []
-                for exact, from_start in _seeks(f, accurate):
+                for exact in passes:
+                    if exact and chains.indexless(f) and not looked:
+                        keyframe_s = await probe.keyframe_before(ctx.runner, f, t_ms, timeout_s=plan.timeout_s)
+                        looked = True
                     args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=exact,
                                             tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
-                                            no_tonemap=mode == "none", from_start=from_start)
+                                            no_tonemap=mode == "none", keyframe_s=keyframe_s)
                     await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
                     if out.is_file():
                         break
@@ -125,7 +123,8 @@ async def _still(ctx: MediaContext, plan: _Plan, t_ms: int, height: int | None, 
     t_ms = _clamp(f, t_ms)
     height = height or plan.still_height
     placebo = f.hdr == "DV5" and ctx.dv5_placebo
-    key = ctx.cache.key("frame-v1", f.fingerprint, t_ms, height, plan.crop, accurate, plan.tonemap, placebo)
+    key = ctx.cache.key("frame-v1", f.fingerprint, t_ms, height, plan.crop, accurate, plan.tonemap, placebo,
+                        *(["keyframe"] if chains.indexless(f) else []))   # pictures cached from the old seek are not reused
     if hold is not None:
         hold.reserve(key)               # before the lookup and the render: the entry is never unpinned and evictable
     try:

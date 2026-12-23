@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -29,6 +30,8 @@ CROP_TOLERANCE = 4               # pixels an edge may differ from the answer and
 CROP_MIN_REMOVED = 0.04          # of the height or of the width
 CROP_MIN_SIDE = 0.25             # a rectangle thinner than this fraction of the frame is a dark frame, not a picture
 CROP_BLACK = f"{24 / 255:.7f}"   # black threshold as a fraction of full range, so it is the same 24/255 at 8, 10 and 12 bits
+KEYFRAME_WINDOWS_S = (4, 20, 80)   # how far back a transport stream is searched for a keyframe
+log = logging.getLogger("plexiac.probe")
 CROP_FILTER = f"cropdetect=limit={CROP_BLACK}:round=2:skip=0:reset=0,metadata=mode=print:file=-"
 NO_CROP = ""                     # stored in probe.crop once detection ran and found nothing; NULL means not run yet
 
@@ -84,7 +87,40 @@ def facts_from_ffprobe(data: dict, *, path: str, fingerprint: str, fallback_dura
         hdr=classify_hdr(video.get("color_transfer"), dv),
         fingerprint=fingerprint,
         container=data.get("format", {}).get("format_name", ""),
+        start_s=_seconds(video.get("start_time")),
+        origin_s=_seconds(data.get("format", {}).get("start_time")) or 0.0,
     )
+
+
+def _seconds(value: object) -> float | None:
+    """A timestamp from ffprobe, None when it has none ("N/A" or absent)."""
+    try:
+        return float(value)         # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
+async def keyframe_before(runner: Runner, f: MediaFacts, t_ms: int, *, timeout_s: float) -> float | None:
+    """The timestamp of the last keyframe at or before `t_ms` of a transport stream, which has no index to ask. Only
+    packet headers are read, in a window before the moment that widens when it holds no keyframe. None when even the
+    widest holds none: the render then reads from the start of the file."""
+    if f.start_s is None:
+        raise FFmpegError(0, "the file has no usable timestamps", [])
+    at = f.start_s + max(0, t_ms) / 1000
+    for window in KEYFRAME_WINDOWS_S:
+        low = at - window
+        # a window that reaches the start is read from the start: a seek to the first timestamp can land just after it
+        interval = f"{low:.6f}%{at + 0.5:.6f}" if low > f.origin_s else f"%{at + 0.5:.6f}"
+        data = await runner.probe_json(["-select_streams", "v:0", "-read_intervals", interval, "-show_entries",
+                                        "packet=pts_time,dts_time,flags", "-i", f.path], timeout_s=timeout_s)
+        keys = [when for p in data.get("packets", []) if "K" in p.get("flags", "")
+                if (when := _seconds(p.get("pts_time", p.get("dts_time")))) is not None and when <= at]
+        if keys:
+            return max(keys)
+        if low <= f.origin_s:
+            break
+    log.warning("no keyframe found in the %d s before %d ms: reading from the start of the file", window, t_ms)
+    return None
 
 
 def _fingerprint(path: Path) -> str:
@@ -96,7 +132,7 @@ def _row_key(fingerprint: str) -> str:
     """What the `probe.fingerprint` column holds: the file's fingerprint and the layout of `facts`. Raise the number when
     `MediaFacts` changes. A row of another layout is probed again, by this version and by an older one after a roll back
     (which cannot read a field it does not know)."""
-    return f"{fingerprint}/2"
+    return f"{fingerprint}/3"
 
 
 def _lookup(ctx: MediaContext, item_id: int) -> tuple[MediaFacts | None, Path, str, int]:

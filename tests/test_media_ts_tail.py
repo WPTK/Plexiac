@@ -67,7 +67,7 @@ async def test_a_picture_in_the_tail_of_an_h264_transport_stream(tmp_path, ts_so
 
 
 @pytest.mark.parametrize("accurate", [False, True])
-async def test_a_keyframe_further_back_than_the_run_in_is_found_by_reading_from_the_start(tmp_path, ts_sources, accurate) -> None:
+async def test_a_keyframe_further_back_than_the_first_window_is_found(tmp_path, ts_sources, accurate) -> None:
     ctx, item = make_ctx(tmp_path, ts_sources["sparse"])
     assert (await frames.still(ctx, item, 39_900, accurate=accurate)).height > 0
 
@@ -154,4 +154,82 @@ async def test_a_preview_away_from_the_tail_keeps_the_quick_seek(tmp_path, ts_so
     assert len(runs) == 1 and runs[0][:3] == ["-noaccurate_seek", "-ss", "15.000"]
     runs.clear()
     await frames.still(ctx, item, 29_000, accurate=False)
-    assert len(runs) == 2 and runs[1][:2] == ["-ss", "19.000"]       # the empty quick seek, then the run-in
+    assert len(runs) == 2 and runs[1][:3] == ["-ss", "19.000", "-copyts"]   # empty, then the keyframe at 20 s
+
+
+# --- exactness: a recording has sound, and FFmpeg's clock after a seek into it cannot be relied on -------------------
+
+SIZE = (64, 36)
+
+
+def _grey_frames(path: Path, vf: str = "") -> list[bytes]:
+    raw = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(path), "-an", "-vf", f"{vf}scale=64:36,format=gray",
+                          "-fps_mode", "passthrough", "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
+    n = SIZE[0] * SIZE[1]
+    return [raw[i:i + n] for i in range(0, len(raw), n)]
+
+
+def _nearest(frame: bytes, frames_: list[bytes]) -> int:
+    return min(range(len(frames_)), key=lambda i: sum(abs(a - b) for a, b in zip(frame, frames_[i], strict=True)))
+
+
+@pytest.fixture(scope="module")
+def recordings(tmp_path_factory) -> dict[str, tuple[Path, list[bytes]]]:
+    root = tmp_path_factory.mktemp("rec")
+    sound = ["-f", "lavfi", "-i", "sine=frequency=440"]
+    h264 = root / "h264.ts"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=640x360:rate=30000/1001",
+                    *sound, "-t", "20", "-c:v", "libx264", "-preset", "veryfast", "-g", "60", "-bf", "3", "-pix_fmt",
+                    "yuv420p", "-c:a", "aac", "-f", "mpegts", str(h264)], check=True, capture_output=True)
+    mpeg2 = root / "mpeg2.ts"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=720x480:rate=60000/1001",
+                    *sound, "-t", "20", "-vf", "interlace=scan=tff,format=yuv420p", "-c:v", "mpeg2video", "-flags",
+                    "+ildct+ilme", "-b:v", "6M", "-g", "15", "-bf", "2", "-c:a", "mp2", "-f", "mpegts", str(mpeg2)],
+                   check=True, capture_output=True)
+    return {"h264": (h264, _grey_frames(h264)), "mpeg2": (mpeg2, _grey_frames(mpeg2, "bwdif=mode=send_frame,"))}
+
+
+@pytest.mark.parametrize("name", ["h264", "mpeg2"])
+@pytest.mark.parametrize("t", [0, 5_000, 10_483, 19_900])
+async def test_an_accurate_still_of_a_recording_is_the_frame_asked_for(tmp_path, recordings, name, t) -> None:
+    source, decoded = recordings[name]
+    ctx, item = make_ctx(tmp_path, source)
+    result = await frames.still(ctx, item, t)
+    got = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(result.path), "-vf", "scale=64:36,format=gray",
+                          "-f", "rawvideo", "-"], check=True, capture_output=True).stdout
+    wanted = -(-t * 30000 // 1_001_000)           # the first frame at or after t
+    assert _nearest(got, decoded) == wanted
+
+
+async def test_a_clip_of_a_recording_starts_at_the_frame_asked_for_and_keeps_its_sound(tmp_path, recordings) -> None:
+    source, decoded = recordings["h264"]
+    ctx, item = make_ctx(tmp_path, source)
+    result = await clip.render_clip(ctx, item, 10_483, 12_483, fmt="mp4", preset="full", sound=True)
+    assert _nearest(_grey_frames(result.path)[0], decoded) in (315, 316)    # 24 pictures a second from 29.97
+    out = json.loads(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,start_time,duration",
+                                     "-of", "json", str(result.path)], check=True, capture_output=True).stdout)
+    for stream in out["streams"]:
+        assert float(stream["start_time"]) < 0.1 and float(stream["duration"]) == pytest.approx(2.0, abs=0.1)
+
+
+@pytest.mark.parametrize("fmt", ["mp4", "webp", "gif"])
+async def test_a_clip_from_the_tail_of_a_sparse_keyframe_stream_has_pictures(tmp_path, ts_sources, fmt) -> None:
+    ctx, item = make_ctx(tmp_path, ts_sources["sparse"])
+    result = await clip.render_clip(ctx, item, 37_000, 39_000, fmt=fmt)
+    assert result.path.stat().st_size > 2_000
+
+
+async def test_an_empty_clip_is_an_error_and_is_not_cached(tmp_path, ts_sources) -> None:
+    class Empty(Runner):
+        async def run(self, args, **kwargs):
+            if args[-1].endswith(".jpg"):               # the poster: not what is under test
+                return b""
+            Path(args[-1]).write_bytes(b"a container with no picture")
+            return b"frame=0\nprogress=end\n"
+    ctx, item = make_ctx(tmp_path, ts_sources["h264"], runner=Empty(workers=1))
+    with pytest.raises(FFmpegError) as caught:
+        await clip.render_clip(ctx, item, 1000, 2000, fmt="mp4")
+    assert caught.value.returncode == 0
+    con = ctx.connect()
+    assert con.execute("SELECT count(*) FROM cache_entry WHERE kind = 'clip'").fetchone()[0] == 0
+    con.close()

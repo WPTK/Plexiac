@@ -4,6 +4,7 @@ from __future__ import annotations
 from plexiac.models import MediaFacts
 
 RUN_IN_MS = 10_000                       # decoder run-in for hybrid seeks
+SEEK_LEAD_MS = 1000                      # a transport stream is sought this far before the keyframe it needs
 HYBRID_CODECS = frozenset({"mpeg2video", "vc1"})
 TONEMAPPED = frozenset({"HDR10", "HLG", "DV-HDR10", "DV-HLG"})
 CURVES = frozenset({"hable", "mobius", "reinhard"})
@@ -31,32 +32,50 @@ def _seconds(ms: int) -> str:
 
 
 def indexless(f: MediaFacts) -> bool:
-    """True for a transport stream: it has no seek index, so a seek before the input that aims at the end of the file
-    can land after the last keyframe, where the decoder makes no picture and FFmpeg still exits 0."""
+    """True for a transport stream: it has no seek index. A seek before the input lands somewhere near the time, so it
+    can pass the keyframe the picture needs (at the end of the file there is then no picture at all), and FFmpeg's clock
+    after it is not reliable: an output-side `-ss` then drops the wrong amount."""
     return "mpegts" in f.container.split(",")
 
 
-def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True, from_start: bool = False) -> tuple[list[str], list[str]]:
-    """Arguments to place before `-i` and after it. The one place that decides whether a seek before the input
-    can be trusted for this file.
+def input_seek_ms(f: MediaFacts, keyframe_s: float | None) -> int:
+    """Where the seek before the input of a transport stream aims, counted from the start of the file: a little before
+    the keyframe to decode from, because the seek can land just after its aim. 0 reads from the start."""
+    if keyframe_s is None:
+        return 0
+    return max(0, round((keyframe_s - f.origin_s) * 1000) - SEEK_LEAD_MS)
 
-    Exact requests of transport streams, interlaced, MPEG-2 and VC-1 sources get a ten-second decoder run-in: the seek
-    before the input aims ten seconds early and the rest is decoded and dropped after it, so a transport stream's seek
-    never aims at its tail or lands past the keyframe before `t_ms`. Scrub previews (`accurate=False`) take the nearest
-    keyframe instead; where that gives a transport stream no picture, the caller asks again with `accurate=True`
-    (frames.py).
-    `from_start` reads from the start of the file and drops everything before `t_ms`: slow, and the same for every
-    container; it answers a request whose seek found no keyframe.
+
+def picture_time(f: MediaFacts, t_ms: int) -> str | None:
+    """The timestamp, on the file's own clock, of the picture at `t_ms` of a transport stream; None for any other
+    file, whose seek alone finds it. Filters trim to this time (`-copyts` keeps the clock), see `seek_args`."""
+    if not indexless(f) or f.start_s is None:
+        return None
+    return f"{f.start_s + max(0, t_ms) / 1000:.6f}"
+
+
+def trim_to(start_at: str) -> list[str]:
+    """Drop what comes before `start_at` and count from there."""
+    return [f"trim=start={start_at}", f"setpts=PTS-{start_at}/TB"]
+
+
+def seek_args(f: MediaFacts, t_ms: int, *, accurate: bool = True,
+              keyframe_s: float | None = None) -> tuple[list[str], list[str]]:
+    """Arguments to place before `-i` and after it. The one place that decides how a file is sought.
+
+    An exact request of a transport stream aims before `keyframe_s` (`probe.keyframe_before`; None reads from the
+    start), keeps the file's clock with `-copyts`, and the filters drop what comes before the moment (`picture_time`).
+    Interlaced, MPEG-2 and VC-1 sources of other containers get a ten-second decoder run-in so the frame at `t_ms` is
+    exact. Scrub previews (`accurate=False`) take the nearest keyframe instead; where that gives a transport stream no
+    picture, the caller asks again with `accurate=True` (frames.py).
     """
     t_ms = max(0, t_ms)
-    if from_start:
-        return [], ["-ss", _seconds(t_ms)]
-    # shortcut: a transport stream whose keyframes are further apart than RUN_IN_MS can still land past the last one.
-    # A still then repeats the request with from_start (frames.py); a clip does not and is empty or fails. Upgrade: the last keyframe time
-    # from the probe, when a clip is asked for in the tail of such a file.
     if not accurate:
         return ["-noaccurate_seek", "-ss", _seconds(t_ms)], []
-    if indexless(f) or f.interlaced or f.codec in HYBRID_CODECS:
+    if indexless(f):
+        at = input_seek_ms(f, keyframe_s)
+        return [*(["-ss", _seconds(at)] if at else []), "-copyts"], []
+    if f.interlaced or f.codec in HYBRID_CODECS:
         return ["-ss", _seconds(max(0, t_ms - RUN_IN_MS))], ["-ss", _seconds(min(t_ms, RUN_IN_MS))]
     return ["-ss", _seconds(t_ms)], []
 
@@ -72,13 +91,15 @@ def render_modes(hdr: str, placebo: bool) -> list[str]:
 
 
 def video_filters(f: MediaFacts, *, height: int | None, crop: str | None, tonemap: str = "hable",
-                  dv5_placebo: bool = False, no_tonemap: bool = False) -> str:
-    """The `-vf` string: deinterlace, crop, square pixels, scale down, tone map, yuv420p."""
+                  dv5_placebo: bool = False, no_tonemap: bool = False, start_at: str | None = None) -> str:
+    """The `-vf` string: deinterlace, the trim of a transport stream (`start_at`, see `picture_time`), crop, square pixels, scale down, tone map, yuv420p."""
     if tonemap not in CURVES:
         raise ValueError(f"unknown tone map curve: {tonemap}")
     parts: list[str] = []
     if f.interlaced:
         parts.append(DEINTERLACE)
+    if start_at is not None:
+        parts += trim_to(start_at)      # before the scaling and tone mapping, which the dropped frames do not need
     current_height = f.height
     if crop:
         parts.append(f"crop={crop}")
@@ -113,11 +134,11 @@ def output_threads(n: int) -> list[str]:
 
 def still_cmd(f: MediaFacts, t_ms: int, out: str, *, height: int | None, crop: str | None, accurate: bool = True,
               tonemap: str = "hable", threads: int = 4, dv5_placebo: bool = False,
-              no_tonemap: bool = False, from_start: bool = False) -> list[str]:
+              no_tonemap: bool = False, keyframe_s: float | None = None) -> list[str]:
     """Arguments for one JPEG frame. The media path appears only after `-i`."""
-    before, after = seek_args(f, t_ms, accurate=accurate, from_start=from_start)
+    before, after = seek_args(f, t_ms, accurate=accurate, keyframe_s=keyframe_s)
     vf = video_filters(f, height=height, crop=crop, tonemap=tonemap, dv5_placebo=dv5_placebo,
-                       no_tonemap=no_tonemap)
+                       no_tonemap=no_tonemap, start_at=picture_time(f, t_ms) if accurate else None)
     return [*before, *input_threads(threads), *device_args(f, dv5_placebo=dv5_placebo, no_tonemap=no_tonemap),
             "-i", f.path, *after,
             "-map", "0:v:0", "-an", "-sn", "-dn",
