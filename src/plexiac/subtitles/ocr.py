@@ -81,7 +81,7 @@ async def render_frames(argv: list[str]) -> AsyncIterator[Frame]:
     the n-th frame. The process is stopped when the generator is closed, on an error or when the job is cancelled."""
     proc = await spawn_low_priority(*argv, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
                                     stderr=asyncio.subprocess.PIPE)
-    assert proc.stdout is not None and proc.stderr is not None
+    assert proc.stdout is not None and proc.stderr is not None  # noqa: S101 - narrows an Optional for the type checker
     infos: asyncio.Queue[tuple[int, int, int] | None] = asyncio.Queue()
     tail: deque[str] = deque(maxlen=4)
     base = [1, 1_000_000]            # the time base as numerator, denominator; replaced by the line FFmpeg prints

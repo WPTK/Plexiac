@@ -193,7 +193,7 @@ def run(call: Callable[..., tuple[int, dict[str, str], bytes]], read_point: Call
     deadline = time.monotonic() + seconds
 
     def worker(n: int) -> None:
-        rng = random.Random(f"{seed}/{n}")
+        rng = random.Random(f"{seed}/{n}")  # noqa: S311 - seeded for repeatable test input, not for secrets
         while time.monotonic() < deadline:
             method, path, body = plan_step(rng, items)
             t0 = time.monotonic()

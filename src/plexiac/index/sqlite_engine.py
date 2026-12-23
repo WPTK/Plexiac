@@ -212,7 +212,7 @@ class SqliteTextIndex:
         upper = stem[:-1] + chr(ord(stem[-1]) + 1)     # the first string after every term that starts with `stem`
         # The stored vocabulary first; a stem it lacks may still start a word newer than the last refresh.
         for table in ("vocab", "temp.doc_terms"):
-            if self.con.execute(f"SELECT 1 FROM {table} WHERE term >= ? AND term < ? AND term != ? LIMIT 1",
+            if self.con.execute(f"SELECT 1 FROM {table} WHERE term >= ? AND term < ? AND term != ? LIMIT 1",  # noqa: S608 - only fixed names from this file are built into the text; values are bound
                                 (stem, upper, textnorm.GAP)).fetchone():
                 return True
         return False

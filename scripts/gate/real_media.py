@@ -192,7 +192,7 @@ class Client:
             self._sleep(delay)
 
     def _send(self, method: str, url: str, data: bytes | None, headers: dict[str, str]) -> Reply:
-        req = urllib.request.Request(url, data=data, method=method, headers=headers)
+        req = urllib.request.Request(url, data=data, method=method, headers=headers)  # noqa: S310 - the address is the one the operator gave on the command line
         with self._slots:
             t0 = time.perf_counter()
             try:
@@ -328,7 +328,7 @@ def choose_sample(pool: list[dict[str, Any]], n: int, seed: int, dims: tuple[str
     values have been picked the fewest times so far; ties go to the seeded shuffle order, so a seed always gives the
     same sample for the same pool."""
     ordered = sorted(pool, key=lambda r: r["item_id"])
-    random.Random(seed).shuffle(ordered)
+    random.Random(seed).shuffle(ordered)  # noqa: S311 - seeded so a seed gives the same sample, not for secrets
     seen: dict[tuple[str, Any], int] = {}
     left = list(ordered)
     chosen: list[dict[str, Any]] = []
@@ -396,7 +396,7 @@ def docker_allowed(args: list[str], name: str) -> bool:
 
 
 def default_runner(args: list[str]) -> str:
-    r = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)
+    r = subprocess.run(args, capture_output=True, text=True, timeout=60, check=False)  # noqa: S603 - argument list built by our own code, no shell
     if r.returncode != 0:
         raise RuntimeError(f"{args[1]} failed: {r.stderr.strip()[:200]}")
     return r.stdout

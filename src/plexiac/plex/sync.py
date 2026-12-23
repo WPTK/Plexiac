@@ -60,7 +60,7 @@ def _fingerprint(item: PlexItem, choice: TrackChoice) -> str:
     if choice.reader:       # only a row a reader is set for: every other row keeps the fingerprint it had before readers
         parts.append(choice.reader)
     raw = json.dumps(parts)
-    return hashlib.sha1(raw.encode()).hexdigest()
+    return hashlib.sha1(raw.encode(), usedforsecurity=False).hexdigest()
 
 
 def _priority(item: PlexItem) -> int:
@@ -84,7 +84,7 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
         raise KeyError(f"no library {library_id}")
     prefer_sdh = settings.get(con, "prefer_sdh")
     existing = {r["rating_key"]: r for r in con.execute(
-        "SELECT id, rating_key, sub_fingerprint, indexed_at, " + ", ".join(_META) + " FROM item WHERE library_id = ?", (library_id,))}
+        "SELECT id, rating_key, sub_fingerprint, indexed_at, " + ", ".join(_META) + " FROM item WHERE library_id = ?", (library_id,))}  # noqa: S608 - only fixed names from this file are built into the text; values are bound
     stats = SyncStats()
     seen: set[str] = set()
     async for item in client.items(lib["plex_key"], "episode" if lib["kind"] == "show" else "movie"):
@@ -101,13 +101,13 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
             continue
         with transaction(con):
             if row is None:
-                cur = con.execute("INSERT INTO item(rating_key, " + ", ".join(_META) + ") VALUES (?" + ", ?" * len(_META) + ")",
+                cur = con.execute("INSERT INTO item(rating_key, " + ", ".join(_META) + ") VALUES (?" + ", ?" * len(_META) + ")",  # noqa: S608 - only fixed names from this file are built into the text; values are bound
                                   (item.rating_key, *values))
                 item_id = cur.lastrowid
                 stats.added += 1
             else:
                 item_id = row["id"]
-                con.execute("UPDATE item SET " + ", ".join(f"{c} = ?" for c in _META) + " WHERE id = ?", (*values, item_id))
+                con.execute("UPDATE item SET " + ", ".join(f"{c} = ?" for c in _META) + " WHERE id = ?", (*values, item_id))  # noqa: S608 - only fixed names from this file are built into the text; values are bound
                 stats.changed += 1
             if redecide:
                 if row is not None:

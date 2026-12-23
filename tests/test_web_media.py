@@ -20,6 +20,7 @@ from PIL import Image
 
 from plexiac import db, settings
 from plexiac.config import Config
+from plexiac.media import history
 from plexiac.media.runner import Busy
 from plexiac.web import api_media
 from plexiac.web.app import create_app
@@ -262,6 +263,21 @@ async def test_saved_rejections(env):
     assert r.status_code == 415
     assert (await client.get("/api/saved/999")).status_code == 404
     assert (await client.get("/api/saved/999/thumb")).status_code == 404
+
+
+async def test_a_saved_entry_whose_thumbnail_file_is_gone_answers_404(env):
+    client, app, ids = env
+    r = await client.post("/api/saved", json={"from": "meme", "item": ids["ok"], "t": 2000, "boxes": [BOX]})
+    assert r.status_code == 201, r.text
+    url = r.json()["thumb_url"]
+    assert (await client.get(url)).status_code == 200
+    con = app.state.con_factory()
+    try:
+        history.thumb(con, app.state.media.cfg, r.json()["id"]).unlink()
+    finally:
+        con.close()
+    gone = await client.get(url)
+    assert gone.status_code == 404 and "no frame" in gone.json()["error"]
 
 
 async def test_upload_over_the_limit(env, monkeypatch):
