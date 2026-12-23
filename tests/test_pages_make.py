@@ -375,3 +375,8 @@ def test_restore_from_params_reads_follow_only_when_it_was_on():
     assert pages_make.restore_from_params({"t": 1, "follow": True})["follow"] is True
     for off in (False, "yes", 1, None):
         assert "follow" not in pages_make.restore_from_params({"t": 1, "follow": off})
+
+
+def test_a_followed_clip_restores_no_caption_so_one_starts_from_the_line():
+    got = pages_make.restore_from_params({"follow": True, "boxes": [{"text": "", "position": "top"}]})
+    assert got["follow"] is True and got["position"] == "top" and "caption" not in got

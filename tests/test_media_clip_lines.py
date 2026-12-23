@@ -105,12 +105,12 @@ def test_the_vulkan_device_arguments_still_precede_the_media_input_with_layers()
 # --- memory ---------------------------------------------------------------------------------------------------------
 
 def test_a_followed_clip_of_a_2160p_dolby_vision_title_is_admitted() -> None:
-    """With 12 layers: 556 MB on the plain chain; on the libplacebo chain the job is raised to the whole budget and runs
-    alone, as it did with no layers (1104 before, 1133 with 12 layers, both clamped to 1100 by `acquire`)."""
+    """With 12 layers of 720 x 406: 574 MB on the plain chain; on the libplacebo chain the job is raised to the whole budget and runs
+    alone, as it did with no layers (1104 before, 1150 with 12 layers, both clamped to 1100 by `acquire`)."""
     f = facts(width=3840, height=2160, hdr="DV5", codec="hevc")
-    plain = admission.estimate_mb(f, kind="clip", threads=2, layers=12)
+    plain = admission.estimate_mb(f, kind="clip", threads=2, layers=12, layer_pixels=720 * 406)
     assert admission.estimate_mb(f, kind="clip", threads=2) < plain < admission.DEFAULT_BUDGET_MB
-    assert admission.estimate_mb(f, kind="clip", threads=2, placebo=True, layers=12) >= admission.DEFAULT_BUDGET_MB
+    assert admission.estimate_mb(f, kind="clip", threads=2, placebo=True, layers=12, layer_pixels=720 * 406) >= admission.DEFAULT_BUDGET_MB
 
 
 # --- real encodes ---------------------------------------------------------------------------------------------------
@@ -354,3 +354,29 @@ class TestRoute:
         assert (await client.put(f"/api/items/{item}/offset", json={"sub_offset_ms": 750})).status_code == 200
         after = await client.post("/api/saved", json=body)
         assert after.status_code == 201 and after.json()["id"] != first.json()["id"], after.text
+
+    @staticmethod
+    async def followed_lines(env, monkeypatch, cues, start, end) -> list[tuple[int, int, str]]:
+        client, item, con = env
+        for seq, (a, b, text) in enumerate(cues, start=40):
+            con.execute("INSERT INTO cue(item_id, seq, start_ms, end_ms, text) VALUES (?, ?, ?, ?, ?)", (item, seq, a, b, text))
+        seen: list[TimedCaption] = []
+        real = clip.render_clip
+
+        async def record(*args, **kwargs):
+            seen.extend(kwargs["lines"])
+            return await real(*args, **kwargs)
+
+        monkeypatch.setattr(clip, "render_clip", record)
+        r = await client.post("/api/clip", json={"item": item, "start": start, "end": end, "format": "webp",
+                                                 "preset": "small", "follow": True})
+        assert r.status_code == 200, r.text
+        return [(line.start_ms, line.end_ms, line.boxes[0].text) for line in seen]
+
+    async def test_a_cue_starting_a_moment_later_does_not_drop_the_first(self, env, monkeypatch) -> None:
+        got = await self.followed_lines(env, monkeypatch, [(5200, 6200, "First"), (5250, 6500, "Second")], 5000, 7000)
+        assert got == [(200, 1500, "First\nSecond")]
+
+    async def test_cues_already_on_screen_at_the_start_are_not_glued(self, env, monkeypatch) -> None:
+        got = await self.followed_lines(env, monkeypatch, [(5000, 7000, "Old"), (5900, 7500, "New")], 6000, 7500)
+        assert got == [(0, 1500, "New")]

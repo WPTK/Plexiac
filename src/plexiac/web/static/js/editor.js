@@ -288,10 +288,8 @@ const options = createOptions({
   },
   onShift(delta) {
     script.shift(delta);
-    if (state.mode === "gif" && state.follow === "each") {   // the made GIF shows the lines at their old times
-      kept.clear();
-      draw();
-    }
+    kept.clear();                 // the same request may now read other lines, whichever mode is open
+    if (state.mode === "gif" && state.follow === "each") draw();   // the made GIF shows the lines at their old times
     if (state.captionAuto && state.mode !== "gif") {
       const line = script.lineAt(state.t);
       const text = line ? captionFromLine(line.text) : "";

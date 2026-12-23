@@ -164,6 +164,7 @@ def restore_from_params(params: Any) -> dict[str, Any]:
         out["end"] = params["end"]
     if params.get("follow") is True:
         out["follow"] = True
+        out.pop("caption", None)        # its box holds no words: 'One' starts from the line, as on a new visit
     if params.get("format") in ("gif", "webp", "mp4"):
         out["file"] = "video" if params["format"] == "mp4" and params.get("sound") is True else "gif"
     return out

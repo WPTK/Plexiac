@@ -161,19 +161,25 @@ MIN_LINE_MS = 100
 
 
 def _timed_lines(cues: list[tuple[int, int, str]], start: int, end: int, box: BoxIn | None) -> list[TimedCaption]:
-    """The lines of a followed clip: cues cut to [start, end], times relative to the start, one line on screen at a time
-    (cues that start together share it, otherwise a line ends where the next begins), lines under MIN_LINE_MS dropped. Each carries the request's first box (position,
-    size, align) with the words of the line; the words never leave the picture that is drawn from them."""
+    """The lines of a followed clip: cues cut to [start, end], times relative to the start, one line on screen at a time.
+    Cues that start within MIN_LINE_MS of each other share the screen (by their own start times, so lines already up when
+    the clip begins are not glued together); otherwise a line ends where the next begins, and one left under
+    MIN_LINE_MS is dropped. Each carries the request's first box (position, size, align) with the words of the line; the
+    words never leave the picture that is drawn from them."""
     base = box or BoxIn(text="")
     out: list[TimedCaption] = []
+    group = 0              # the unclipped start of the line being built
     for a, b, text in cues:
         words = caption_from_line(text)[:MAX_TEXT]
         if not words:
             continue
         first, last = max(a, start) - start, min(b, end) - start
-        if out and out[-1].start_ms == first:          # two cues from the same instant: neither is lost
+        if out and a - group < MIN_LINE_MS:          # the one before would be too short to show: neither is lost
             prior = out.pop()
-            words, last = f"{prior.boxes[0].text}\n{words}"[:MAX_TEXT], max(last, prior.end_ms)
+            words = f"{prior.boxes[0].text}\n{words}"[:MAX_TEXT]
+            first, last = prior.start_ms, max(last, prior.end_ms)
+        else:
+            group = a
         out.append(TimedCaption(first, last, (CaptionBox(**{**base.model_dump(), "text": words}),)))
     for i in range(len(out) - 1):
         if out[i].end_ms > out[i + 1].start_ms:
@@ -669,6 +675,8 @@ async def _save_render(request: Request, raw: dict) -> Response:
         shift = await _db(request, lambda con: timing.item_offset(con, first_item))
         if shift:
             params["offset_ms"] = shift
+    changes = _ctx(request).picture_changes
+    seen = changes.get(first_item, 0)          # a change of the picture from here on makes this render out of date
     same = await _db(request, lambda con: history.find_same(con, kind=source, item_id=first_item, params=params))
     if same is not None:                    # the same piece is already saved: answer with that entry, render nothing
         return JSONResponse(_entry(same), status_code=200)
@@ -695,7 +703,7 @@ async def _save_render(request: Request, raw: dict) -> Response:
         def store(con: sqlite3.Connection) -> dict:
             label = (title or "").strip() or _item_label(con, item) or "Saved item"
             return _save(con, cfg, kind=source, title=label, item_id=item, params=params, data=data, mime=mime,
-                         thumb=thumb, reuse=True)
+                         thumb=thumb, reuse=True, outdated=lambda: changes.get(first_item, 0) != seen)
         async with _ctx(request).gates.decode.enter():          # the thumbnail is decoded here
             stored = await _db(request, store)
         _flush_links_later(request)               # a save that made room left objects on the deletion list
@@ -863,9 +871,18 @@ async def item_crop(request: Request, item_id: Whole) -> Response:
 @router.put("/api/items/{item_id}/crop")
 async def item_crop_set(request: Request, item_id: Whole, body: CropIn) -> Response:
     """The person's answer for this file version: never crop it, or detect again."""
+    changes = _ctx(request).picture_changes
+
+    async def outdate() -> None:
+        changes[item_id] = changes.get(item_id, 0) + 1              # first the count, then the rows: see _save_render
+        await _db(request, lambda con: history.supersede(con, item_id))
+
     async def work(cancel: asyncio.Event) -> Response:
-        await _db(request, lambda con: history.supersede(con, item_id))      # first: a cancelled detection has changed it too
-        return JSONResponse(await probe.set_crop(_ctx(request), item_id, body.mode))
+        await outdate()
+        try:
+            return JSONResponse(await probe.set_crop(_ctx(request), item_id, body.mode))
+        finally:
+            await outdate()           # what was saved while the answer was changing may hold either picture
     return await _serve(request, work)
 
 

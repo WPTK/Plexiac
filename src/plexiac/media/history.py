@@ -8,6 +8,7 @@ import shutil
 import sqlite3
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 from PIL import Image
@@ -100,12 +101,14 @@ def supersede(con: sqlite3.Connection, item_id: int) -> None:
 
 
 def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id: int | None, params: dict,
-         data: bytes | Path, mime: str, thumb: bytes | Path | None = None, reuse: bool = False) -> int:
+         data: bytes | Path, mime: str, thumb: bytes | Path | None = None, reuse: bool = False,
+         outdated: Callable[[], bool] | None = None) -> int:
     """Store a result and its thumbnail; returns the new id. When the gallery would pass its cap
     the oldest entries are removed first (rows and files), never the one being written. A single file larger than the
     whole cap is refused with a ValueError before anything is removed. With `reuse`, an entry already holding the same
     piece (see `find_same`) is returned instead of a copy; the check runs inside the write transaction, so two
-    identical saves arriving together store one.
+    identical saves arriving together store one. `outdated` is asked inside the same transaction: True means the picture
+    changed while this one was made, so it is stored marked (see `supersede`) and nothing older is reused for it.
 
     Pillow cannot read an MP4, so a clip passes `thumb` (a poster frame, bytes or a file); without it an MP4 gets
     no thumbnail. For image types `thumb` is optional: the first frame of the saved file is used by default.
@@ -132,6 +135,8 @@ def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id
             shutil.copyfile(data, pending)
         has_thumb = _thumbnail(data if thumb is None else thumb, pending_thumb)
         with db.transaction(con):
+            if outdated is not None and outdated():
+                params, reuse = {**params, "superseded": 1}, False
             if reuse and (same := find_same(con, kind=kind, item_id=item_id, params=params)) is not None:
                 pending.unlink(missing_ok=True)
                 pending_thumb.unlink(missing_ok=True)

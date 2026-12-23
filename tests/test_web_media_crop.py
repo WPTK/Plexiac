@@ -15,6 +15,7 @@ from PIL import Image
 
 from plexiac import settings
 from plexiac.config import Config
+from plexiac.media import frames, probe
 from plexiac.web.app import create_app
 from test_web_api import FakeCrawler, FakeSearcher
 from test_web_media import _add, _ffmpeg_children
@@ -153,3 +154,57 @@ async def test_a_piece_saved_before_the_answer_changed_is_not_handed_back(tmp_pa
             assert after.status_code == 201 and after.json()["id"] != first.json()["id"], after.text
             again = await client.post("/api/saved", json=body)
             assert again.status_code == 200 and again.json()["id"] == after.json()["id"], again.text
+
+
+def _save_body(item: int) -> dict:
+    return {"from": "meme", "item": item, "t": 2000, "boxes": [], "height": 240}
+
+
+async def test_a_save_still_rendering_when_the_answer_changes_is_not_handed_back(tmp_path, bars_dir, monkeypatch):
+    app = _app(tmp_path, bars_dir)
+    rendered, release = asyncio.Event(), asyncio.Event()
+    real = frames.still
+
+    async def slow(*args, **kwargs):
+        result = await real(*args, **kwargs)
+        if not rendered.is_set():
+            rendered.set()
+            await release.wait()
+        return result
+
+    async with app.router.lifespan_context(app):
+        item = _add(app.state.con, "Bars", str(bars_dir / "bars.mp4"))
+        async with _client(app) as client:
+            monkeypatch.setattr(frames, "still", slow)
+            saving = asyncio.ensure_future(client.post("/api/saved", json=_save_body(item)))
+            await asyncio.wait_for(rendered.wait(), 60)
+            assert (await client.put(f"/api/items/{item}/crop", json={"mode": "never"})).status_code == 200
+            release.set()
+            first = await saving
+            assert first.status_code == 201, first.text
+            after = await client.post("/api/saved", json=_save_body(item))
+            assert after.status_code == 201 and after.json()["id"] != first.json()["id"], after.text
+
+
+async def test_a_save_made_while_the_answer_is_changing_is_not_handed_back(tmp_path, bars_dir, monkeypatch):
+    app = _app(tmp_path, bars_dir)
+    entered, release = asyncio.Event(), asyncio.Event()
+    real = probe.set_crop
+
+    async def slow(*args, **kwargs):
+        entered.set()
+        await release.wait()
+        return await real(*args, **kwargs)
+
+    async with app.router.lifespan_context(app):
+        item = _add(app.state.con, "Bars", str(bars_dir / "bars.mp4"))
+        async with _client(app) as client:
+            monkeypatch.setattr(probe, "set_crop", slow)
+            changing = asyncio.ensure_future(client.put(f"/api/items/{item}/crop", json={"mode": "never"}))
+            await asyncio.wait_for(entered.wait(), 60)
+            first = await client.post("/api/saved", json=_save_body(item))
+            assert first.status_code == 201, first.text
+            release.set()
+            assert (await changing).status_code == 200
+            after = await client.post("/api/saved", json=_save_body(item))
+            assert after.status_code == 201 and after.json()["id"] != first.json()["id"], after.text

@@ -455,6 +455,31 @@ def test_a_timing_change_drops_a_gif_made_line_by_line(page_wide, scratch_app_ur
     page.evaluate("localStorage.clear()")
 
 
+def test_a_timing_change_in_another_mode_still_saves_the_followed_gif_again(page_wide, scratch_app_url):
+    page = page_wide
+    page.add_init_script("if (!sessionStorage.cleared) { localStorage.clear(); sessionStorage.cleared = '1'; }")
+    page.goto(f"{scratch_app_url}/edit/1?t=1800&mode=gif", wait_until="domcontentloaded")
+    page.locator("#gif-thumbs img").nth(11).wait_for(state="attached")
+    wait_for_picture(page)
+    page.locator("[data-open-sheet=options]").click()
+    page.locator("[data-opt=follow] [data-value=each]").click()
+    page.keyboard.press("Escape")
+    page.route("**/api/clip", lambda route: route.fulfill(status=200, content_type="image/gif", body=b"GIF89a"))
+    page.route("**/api/saved", lambda route: route.fulfill(status=201, content_type="application/json", body='{"id": 1}'))
+    page.route("**/api/items/1/offset", lambda route: route.fulfill(status=200, content_type="application/json", body="{}"))
+    with page.expect_request("**/api/saved"):
+        page.locator("#make-gif").click()
+    page.locator("[data-modes] [data-mode=meme]").click()
+    page.locator("[data-open-sheet=options]").click()
+    page.locator("[data-shift='250']").click()
+    expect(page.locator("#shift")).to_be_visible()
+    page.keyboard.press("Escape")
+    page.locator("[data-modes] [data-mode=gif]").click()
+    with page.expect_request("**/api/saved"):
+        page.locator("#make-gif").click()
+    page.evaluate("localStorage.clear()")
+
+
 def test_make_gif_sends_one_request_shows_progress_and_then_plays_the_gif_in_a_loop(page_wide, scratch_app_url):
     page = page_wide
     page.add_init_script(RECORDERS)
