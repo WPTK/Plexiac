@@ -78,6 +78,6 @@ def load() -> Config:
     return Config(
         data_dir=Path(env("PLEXIAC_DATA_DIR", "/data")),
         media_root=Path(env("PLEXIAC_MEDIA_ROOT", "/media")),
-        host=env("PLEXIAC_HOST", "0.0.0.0"),  # a LAN service inside a container
+        host=env("PLEXIAC_HOST", "0.0.0.0"),  # noqa: S104 - a LAN service inside a container
         port=int(env("PLEXIAC_PORT", "7539")),
     )

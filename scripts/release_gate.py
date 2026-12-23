@@ -278,7 +278,7 @@ def gh_check_runs(sha: str, run: Callable[..., subprocess.CompletedProcess] = su
 
 def ci_yml_at(sha: str) -> str:
     """The workflow file as it was at the commit being gated, not as the checkout has it."""
-    done = subprocess.run(["git", "show", f"{sha}:.github/workflows/ci.yml"], capture_output=True, text=True,
+    done = subprocess.run(["git", "show", f"{sha}:.github/workflows/ci.yml"], capture_output=True, text=True,  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
                           encoding="utf-8", cwd=ROOT)
     if done.returncode != 0:
         raise SystemExit(f"the commit has no .github/workflows/ci.yml: {sha[:12]}")
@@ -286,7 +286,7 @@ def ci_yml_at(sha: str) -> str:
 
 
 def commit_time(sha: str) -> int:
-    done = subprocess.run(["git", "show", "-s", "--format=%ct", sha], capture_output=True, text=True, cwd=ROOT)
+    done = subprocess.run(["git", "show", "-s", "--format=%ct", sha], capture_output=True, text=True, cwd=ROOT)  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
     return int(done.stdout.strip()) if done.returncode == 0 and done.stdout.strip().isdigit() else 0
 
 
@@ -303,7 +303,7 @@ def stale_inputs(files: dict[str, Path | None], since: int) -> list[str]:
 
 
 def resolve(commit: str) -> str:
-    done = subprocess.run(["git", "rev-parse", "--verify", commit + "^{commit}"], capture_output=True, text=True, cwd=ROOT)
+    done = subprocess.run(["git", "rev-parse", "--verify", commit + "^{commit}"], capture_output=True, text=True, cwd=ROOT)  # noqa: S603, S607 - argument list built by our own code, no shell; the program is found on PATH on purpose
     if done.returncode != 0:
         raise SystemExit(f"not a commit: {commit}")
     return done.stdout.strip()
