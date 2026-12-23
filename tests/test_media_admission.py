@@ -500,3 +500,20 @@ def test_a_small_placebo_render_is_estimated_from_its_own_size() -> None:
 def test_placebo_changes_nothing_for_a_crop_or_for_other_estimates() -> None:
     f = facts_of("2160pHDR")
     assert admission.estimate_mb(f, kind="crop", threads=2, placebo=True) == admission.estimate_mb(f, kind="crop", threads=2)
+
+
+def test_estimate_grows_with_caption_layers():
+    f = facts_of("1080pSDR")
+    base = admission.estimate_mb(f, kind="clip", threads=4)
+    assert admission.estimate_mb(f, kind="clip", threads=4, layers=0) == base
+    assert admission.estimate_mb(f, kind="still", threads=4, layers=12, layer_pixels=720 * 1280) \
+        == admission.estimate_mb(f, kind="still", threads=4)
+
+
+@pytest.mark.parametrize(("width", "height", "measured_mb"), [(720, 1280, 116), (720, 406, 39)])
+def test_the_layer_term_covers_what_twelve_layers_were_measured_to_take(width, height, measured_mb):
+    """Peak committed memory of a real FFmpeg with 12 timed layers less that with none, largest of GIF, WebP and MP4."""
+    f = facts_of("1080pSDR")
+    added = admission.estimate_mb(f, kind="clip", threads=4, layers=12, layer_pixels=width * height) \
+        - admission.estimate_mb(f, kind="clip", threads=4)
+    assert added >= measured_mb

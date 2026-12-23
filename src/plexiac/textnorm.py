@@ -112,3 +112,23 @@ def _stretches(run: list[tuple[int, str, int, int]]) -> list[tuple[int, str, int
         else:
             out.append((k, w, a, b))
     return out
+
+
+_DASH = r"[-\u2013\u2014]"
+
+
+def caption_from_line(text: str) -> str:
+    """The words of a line as a caption: speaker dashes removed, each speaker's part on its own row.
+
+    "- I support you. - How?" becomes two rows. A dash inside a line that does not begin with one is left alone.
+    shortcut: a hyphen between spaces inside a dialogue line also splits; real lines rarely have one, revisit if they do.
+    """
+    rows: list[str] = []
+    for row in str(text).replace("\r", "").split("\n"):
+        row = row.strip()
+        if re.match(rf"{_DASH}\s*\S", row):
+            parts = re.split(rf"\s+{_DASH}\s+", re.sub(rf"^{_DASH}\s*", "", row))
+            rows.extend(p.strip() for p in parts if p.strip())
+        elif row:
+            rows.append(row)
+    return "\n".join(rows)

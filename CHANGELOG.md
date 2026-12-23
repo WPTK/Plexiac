@@ -8,6 +8,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- A GIF or video can show each subtitle line while it is spoken (Options, Captions). One caption stays the default.
+- A title's black bars can be detected again, or never cropped, from Options in the editor.
 - Settings has a new section, More ways to read, with three switches. All are off until you turn them on, and each
   reads one title at a time, slowly, after the plain subtitles are done:
   - Picture subtitles: reads English subtitles that are pictures (Blu-ray and DVD) with text recognition on this
