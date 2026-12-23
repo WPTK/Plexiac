@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
+from typing import cast
 
 from plexiac.models import SubtitleTrack, TrackChoice
 from plexiac.subtitles.langs import DEFAULT, NAMES, canonical, in_order
@@ -59,7 +60,7 @@ def choose_track(tracks: list[SubtitleTrack], has_closed_captions: bool, prefer_
 
     english_wanted = "en" in languages
     dialogue = [t for t in tracks if _is_dialogue(t)]
-    wanted = sorted((t for t in dialogue if rank(t) is not None), key=rank)
+    wanted = sorted((t for t in dialogue if rank(t) is not None), key=lambda t: cast(int, rank(t)))
     candidates = [t for t in wanted if t.codec.lower() in TEXT_CODECS and _usable(t)]
     if candidates:
         best = min(candidates, key=lambda t: (rank(t), _is_sdh(t) != prefer_sdh, t.key is None))
