@@ -120,6 +120,13 @@ def test_sample_aspect_ratio(sar, expected) -> None:
     assert f.sar == pytest.approx(expected)
 
 
+def test_the_container_is_the_format_name_and_missing_when_absent() -> None:
+    doc = ffprobe_doc()
+    doc["format"]["format_name"] = "mpegts"
+    assert probe.facts_from_ffprobe(doc, path="p", fingerprint="f").container == "mpegts"
+    assert probe.facts_from_ffprobe(ffprobe_doc(), path="p", fingerprint="f").container == ""
+
+
 def test_cover_art_is_not_the_video_stream() -> None:
     doc = ffprobe_doc()
     doc["streams"].insert(0, {"codec_type": "video", "codec_name": "mjpeg", "width": 600, "height": 600,
@@ -187,6 +194,22 @@ class TestFacts:
         changed = await probe.facts(ctx_of(con, runner), item)
         assert runner.stats()["completed"] == 2                       # fingerprint moved: probed again
         assert changed.fingerprint != first.fingerprint
+
+    async def test_facts_stored_before_the_container_was_recorded_are_probed_once_more(self, con, runner, tmp_path) -> None:
+        source = make_source(tmp_path / "a.mp4", *H264, seconds=2)
+        item = add_item(con, source)
+        first = await probe.facts(ctx_of(con, runner), item)
+        assert "mp4" in first.container
+        old = {k: v for k, v in asdict(first).items() if k != "container"}      # a row written by an earlier version
+        con.execute("UPDATE probe SET fingerprint = ?, facts = ?, crop = '320:160:0:40' WHERE item_id = ?",
+                    (first.fingerprint, json.dumps(old), item))
+        again = await probe.facts(ctx_of(con, runner), item)
+        assert again == first and runner.stats()["completed"] == 2
+        await probe.facts(ctx_of(con, runner), item)
+        assert runner.stats()["completed"] == 2                       # recorded now: served from the table
+        row = con.execute("SELECT fingerprint, crop FROM probe WHERE item_id = ?", (item,)).fetchone()
+        assert row["crop"] == "320:160:0:40"                          # the same file keeps its detected crop
+        assert row["fingerprint"] != first.fingerprint                # an older version probes again, never reads this row
 
     async def test_unreadable_video_is_an_error_not_a_crash(self, con, runner, tmp_path) -> None:
         broken = tmp_path / "a.mp4"
