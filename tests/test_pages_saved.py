@@ -75,10 +75,12 @@ async def test_an_exact_page_has_no_show_more_and_a_nameless_gif_is_called_GIF(e
     assert "Gif" not in (await client.get(f"/saved/{clip}")).text
 
 
-async def test_the_page_after_a_removal_carries_no_banner(env):
+async def test_the_page_after_a_removal_says_removed_in_one_plain_line(env):
     client, *_ = env
     html = (await client.get("/saved?deleted=1")).text
-    assert "Removed" not in html and "notice" not in html          # script says it through the live region
+    assert html.count('<p class="note">Removed</p>') == 1
+    assert "notice" not in html          # a quiet line, no banner and no Undo; script also says it through the live region
+    assert "Removed" not in (await client.get("/saved")).text
 
 
 # --- /saved/{id} -----------------------------------------------------------------------------------------------
