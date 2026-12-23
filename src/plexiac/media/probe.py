@@ -89,6 +89,7 @@ def facts_from_ffprobe(data: dict, *, path: str, fingerprint: str, fallback_dura
         fingerprint=fingerprint,
         container=data.get("format", {}).get("format_name", ""),
         origin_s=_seconds(data.get("format", {}).get("start_time")) or 0.0,
+        video_start_s=_seconds(video.get("start_time")),
     )
 
 
@@ -112,13 +113,20 @@ async def keyframe_before(runner: Runner, f: MediaFacts, t_ms: int, *, timeout_s
         low = at - window
         # a window that reaches the start is read from the start: a seek to the first timestamp can land just after it
         from_start = low <= f.origin_s
-        span = (at - f.origin_s if from_start else window) + 2
-        count = int(span * max(f.fps, 25) * 2.5) + 100      # two field packets a frame, and a seek that lands early
-        interval = f"{'' if from_start else format(low, '.6f')}%+#{count}"
-        data = await runner.probe_json(["-select_streams", "v:0", "-read_intervals", interval, "-show_entries",
-                                        "packet=pts_time,dts_time,flags", "-i", f.path], timeout_s=timeout_s)
-        keys, clear = _walk(data.get("packets", []), at, from_start)
-        if not clear:
+        span = (at - f.origin_s if from_start else window) + 1.5
+        count = int(span * min(f.fps, 120)) + 8             # one packet a picture: what the window needs
+        for limit in (count, 2 * count, 4 * count):
+            interval = f"{'' if from_start else format(low, '.6f')}%+#{limit}"
+            data = await runner.probe_json(["-select_streams", "v:0", "-read_intervals", interval, "-show_entries",
+                                            "packet=pts_time,dts_time,flags", "-i", f.path], timeout_s=timeout_s)
+            packets = data.get("packets", [])
+            keys, state = _walk(packets, at, None if from_start else f.video_start_s, from_start)
+            # read further only when the count ran out on a sound clock: field pictures are two packets each
+            if state != "short" or len(packets) < limit:
+                break
+        if state == "before":           # the moment comes before the picture starts
+            return chains.TsSeek()
+        if state != "clear":
             log.warning("the timestamps do not run on up to %d ms: seeking without them", t_ms)
             return chains.TsSeek(jumps=True)
         if len(keys) >= back:
@@ -129,8 +137,10 @@ async def keyframe_before(runner: Runner, f: MediaFacts, t_ms: int, *, timeout_s
     return chains.TsSeek()
 
 
-def _walk(packets: list[dict], at: float, from_start: bool) -> tuple[list[float], bool]:
-    """(keyframe times at or before `at`, whether the packets run on one clock up to `at`), in reading order."""
+def _walk(packets: list[dict], at: float, video_start: float | None, from_start: bool) -> tuple[list[float], str]:
+    """(keyframe times at or before `at`, what the packets say), in reading order: "clear" (they run on one clock up to
+    `at`), "short" (on one clock, but they end before it), "before" (the first one is the picture's own first, after
+    `at`), else "jumps"."""
     keys: list[float] = []
     first = latest = previous = None
     for packet in packets:
@@ -140,7 +150,7 @@ def _walk(packets: list[dict], at: float, from_start: bool) -> tuple[list[float]
         if pts is None or dts is None:
             continue
         if previous is not None and not previous - CLOCK_BACK_S <= dts <= previous + CLOCK_LEAP_S:
-            return keys, False
+            return keys, "jumps"
         previous = dts
         first = pts if first is None else first
         latest = pts if latest is None else max(latest, pts)
@@ -148,9 +158,11 @@ def _walk(packets: list[dict], at: float, from_start: bool) -> tuple[list[float]
             keys.append(pts)
         if dts > at + 0.5:
             break
-    if latest is None or latest < at - 1 or (not from_start and first > at):
-        return keys, False
-    return keys, True
+    if latest is None:
+        return keys, "jumps"
+    if not from_start and first > at:
+        return keys, "before" if video_start is not None and first <= video_start + 0.5 else "jumps"
+    return keys, "short" if latest < at - 1 else "clear"
 
 
 def _fingerprint(path: Path) -> str:
@@ -162,7 +174,7 @@ def _row_key(fingerprint: str) -> str:
     """What the `probe.fingerprint` column holds: the file's fingerprint and the layout of `facts`. Raise the number when
     `MediaFacts` changes. A row of another layout is probed again, by this version and by an older one after a roll back
     (which cannot read a field it does not know)."""
-    return f"{fingerprint}/4"
+    return f"{fingerprint}/5"
 
 
 def _lookup(ctx: MediaContext, item_id: int) -> tuple[MediaFacts | None, Path, str, int]:

@@ -372,3 +372,69 @@ async def test_a_transport_stream_whose_video_has_no_start_time_still_renders(tm
             return data
     ctx, item = make_ctx(tmp_path, ts_sources["h264"], runner=NoStart(workers=1))
     assert (await frames.still(ctx, item, 15_000)).height > 0
+
+
+def _count(args: list[str]) -> int:
+    return int(args[args.index("-read_intervals") + 1].split("%+#")[1])
+
+
+async def test_the_lookup_reads_about_the_window_it_searches(tmp_path, ts_sources) -> None:
+    counts: list[int] = []
+
+    class Recording(Runner):
+        async def probe_json(self, args, **kwargs):
+            if "-read_intervals" in args:
+                counts.append(_count(args))
+            return await super().probe_json(args, **kwargs)
+    ctx, item = make_ctx(tmp_path, ts_sources["h264"], runner=Recording(workers=1))
+    await frames.still(ctx, item, 29_000)
+    for count, window in zip(counts, (4, 20, 80), strict=False):
+        assert count <= (window + 2) * 25 + 16          # 25 pictures a second
+
+
+async def test_a_stream_of_two_packets_a_picture_is_read_again_not_called_a_jumping_clock(tmp_path, ts_sources) -> None:
+    """Field-coded pictures come as two packets each, so a count sized by pictures covers half the window."""
+    counts: list[int] = []
+    runs: list[list[str]] = []
+
+    class Fields(Runner):
+        async def probe_json(self, args, **kwargs):
+            if "-read_intervals" not in args:
+                return await super().probe_json(args, **kwargs)
+            counts.append(_count(args))
+            low = float(args[args.index("-read_intervals") + 1].split("%")[0] or 1.4)
+            times = [(low + n / 50, n % 50 == 0) for n in range(counts[-1])]
+            return {"packets": [{"pts_time": f"{at:.6f}", "dts_time": f"{at:.6f}", "flags": "K__" if key else "___"}
+                                for at, key in times]}
+
+        async def run(self, args, **kwargs):
+            runs.append(args)
+            return await super().run(args, **kwargs)
+    ctx, item = make_ctx(tmp_path, ts_sources["h264"], runner=Fields(workers=1))
+    await frames.still(ctx, item, 15_000)
+    assert "-copyts" in runs[0]
+    assert len(counts) <= 3
+
+
+@pytest.fixture(scope="module")
+def very_late_picture(tmp_path_factory) -> Path:
+    path = tmp_path_factory.mktemp("verylate") / "late.ts"
+    _ff("-itsoffset", "4.7", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25", "-f", "lavfi", "-i", "sine", "-t", "20",
+        "-map", "0:v", "-map", "1:a", "-c:v", "libx264", "-preset", "ultrafast", "-g", "50", "-pix_fmt", "yuv420p",
+        "-c:a", "aac", "-f", "mpegts", str(path))
+    return path
+
+
+async def test_a_moment_before_a_late_picture_starts_is_not_a_jumping_clock(tmp_path, very_late_picture, caplog) -> None:
+    runs: list[list[str]] = []
+
+    class Recording(Runner):
+        async def run(self, args, **kwargs):
+            runs.append(args)
+            return await super().run(args, **kwargs)
+    ctx, item = make_ctx(tmp_path, very_late_picture, runner=Recording(workers=1))
+    decoded = _grey_frames(very_late_picture)
+    with caplog.at_level("WARNING"):
+        result = await frames.still(ctx, item, 4_400)
+    assert "-copyts" in runs[0] and "timestamps" not in caplog.text
+    assert _nearest(_picture(result.path), decoded) == 0
