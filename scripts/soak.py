@@ -70,7 +70,7 @@ def _mean(values: list[float]) -> float:
 
 def verdict(samples: list[dict[str, Any]], requests: list[dict[str, Any]], *, healthy: bool | None,
             limits: dict[str, float] | None = None) -> list[dict[str, Any]]:
-    """Rows of {name, ok, detail}. `samples` are the 30 s points (ts, app_kb, peak, held_peak, oom_kill, fds); `requests` are
+    """Rows of {name, ok, detail}. `samples` are the 30 s points (ts, app_kb, peak, held, held_peak, oom_kill, fds); `requests` are
     {path, status, s} with status None for a dropped connection. The first fifth of the run is discarded as warm-up."""
     lim = {**LIMITS, **(limits or {})}
     rows: list[dict[str, Any]] = []
@@ -121,8 +121,11 @@ def verdict(samples: list[dict[str, Any]], requests: list[dict[str, Any]], *, he
     peaks = [s["peak"] for s in usable if s.get("peak") is not None]
     top = max(held) / 2**30 if held else None
     total = f"; memory.peak with file cache {max(peaks) / 2**30:.2f} GiB" if peaks else ""
-    row("memory_held", top is not None and top <= lim["memory_held_gib"],
-        f"{top:.2f} GiB, limit {lim['memory_held_gib']}{total}" if top is not None else "no reading")
+    unmeasured = sum(s.get("held") is None for s in usable)      # held_peak is carried forward, so it cannot show this
+    detail = f"{top:.2f} GiB, limit {lim['memory_held_gib']}{total}" if top is not None else "no reading"
+    if top is not None and unmeasured:
+        detail += f"; not read at {unmeasured} of {len(usable)} points"
+    row("memory_held", top is not None and not unmeasured and top <= lim["memory_held_gib"], detail)
 
     settled = usable[int(len(usable) * lim["warm_up"]):]
     rss = [(s["ts"], s["app_kb"]) for s in settled if s.get("app_kb")]

@@ -25,7 +25,7 @@ app's open file count (`app_fds` in `scripts/gate/sampler.py`). The first fifth 
 | `sampler_alive` | the in-container sampler process had exited at any point, or a point carries no reading of its state (a check that could not run is a failure) |
 | `no_5xx` | any `5xx` answer or dropped connection (a connection-level error from the client: `OSError`, or `http.client.HTTPException` such as a short read; any other exception is a bug in the script and stops the run) |
 | `oom_kill` | the kernel killed anything, or the counter could not be read |
-| `memory_held` | the most memory the kernel could not drop (`memory.current` less file cache and reclaimable slab, followed every 100 ms) is over 1.2 GiB, or was not read. `memory.peak` is printed beside it and not judged: it counts the file cache of every render written, which grows with the run and is dropped when room is needed. The 20-minute container gate still checks `memory.peak`. |
+| `memory_held` | the most memory the kernel could not drop (`memory.current` less clean file cache and reclaimable slab, followed every 100 ms from the first request on) is over 1.2 GiB, or any point has no reading. Start-up is the container gate's to judge. `memory.peak` is printed beside it and not judged: it counts the file cache of every render written, which grows with the run and is dropped when room is needed. The container gate still checks `memory.peak`. |
 | `rss_slope` | app memory grows faster than 24 MiB an hour (least squares over the settled points) |
 | `rss_quarters` | the last quarter's mean is over 15% above the second quarter's |
 | `fd_growth` | open files at the end exceed the second quarter's maximum plus 5 |

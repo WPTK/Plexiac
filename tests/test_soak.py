@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import http.client
+import json
 import random
 import re
 import sys
@@ -30,7 +31,7 @@ def points(rss_mib=lambda m: 100.0, fds=lambda m: 40, n=None, oom=0, peak_gib=0.
         minute = i * STEP_S / 60
         out.append({"ts": 1000.0 + i * STEP_S, "app_kb": int(rss_mib(minute) * MIB_KB), "cur": int(0.5 * 2**30),
                     "peak": int(peak_gib * 2**30),
-                    "held_peak": int(held_gib * 2**30), "oom_kill": oom, "fds": fds(minute), "ffn": 0, "sampler_alive": True})
+                    "held": int(held_gib * 2**30), "held_peak": int(held_gib * 2**30), "oom_kill": oom, "fds": fds(minute), "ffn": 0, "sampler_alive": True})
     return out
 
 
@@ -88,14 +89,33 @@ def test_file_cache_in_the_peak_is_not_held_memory():
 
 
 def test_no_held_reading_fails():
-    pts = [{**p, "held_peak": None} for p in points()]
+    pts = [{**p, "held": None, "held_peak": None} for p in points()]
     assert failed(soak.verdict(pts, OK_REQUESTS, healthy=True)) == {"memory_held"}
+    later = points()                       # read once, then not again: the carried maximum must not stand in for readings
+    later[1:] = [{**p, "held": None} for p in later[1:]]
+    assert failed(soak.verdict(later, OK_REQUESTS, healthy=True)) == {"memory_held"}
+
+
+def test_the_sampler_keeps_the_highest_held_reading(tmp_path, monkeypatch, capsys):
+    readings = iter([5, 9, None, 3])
+
+    def sleep(_):
+        if not readings.__length_hint__():
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(sampler, "OUT", str(tmp_path / "samples.jsonl"))
+    monkeypatch.setattr(sampler, "sample", lambda: {"held": next(readings)})
+    monkeypatch.setattr(sampler, "time", types.SimpleNamespace(monotonic=lambda: 0.0, sleep=sleep))
+    with pytest.raises(KeyboardInterrupt):
+        sampler.main()
+    lines = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert [line["held_peak"] for line in lines] == [5, 9, 9, 9]
 
 
 def test_held_memory_leaves_out_file_cache_and_reclaimable_slab(tmp_path):
     (tmp_path / "memory.current").write_text("1000\n")
-    (tmp_path / "memory.stat").write_text("anon 300\nfile 600\nshmem 50\nslab_reclaimable 70\nslab_unreclaimable 5\n")
-    assert sampler.held_bytes(str(tmp_path)) == 1000 - (600 - 50) - 70
+    (tmp_path / "memory.stat").write_text("anon 300\nfile 600\nshmem 50\nfile_dirty 20\nfile_writeback 10\nslab_reclaimable 70\n")
+    assert sampler.held_bytes(str(tmp_path)) == 1000 - (600 - 50 - 20 - 10) - 70
     (tmp_path / "memory.stat").write_text("anon 300\n")
     assert sampler.held_bytes(str(tmp_path)) is None
 

@@ -37,12 +37,14 @@ def _int(path: str) -> int | None:
 
 
 def held_bytes(cg: str = CG) -> int | None:
-    """Container memory the kernel cannot drop: memory.current less clean-able file cache and reclaimable slab."""
+    """Container memory the kernel cannot drop: memory.current less clean file cache and reclaimable slab. Pages still
+    waiting to be written (dirty, writeback) stay counted."""
     current = _int(f"{cg}/memory.current")
     try:
         with open(f"{cg}/memory.stat", encoding="ascii") as f:
             stat = {k: int(v) for k, _, v in (line.partition(" ") for line in f)}
-        return None if current is None else current - (stat["file"] - stat["shmem"]) - stat["slab_reclaimable"]
+        clean = stat["file"] - stat["shmem"] - stat["file_dirty"] - stat["file_writeback"]
+        return None if current is None else current - clean - stat["slab_reclaimable"]
     except (OSError, ValueError, KeyError):
         return None
 
