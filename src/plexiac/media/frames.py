@@ -87,17 +87,19 @@ async def _produce(ctx: MediaContext, plan: _Plan, key: str, t_ms: int, height: 
                 weight = admission.estimate_mb(f, kind="still", threads=plan.threads,
                                            placebo=chains.uses_placebo(f, dv5_placebo=mode == "placebo"))
                 tails: list[str] = []
-                for from_start in (False, True):
+                # Only a transport stream's seek can miss; any other file with no picture fails at once, not after a
+                # second read of the whole file.
+                for from_start in ((False, True) if chains.indexless(f) else (False,)):
                     args = chains.still_cmd(f, t_ms, str(out), height=height, crop=plan.crop, accurate=accurate,
                                             tonemap=plan.tonemap, threads=plan.threads, dv5_placebo=mode == "placebo",
                                             no_tonemap=mode == "none", from_start=from_start)
                     await ctx.runner.run(args, weight_mb=weight, timeout_s=timeout, on_stderr=tails.append)
                     if out.is_file():
                         break
-                    # FFmpeg exited 0 with no picture: the seek found no keyframe. The same request made the slow sure
-                    # way (from the start of the file) is the answer, not a tolerance.
+                    # A transport stream, FFmpeg exited 0 with no picture: the seek found no keyframe. The same request
+                    # made the slow sure way (from the start of the file) is the answer, not a tolerance.
                 if not out.is_file():
-                    log.warning("FFmpeg exited 0 and wrote no picture, also from the start of the file: %s ... %s",
+                    log.warning("FFmpeg exited 0 and wrote no picture: %s ... %s",
                                 " ".join(_redact(args)), (tails[-1] if tails else "").strip()[-300:])
             except FFmpegError:
                 if i < len(modes) - 1:

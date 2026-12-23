@@ -119,3 +119,22 @@ async def test_an_empty_render_is_not_called_an_unreadable_file(tmp_path, ts_sou
     assert body["code"] == "no_picture"
     assert any("no picture" in r.getMessage() for r in caplog.records)
     assert str(ts_sources["mpeg2"]) not in caplog.text
+
+
+async def test_an_empty_render_of_another_container_is_not_repeated_from_the_start(tmp_path) -> None:
+    """Only a transport stream has a seek that can miss. A damaged file of another kind fails after one run, instead of
+    being read through a second time."""
+    runs: list[list[str]] = []
+
+    class Silent(Runner):
+        async def run(self, args, **kwargs):
+            runs.append(args)
+            return b""
+    source = tmp_path / "a.mkv"
+    subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-y", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=25",
+                    "-t", "2", "-c:v", "libx264", "-pix_fmt", "yuv420p", str(source)], check=True, capture_output=True)
+    ctx, item = make_ctx(tmp_path, source, runner=Silent(workers=1))
+    with pytest.raises(FFmpegError) as caught:
+        await frames.still(ctx, item, 1000)
+    assert caught.value.returncode == 0
+    assert len(runs) == 1
