@@ -345,3 +345,12 @@ def test_the_extra_attempt_costs_nothing_when_something_matches(con, engine, lib
     Searcher(con, counting).search("are you kidx", {}, prefix=True)
     assert hit_calls == 1                         # one phrase match, no retry
     assert counting.calls > hit_calls             # only the zero-result path pays for the retry
+
+
+@pytest.mark.filterwarnings("error::RuntimeWarning")
+def test_matches_with_no_line_lengths_yet_are_scored_without_nan(con, engine, lib):
+    """During the first crawl the facet table can hold rows whose line lengths are still 0."""
+    a = film(con, engine, lib, "A Film", "run away")
+    con.execute("UPDATE item SET n_tokens = 0")
+    result = Searcher(con, engine).search("run away", {})
+    assert ids(result) == [a]

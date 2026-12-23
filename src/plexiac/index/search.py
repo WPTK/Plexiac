@@ -503,7 +503,8 @@ class Searcher:
         if match.mode in ("exact", "corrected"):
             tf = occurrences[rows].astype(np.float64)
             dl = facets.n_tokens[rows].astype(np.float64)
-            avgdl = max(float(facets.n_tokens[facets.n_tokens > 0].mean()), 1.0)
+            lengths = facets.n_tokens[facets.n_tokens > 0]      # none yet during the first crawl
+            avgdl = max(float(lengths.mean()), 1.0) if lengths.size else 1.0
             score[rows] = tf * (K1 + 1) / (tf + K1 * (1 - b + b * dl / avgdl))
             order = np.lexsort((facets.title_rank[rows], -occurrences[rows], -score[rows]))
         elif match.mode == "near":

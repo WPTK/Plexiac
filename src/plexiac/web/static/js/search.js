@@ -116,7 +116,11 @@ if (field() && results()) {
     lastAnswer = answer;
   });
 
+  // The error box hides what was there instead of removing it, so that it can be taken back, pictures and all. An element
+  // with its own trigger (the warming poll) is removed instead: hidden, it would still fire and write over the box.
+  let takeBack = null;       // takes back the box that is up; does nothing once a swap has replaced it
   const showError = (message) => {
+    takeBack?.();
     region()?.removeAttribute("aria-busy");
     const box = document.createElement("div");
     box.className = "empty";
@@ -130,22 +134,40 @@ if (field() && results()) {
     retry.dataset.retry = "";
     retry.textContent = "Try again";
     box.append(line, retry);
-    // What was there is hidden, not removed, so that it can come back with its pictures (see sendError below).
-    results().querySelector(":scope > .empty[role=alert]")?.remove();
+    const polls = [...results().querySelectorAll("[hx-trigger]")].map((node) => {
+      const place = document.createComment("");
+      node.replaceWith(place);
+      return [place, node];
+    });
     const hidden = [...results().children].filter((node) => !node.hidden);
     for (const node of hidden) node.hidden = true;
     results().prepend(box);
-    return () => { box.remove(); for (const node of hidden) node.hidden = false; };
+    takeBack = () => {
+      takeBack = null;
+      if (!box.isConnected) return false;
+      box.remove();
+      for (const node of hidden) node.hidden = false;
+      for (const [place, node] of polls) {
+        const fresh = node.cloneNode(true);        // htmx does not restart an element it has already set up
+        place.replaceWith(fresh);
+        window.htmx.process(fresh);
+      }
+      return true;
+    };
   };
   document.body.addEventListener("htmx:responseError", () => showError("The search failed."));
+  document.body.addEventListener("htmx:sendError", () => showError("Could not reach the server."));
   // Back and Forward to another document: WebKit fails the request still on its way as a network error, and says so
-  // before it says anything about leaving, so at this moment the two cannot be told apart. The box is therefore taken
-  // back if the page turns out to be leaving: beforeunload follows at once (pagehide covers Safari on iOS, which has no
-  // beforeunload). A page kept in the back/forward cache then comes back with its results, not with the box.
-  document.body.addEventListener("htmx:sendError", () => {
-    const undo = showError("Could not reach the server.");
-    window.addEventListener("beforeunload", undo, { once: true });
-    window.addEventListener("pagehide", undo, { once: true });
+  // before it says anything about leaving, so at that moment the two cannot be told apart. The box is therefore taken
+  // back when the page really is left (pagehide; beforeunload also fires for a navigation that never happens). A page
+  // kept in the back/forward cache then comes back with the box's words in the field and older results, so on the way
+  // back the search is run again.
+  let again = false;
+  window.addEventListener("pagehide", () => { if (takeBack?.()) again = true; }, true);
+  window.addEventListener("pageshow", (event) => {
+    if (!again || !event.persisted) return;
+    again = false;
+    window.htmx.trigger(field(), "submit-search");
   });
   document.addEventListener("click", (event) => {
     if (event.target instanceof Element && event.target.closest("[data-retry]")) window.htmx.trigger(field(), "submit-search");

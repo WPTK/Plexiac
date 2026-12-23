@@ -656,3 +656,112 @@ def test_there_are_no_console_errors_on_start_results_and_the_sheet(page_wide, a
     page.get_by_role("link", name="Filter").click()
     expect(page.locator("#filter-sheet")).to_be_visible()
     page.keyboard.press("Escape")
+
+
+# ---- a request that fails on the network ---------------------------------------------------------------------------
+
+UNREACHABLE = "Could not reach the server."
+
+
+def leave_and_restore(page, *events: str) -> None:
+    """The events a browser fires around the back/forward cache, sent by hand: not every engine here keeps the page."""
+    for name in events:
+        page.evaluate("(n) => window.dispatchEvent(new PageTransitionEvent(n, { persisted: true }))", name)
+
+
+def cut(page, text: str) -> str:
+    """Make the search for `text` fail on the network; returns the pattern, to unroute it."""
+    pattern = re.compile(rf"/search\?.*q={text}(&|$)")
+    page.route(pattern, lambda route: route.abort())
+    return pattern
+
+
+def answer(page, text: str, html: str) -> None:
+    """The search for `text` is answered with `html` in place of the results."""
+    page.route(re.compile(rf"/search\?.*q={text}(&|$)"), lambda route: route.fulfill(content_type="text/html", body=html))
+
+
+def only_network_errors(page) -> None:
+    """What the browser and htmx log for a request cut on purpose; anything else still fails the test."""
+    page.guard.problems[:] = [p for p in page.guard.problems
+                              if not any(s in p for s in ("htmx:sendError", "Failed to load resource", "access control checks"))]
+
+
+def search_page(page, app_url: str) -> None:
+    tiny_frames(page)
+    page.goto(app_url + "/search?q=harbor")
+    wait_wall(page)
+
+
+def test_a_network_failure_says_so_and_try_again_works(page_wide, app_url):
+    page = page_wide
+    search_page(page, app_url)
+    pattern = cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    expect(page.locator("#wall")).to_be_hidden()
+    page.unroute(pattern)
+    page.get_by_role("button", name="Try again").click()
+    at_query(page, "glove")
+    expect(page.locator("#results [role=alert]")).to_have_count(0)
+    only_network_errors(page)
+
+
+def test_a_navigation_that_only_starts_leaves_the_error_up(page_wide, app_url):
+    """beforeunload is not leaving: a navigation can be cancelled, or answered with no page."""
+    page = page_wide
+    search_page(page, app_url)
+    cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    page.evaluate("window.dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    only_network_errors(page)
+
+
+def test_a_page_restored_after_a_failed_search_runs_it_again(page_wide, app_url):
+    """The box says one thing and the results another once the error is taken back, so the search is run again."""
+    page = page_wide
+    search_page(page, app_url)
+    pattern = cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    page.unroute(pattern)
+    leave_and_restore(page, "pagehide", "pageshow")
+    at_query(page, "glove")
+    expect(page.locator("#results [role=alert]")).to_have_count(0)
+    only_network_errors(page)
+
+
+def test_taking_the_error_back_keeps_the_servers_own_error(page_wide, app_url):
+    page = page_wide
+    search_page(page, app_url)
+    answer(page, "kidding", '<div class="empty" role="alert"><p class="none">The server says no</p></div>')
+    page.locator("#q").fill("kidding")
+    expect(page.locator("#results [role=alert]")).to_contain_text("The server says no")
+    cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]:visible")).to_contain_text(UNREACHABLE)
+    leave_and_restore(page, "pagehide")
+    expect(page.locator("#results [role=alert]:visible")).to_contain_text("The server says no")
+    only_network_errors(page)
+
+
+def test_the_warming_poll_does_not_overwrite_the_error_and_resumes_when_it_is_taken_back(page_wide, app_url):
+    page = page_wide
+    search_page(page, app_url)
+    answer(page, "kidding", '<div class="empty" role="status" hx-get="/search?q=the" hx-trigger="load delay:2s" '
+                            'hx-target="#results"><p class="none">Starting the search</p></div>')
+    polls: list[str] = []
+    page.on("request", lambda r: polls.append(r.url) if r.url.endswith("/search?q=the") else None)
+    page.locator("#q").fill("kidding")
+    expect(page.get_by_text("Starting the search")).to_be_visible()
+    cut(page, "glove")
+    page.locator("#q").fill("glove")
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    page.wait_for_timeout(2500)                      # past the poll's delay
+    assert polls == []
+    expect(page.locator("#results [role=alert]")).to_contain_text(UNREACHABLE)
+    leave_and_restore(page, "pagehide")              # taken back, not restored: the poll is all that can run
+    wait_for_items(page, polls)
+    only_network_errors(page)
