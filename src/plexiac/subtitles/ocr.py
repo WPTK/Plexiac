@@ -277,4 +277,4 @@ async def read_pictures(deps: Any, path: Path, track: dict, opts: Any) -> bytes:
             return await read_track(path, int(track["index"]), opts, ffmpeg=ffmpeg, tesseract=tesseract,
                                     render=render_frames, recognise=run_tesseract)     # looked up now, for the tests
 
-    return await opts.room.beside(OCR_MB, read)
+    return await opts.beside(OCR_MB, read)

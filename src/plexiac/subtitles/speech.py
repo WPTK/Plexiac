@@ -25,7 +25,7 @@ from plexiac.media.chains import input_threads, output_threads
 from plexiac.media.runner import communicate_tail, ffmpeg_argv, spawn_low_priority
 
 if TYPE_CHECKING:       # the table in crawler/readers.py imports this module, so this one cannot import it back
-    from plexiac.crawler.readers import ReadOpts
+    from plexiac.crawler.readers import ReadNow, ReadOpts
 
 PROGRAM = "/usr/local/bin/whisper-cli"
 MODEL = "/opt/models/ggml-base.en-q5_1.bin"
@@ -140,32 +140,34 @@ async def transcribe(path: Path, audio_index: int, opts: ReadOpts, *, run: Run =
         raise SpeechError("ffmpeg was not found on PATH")
     left = opts.timeout_s
 
-    async def child(weight_mb: int, argv: list[str], stdin: bytes | None) -> tuple[int, bytes, bytes]:
+    async def child(weight_mb: int, command: Callable[[ReadNow], list[str]],
+                    stdin: bytes | None) -> tuple[int, bytes, bytes]:
         nonlocal left
 
         async def once() -> tuple[tuple[int, bytes, bytes], float]:
             if left <= 0:
                 raise TimeoutError("speech reading took too long")
+            argv = command(opts.now())      # the pace of the moment it starts, after any wait
             began = time.monotonic()
             return await run(argv, stdin, left), time.monotonic() - began
 
-        result, took = await opts.room.beside(weight_mb, once)
+        result, took = await opts.beside(weight_mb, once)
         left -= took
         return result
 
     cues: list[tuple[int, int, str]] = []
     start = 0
     while True:
-        now = opts.now()
-        code, pcm, err = await child(AUDIO_MB, audio_command(ffmpeg, path, audio_index, start, now.readrate), None)
+        code, pcm, err = await child(
+            AUDIO_MB, lambda now, start=start: audio_command(ffmpeg, path, audio_index, start, now.readrate), None)
         if code != 0:
             raise SpeechError(f"ffmpeg exited with {code}: {_tail(err, path)}")
         samples = len(pcm) // 2
         if samples == 0:
             break
-        argv, wav = speech_command(now.threads), wav_of(pcm)
+        wav = wav_of(pcm)
         del pcm
-        code, out, err = await child(SPEECH_MB, argv, wav)
+        code, out, err = await child(SPEECH_MB, lambda now: speech_command(now.threads), wav)
         del wav
         if code != 0:
             raise SpeechError(f"the speech program exited with {code}: {_tail(err, path)}")

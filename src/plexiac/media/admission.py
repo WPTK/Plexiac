@@ -203,6 +203,10 @@ class Admission:
     def waiting(self) -> int:
         return len(self._line)
 
+    def background_waits(self) -> bool:
+        """True while background work (`beside`) waits to be lent memory."""
+        return bool(self._borrowers)
+
     def _fits(self, w: _Waiter, freed_mb: int = 0) -> bool:
         reserve = SMALL_JOB_MB if w.weight <= SMALL_JOB_MB and not self.whole_budget else 0
         return self.running < self.max_jobs and self.used_mb - freed_mb + w.weight <= self.budget_mb + reserve

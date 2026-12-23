@@ -130,7 +130,7 @@ async def test_the_flags_come_from_the_experiment_and_the_voice_filter_is_always
 
 
 async def test_the_pace_is_asked_again_before_every_piece():
-    pace = iter([ReadNow(None, 2), ReadNow(3.0, 1), ReadNow(3.0, 1)])
+    pace = iter([ReadNow(None, 2)] * 2 + [ReadNow(3.0, 1)] * 4)      # asked as each of the two programs starts
     fake = Fake([600, 600, 10], ["", "", ""])
     await go(fake, opts=opts(live=lambda: next(pace)))
     threads = [c[0][c[0].index("-t") + 1] for c in fake.of("program")]
