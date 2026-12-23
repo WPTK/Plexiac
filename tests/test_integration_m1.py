@@ -94,6 +94,16 @@ async def until_idle(crawler: Crawler) -> None:
             await asyncio.sleep(0.02)
 
 
+async def settle_search(app) -> None:
+    """Make the searcher current with what the crawl indexed. The warm-up runs beside the crawl and may have loaded part
+    of it, and a search after a change answers from the loaded table while the new one is built in the background."""
+    assert await asyncio.to_thread(app.state.search_ready.wait, 10)
+    searcher = app.state.searcher
+    await asyncio.to_thread(searcher.warm)          # sees the finished index and starts whatever reload it needs
+    assert await asyncio.to_thread(searcher.wait_reload, 10)
+    assert await asyncio.to_thread(searcher.wait_speller, 10)
+
+
 async def test_sync_crawl_search(cfg):
     server = FakeServer()
     make_client = lambda: PlexClient("http://plex.test", "token", "client", transport=httpx.MockTransport(server))  # noqa: E731
@@ -115,6 +125,7 @@ async def test_sync_crawl_search(cfg):
     app = create_app(cfg, crawler=crawler, client_factory=make_client)
     async with app.router.lifespan_context(app):
         await until_idle(crawler)
+        await settle_search(app)
         transport = httpx.ASGITransport(app=app)
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as api:
             async def search(q: str, *filters: tuple[str, str], **params) -> dict:

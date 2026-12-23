@@ -21,7 +21,7 @@ from plexiac.plex.client import PlexClient
 from plexiac.plex.sync import sync_library
 from plexiac.web.app import create_app
 from test_index_support import add_item, add_library, index, say
-from test_integration_m1 import FakeServer, until_idle
+from test_integration_m1 import FakeServer, settle_search, until_idle
 
 # The states an item can be in (the schema's own list is checked below, so a new one fails this file).
 SUB_STATES = ("pending", "indexed", "none", "bitmap", "captions", "foreign", "failed")
@@ -103,6 +103,7 @@ async def test_rebuild_keeps_search_results_and_saved_pictures(tmp_path, monkeyp
     app = create_app(cfg, crawler=crawler, client_factory=make_client)
     async with app.router.lifespan_context(app):
         await until_idle(crawler)
+        await settle_search(app)          # the order of hits follows the loaded table's lengths
         before = await _search_all(app)
     assert all(before[q] for q in _queries()) and len(before["ships"]) == 3
 
@@ -132,6 +133,7 @@ async def test_rebuild_keeps_search_results_and_saved_pictures(tmp_path, monkeyp
     app2 = create_app(cfg, crawler=crawler2, client_factory=make_client)
     async with app2.router.lifespan_context(app2):
         await until_idle(crawler2)
+        await settle_search(app2)
         assert await _search_all(app2) == before
     assert tuple(con.execute("SELECT * FROM saved").fetchone()) == saved_row
     assert (cfg.saved_dir / row["path"]).read_bytes() == file_bytes

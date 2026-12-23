@@ -75,7 +75,8 @@ class Wire:
 
     def _fail(self, request) -> None:
         self.live.discard(request.url)
-        if "ERR_ABORTED" not in (request.failure or "") and "/api/frame" in request.url:
+        cancelled = ("ERR_ABORTED", "Load request cancelled")        # Chromium's words and WebKit's
+        if not any(c in (request.failure or "") for c in cancelled) and "/api/frame" in request.url:
             self.failed.append(f"{request.url}: {request.failure}")
 
     def _response(self, response) -> None:

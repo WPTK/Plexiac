@@ -5,7 +5,8 @@
 <div class="hit"><a class="go" href="{{ url('/saved/' ~ e.id) }}"><span class="pic">{% if e.thumb_url %}<span class="fit"><img src="{{ url(e.thumb_url) }}" alt="{{ e.alt }}" width="320" height="180" loading="lazy" decoding="async">{% if e.moving %}<span class="kind">GIF</span>{% endif %}</span>{% else %}<span class="vh">{{ e.alt }}</span>{% if e.moving %}<span class="kind">GIF</span>{% endif %}{% endif %}</span></a></div>
 {%- endmacro %}
 
-{% block css %}<link rel="stylesheet" href="{{ static('css/saved.css') }}">{% endblock %}
+{# same-origin: a piece's back arrow may then read that it was opened from here (static/js/saved.js) #}
+{% block css %}<meta name="referrer" content="same-origin"><link rel="stylesheet" href="{{ static('css/saved.css') }}">{% endblock %}
 {% block body_class %}p-saved{% endblock %}
 {% block bar %}{{ page_bar("Saved", url("/")) }}{% endblock %}
 {% block main %}
