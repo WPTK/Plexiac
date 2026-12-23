@@ -286,6 +286,14 @@ def test_still_indexing_notice_agrees_with_waiting_jobs(fake, tmp_path):
     assert ("GET", "/") in fake.paths
 
 
+def test_jobs_of_a_switched_off_reader_are_not_counted_as_waiting():
+    lanes = {"api": {"pending": 1, "running": 1, "done": 5, "failed": 0}, "ocr": {"pending": 7, "running": 0, "done": 0, "failed": 0},
+             "speech": {"pending": 2, "running": 0, "done": 0, "failed": 0}}
+    status = {"crawler": {"lanes": lanes, "readers": {"ocr": False, "captions": False, "speech": True}}}
+    assert rm.Gate._waiting(status) == 4                   # the api lane and the speech lane, whose switch is on
+    assert rm.Gate._waiting({"crawler": {"lanes": lanes}}) == 11      # an older server has no `readers`: every lane counts
+
+
 def test_the_old_fault_is_named(fake, tmp_path):
     """Finished jobs counted as waiting: the page says "4 of 8" long after the crawl ended."""
     fake.waiting, fake.page_pending = 0, 9
@@ -957,7 +965,7 @@ def test_end_to_end_on_demo_data(tmp_path, monkeypatch):
         _jobs(data / "plexiac.db", ["done", "done"])      # the crawl finished
         finished = _gate_on(port, tmp_path / "out2")
         # the old fault: the page counts every job, finished or not, as waiting
-        monkeypatch.setattr(pages_search, "WAITING", "FROM job ")
+        monkeypatch.setattr(pages_search, "waiting_to_read", lambda con: con.execute("SELECT COUNT(*) FROM job").fetchone()[0])
         faulty = _gate_on(port, tmp_path / "out3", NOTICE_ONLY_CAPS)
         monkeypatch.undo()
     finally:

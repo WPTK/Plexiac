@@ -12,6 +12,7 @@ from playwright.sync_api import expect
 
 from plexiac.web import pages_search
 
+from .conftest import wait_for_items
 from .search_support import MAX_FRAMES_AT_ONCE, Held, Wire, blobs_shown, tiny_frames, wait_wall, wall_app_url  # noqa: F401  (wall_app_url is a fixture)
 
 pytestmark = pytest.mark.browser
@@ -44,10 +45,16 @@ def at_query(page, text: str | None) -> None:
 
 def press_enter(page) -> None:
     """Enter, then wait until the answer to that submit (a request without `prefix`) has arrived and been swapped in."""
-    with page.expect_response(lambda r: "/search?" in r.url and "prefix=1" not in r.url and r.request.method == "GET"):
-        page.keyboard.press("Enter")
-    # The response arriving is not the swap: the page writes its history entry when it swaps the answer in, a
-    # moment later on a busy machine. The address carrying what the box holds is the proof that it has.
+    page.evaluate("""() => {
+      window.__entered = false;
+      document.body.addEventListener('htmx:afterSettle', (e) => {
+        if (!e.detail.pathInfo.finalRequestPath.includes('prefix=1')) window.__entered = true;
+      });
+    }""")
+    page.keyboard.press("Enter")
+    page.wait_for_function("() => window.__entered")
+    # The page writes its history entry when it swaps the answer in. The address carrying what the box holds is the
+    # proof that it has.
     page.wait_for_function("""() => (document.querySelector('#q').value.trim() || null)
                                     === new URL(location.href).searchParams.get('q')""")
     wait_wall(page)
@@ -254,6 +261,43 @@ def test_emptying_the_box_on_a_results_page_with_no_start_below_lands_on_start(p
     assert hist(page) == start, "the entry was replaced, none added"
     page.go_back()
     at_query(page, "kidding")
+
+
+# What htmx says about its requests, and any error box, told to the console so it is heard from a page that is being left.
+REPORTS = """
+addEventListener('DOMContentLoaded', () => {
+  for (const name of ['sendError', 'sendAbort']) document.body.addEventListener('htmx:' + name, () => console.log('saw ' + name));
+  new MutationObserver(() => { if (document.querySelector('#results [role=alert]')) console.log('saw errorbox'); })
+    .observe(document.body, {childList: true, subtree: true});
+});
+"""
+
+
+def test_back_while_a_search_loads_ends_the_request_and_shows_no_error(page_wide, app_url):
+    """Each search is a history entry in one document and Back loads the page again. The request still in flight must be
+    ended by the page (an abort): left to the browser, WebKit reports it as a failure and the page being left shows
+    "Could not reach the server"."""
+    page = page_wide
+    page.add_init_script(REPORTS)
+    saw: list[str] = []
+    page.on("console", lambda m: saw.append(m.text) if m.text.startswith("saw ") else None)
+    page.goto(app_url + "/")
+    page.locator("#q").click()
+    page.keyboard.type("harbor", delay=20)
+    page.keyboard.press("Enter")
+    at_query(page, "harbor")
+    page.locator("#q").fill("")
+    page.keyboard.type("glove", delay=20)
+    at_query(page, "glove")
+    held: list = []
+    page.route(lambda u: "/search?" in u and "q=glove" in u and "prefix=1" not in u, held.append)   # never answers
+    page.keyboard.press("Enter")
+    wait_for_items(page, held)
+    saw.clear()                                  # typing replaces its own requests; only what Back does counts
+    page.go_back()
+    at_query(page, "harbor")
+    wait_for_items(page, saw)
+    assert saw == ["saw sendAbort"], saw
 
 
 def test_a_new_search_with_the_same_count_is_still_announced(page_wide, app_url):

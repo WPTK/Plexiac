@@ -17,7 +17,7 @@ from fastapi import APIRouter, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
 
-from plexiac.crawler.worker import WAITING
+from plexiac.crawler.worker import waiting_to_read
 from plexiac.index import timing
 from plexiac.index.engine import Stop
 from plexiac.web import api
@@ -125,7 +125,7 @@ def _index_stats(request: Request) -> dict[str, int]:
         "SELECT i.kind, COUNT(*) AS total, SUM(i.indexed_at IS NOT NULL) AS done FROM item i "
         "JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND l.enabled = 1 GROUP BY i.kind").fetchall()
     by = {r["kind"]: (r["total"], r["done"] or 0) for r in rows}
-    pending = con.execute("SELECT COUNT(*) " + WAITING).fetchone()[0]
+    pending = waiting_to_read(con)
     return {"total": sum(t for t, _ in by.values()), "indexed": sum(d for _, d in by.values()), "pending": pending}
 
 

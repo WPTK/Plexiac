@@ -31,7 +31,10 @@ docker compose up -d
 Check it came back: `docker compose ps` shows `(healthy)`, and the footer of any page shows the new version.
 
 Back up first (below) before an update you cannot afford to lose; a new version may change the database in a way an
-older version cannot read.
+older version cannot read. The update that adds the three optional ways to read titles (picture subtitles, closed
+captions and speech, under **Settings, More ways to read**) is one of those: on its first start it makes two tables of
+the database again, which takes a moment even on a big library, and it keeps every title, setting and saved picture as
+it was.
 
 To stay on a version until you choose to move, put the full version on the `image:` line in place of `latest`, for
 example `image: ghcr.io/wptk/plexiac:2026.12.20.0123456789ab`. The list of versions, with what changed in each, is on the project's
@@ -46,7 +49,9 @@ example `image: ghcr.io/wptk/plexiac:2026.12.20.0123456789ab`. The list of versi
 If the update changed the database, the old version refuses to start: `docker compose logs --tail 5` shows
 `This data folder was last used by a newer version of Plexiac ...`, and your data stays as it was. Stop it
 again, and either go back to the newer version or restore the backup you took before the update (see "Back up and
-restore").
+restore"). After the update that adds the three optional readers the database is version 4, so going back to an older
+version means restoring the backup taken before that update; the older version will not open the new database, and
+nothing in the new one can be undone in place.
 
 ## Back up and restore
 
@@ -122,6 +127,9 @@ library. **Status** has a **Read all again** button for it, or from the command 
 ```
 docker compose exec plexiac plexiac rebuild-index --yes
 ```
+
+A title that one of the optional readers made text for goes back to that reader, and waits there until its switch is on.
+A title a reader found nothing in is not read again, because it would give the same answer after hours of work.
 
 Without `--yes` the command only says what it would do. It runs while Plexiac is up or down, and in small steps, so
 search and reading carry on meanwhile. If it is stopped half way, run it again and it finishes. It does not write
