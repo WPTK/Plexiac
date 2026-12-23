@@ -57,10 +57,33 @@ def _item_values(row: sqlite3.Row, facets: dict, lib_title: str) -> dict[str, li
 
 # Only the columns `_item_values` and the title sort read: `media` and `sub_detail` are large JSON blobs that the
 # facets never use, and `item` has more columns besides.
+_FROM_SQL = "FROM item i JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND l.enabled = 1 ORDER BY i.id"
 _LOAD_SQL = (
     "SELECT i.id, i.title, i.show_title, i.season, i.episode, i.kind, i.year, i.resolution, i.hdr, i.watched, "
-    "i.sub_source, i.facets, i.n_tokens, l.title AS library_title "
-    "FROM item i JOIN library l ON l.id = i.library_id WHERE i.gone = 0 AND l.enabled = 1 ORDER BY i.id")
+    "i.sub_source, i.facets, i.n_tokens, l.title AS library_title " + _FROM_SQL)
+# The columns above that writing to the index changes (index/store.py and the crawler): see ItemFacets.patched.
+_PATCH_SQL = "SELECT i.id, i.n_tokens, i.sub_source " + _FROM_SQL
+
+
+def _build_facet(name: str, per_row: list[list[str]]) -> _Facet:
+    """One facet from each row's values."""
+    vocab: dict[str, int] = {}
+    entry_row: list[int] = []
+    entry_code: list[int] = []
+    for r, vals in enumerate(per_row):
+        for v in vals:
+            entry_row.append(r)
+            entry_code.append(vocab.setdefault(v, len(vocab)))
+    facet = _Facet(values=list(vocab))
+    facet.rank = np.empty(len(vocab), np.int64)
+    facet.rank[sorted(range(len(vocab)), key=facet.values.__getitem__)] = np.arange(len(vocab))
+    if name in MULTI_VALUED:
+        facet.entry_row = np.asarray(entry_row, np.int64)
+        facet.entry_code = np.asarray(entry_code, np.int64)
+    else:
+        facet.codes = np.full(len(per_row), -1, np.int64)
+        facet.codes[entry_row] = entry_code
+    return facet
 
 
 _MASK_MEMO_MAX = 256
@@ -77,8 +100,8 @@ class ItemFacets:
         self.n_tokens = n_tokens
         self.title_rank = title_rank
         self._facets = facets
-        # Filter masks by (facet, values). This object never changes after load, so a mask never goes stale; a reload
-        # builds a new object and with it a new memo. shortcut: cleared when full, not an LRU; upgrade if hit rate matters.
+        # Filter masks by (facet, values). This object never changes once built, so a mask never goes stale; a reload
+        # or a patch builds a new object and with it a new memo. shortcut: cleared when full, not an LRU; upgrade if hit rate matters.
         self._mask_memo: dict[tuple[str, tuple[str, ...]], np.ndarray] = {}
 
     @classmethod
@@ -90,25 +113,7 @@ class ItemFacets:
             values = _item_values(row, json.loads(row["facets"] or "{}"), row["library_title"])
             for f in FACETS:
                 per_row[f].append(values.get(f, []))
-        facets: dict[str, _Facet] = {}
-        for f in FACETS:
-            vocab: dict[str, int] = {}
-            entry_row: list[int] = []
-            entry_code: list[int] = []
-            for r, vals in enumerate(per_row[f]):
-                for v in vals:
-                    entry_row.append(r)
-                    entry_code.append(vocab.setdefault(v, len(vocab)))
-            facet = _Facet(values=list(vocab))
-            facet.rank = np.empty(len(vocab), np.int64)
-            facet.rank[sorted(range(len(vocab)), key=facet.values.__getitem__)] = np.arange(len(vocab))
-            if f in MULTI_VALUED:
-                facet.entry_row = np.asarray(entry_row, np.int64)
-                facet.entry_code = np.asarray(entry_code, np.int64)
-            else:
-                facet.codes = np.full(n, -1, np.int64)
-                facet.codes[entry_row] = entry_code
-            facets[f] = facet
+        facets = {f: _build_facet(f, per_row[f]) for f in FACETS}
         sort_key = sorted(range(n), key=lambda r: (
             (rows[r]["show_title"] or rows[r]["title"]).casefold(),
             rows[r]["season"] if rows[r]["season"] is not None else -1,
@@ -118,6 +123,19 @@ class ItemFacets:
         title_rank[sort_key] = np.arange(n)
         return cls(np.array([r["id"] for r in rows], np.int64), np.array([r["n_tokens"] for r in rows], np.int64),
                    title_rank, facets)
+
+    def patched(self, con: sqlite3.Connection) -> ItemFacets | None:
+        """A new table that differs from this one in what an index write changes, sharing the rest; this one is left
+        as it is for the searches reading it. None when the rows are no longer the same items (load again)."""
+        cur = con.cursor()
+        cur.row_factory = None
+        rows = cur.execute(_PATCH_SQL).fetchall()
+        ids = np.fromiter((r[0] for r in rows), np.int64, len(rows))
+        if not np.array_equal(ids, self.ids):
+            return None
+        n_tokens = np.fromiter((r[1] for r in rows), np.int64, len(rows))
+        sub_source = _build_facet("sub_source", [[r[2]] if r[2] else [] for r in rows])
+        return ItemFacets(self.ids, n_tokens, self.title_rank, {**self._facets, "sub_source": sub_source})
 
     def __len__(self) -> int:
         return len(self.ids)

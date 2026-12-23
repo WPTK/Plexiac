@@ -605,7 +605,6 @@ class Crawler:
                     con.execute("UPDATE item SET sub_state = 'none', sub_source = NULL WHERE id = ?", (item_id,))
                 con.execute("UPDATE job SET state = 'done', last_error = NULL, updated_at = ? WHERE item_id = ?",
                             (int(time.time()), item_id))
-                settings.bump_generation(con)
             return True
         finally:
             con.close()

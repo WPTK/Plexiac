@@ -56,7 +56,7 @@ BUDGETS: list[dict[str, Any]] = [
 # ---- the only requests this script may send ------------------------------------------------------------------------
 ALLOWED_GET = [re.compile(p) for p in (
     r"/healthz", r"/api/version", r"/api/status", r"/api/setup", r"/api/libraries", r"/api/coverage", r"/api/search",
-    r"/api/items/[0-9]{1,12}", r"/api/items/[0-9]{1,12}/cues", r"/api/frame", r"/api/cache", r"/api/media/limits",
+    r"/api/items/[0-9]{1,12}", r"/api/items/[0-9]{1,12}/cues", r"/api/items/[0-9]{1,12}/crop", r"/api/frame", r"/api/cache", r"/api/media/limits",
     r"/", r"/search", r"/status")]
 ALLOWED_POST = [re.compile(p) for p in (r"/api/meme", r"/api/strip", r"/api/clip")]
 
@@ -65,6 +65,8 @@ MAX_RETRIES_429 = 5
 THUMB_H = 240
 WARM_MAX = 8           # titles that get one warm thumbnail; each takes one of the frame cap, so stills get the rest
 RESERVED_PREVIEWS = 1  # frames the warm thumbnails and the stills leave for the previews, whatever the cap
+SHAPE_TOLERANCE = 0.02  # how far a cropped picture may be from the crop's shape (rounding to even sizes)
+ANAMORPHIC_PIXELS = (1.0, 8 / 9, 10 / 11, 12 / 11, 16 / 15, 16 / 11, 32 / 27, 40 / 33, 4 / 3, 64 / 45)
 MAX_MOMENTS = 4        # the lines of one title tried before a black picture is reported (the first plus three more)
 CLIP_FORMATS = ("gif", "webp", "mp4")
 EXPECTED_STRATA = {"kind": ["movie", "episode"], "resolution": ["SD", "720p", "1080p", "4K"],
@@ -321,6 +323,44 @@ def blank_check(data: bytes) -> tuple[bool | None, str]:
     return (None if state is None else state != "ok"), note
 
 
+_UNCHECKED = "unchecked"      # the header already failed, so the pixels were not looked at
+
+
+def picture_problems(kind: str, body: bytes) -> tuple[dict[str, Any], list[str], str | None]:
+    """(header facts, what is wrong with a picture answer, `classify_frame`'s state or _UNCHECKED)."""
+    info = sniff(body)
+    problems = []
+    if info["fmt"] not in ("jpeg", "png", "webp", "gif"):
+        problems.append("the bytes are not a known picture format")
+    elif not info["w"] or not info["h"]:
+        problems.append("no width and height in the header")
+    elif not info["complete"]:
+        problems.append("the picture is cut short")
+    if kind == "thumb" and info["h"] and info["h"] > THUMB_H:
+        problems.append(f"a {THUMB_H} px thumbnail is {info['h']} px high")
+    if problems:
+        return info, problems, _UNCHECKED
+    state, note = classify_frame(body)
+    if state not in (None, "ok"):
+        problems.append(f"blank or undecodable picture ({note})")
+    return info, problems, state
+
+
+def crop_shape_problem(info: dict[str, Any], size: tuple[Any, Any], resolution: Any) -> str | None:
+    """A cropped picture must have the shape of the crop rectangle. The rectangle is in stored pixels and the picture in
+    square ones, so a source that can be anamorphic (SD, or 1440 wide) may differ by a standard pixel shape."""
+    cw, ch = size
+    if not cw or not ch:
+        return "the crop gave no size"
+    if not info["w"] or not info["h"]:
+        return None                  # reported by picture_problems
+    shapes = ANAMORPHIC_PIXELS if res_class(resolution) == "SD" or cw == 1440 else (1.0,)
+    stretch = (info["w"] / info["h"]) / (cw / ch)
+    if any(abs(stretch / s - 1) <= SHAPE_TOLERANCE for s in shapes):
+        return None
+    return f"the picture ({info['w']}x{info['h']}) does not have the shape of the crop ({cw}x{ch})"
+
+
 # ---- the sample ----------------------------------------------------------------------------------------------------
 
 def choose_sample(pool: list[dict[str, Any]], n: int, seed: int, dims: tuple[str, ...]) -> list[dict[str, Any]]:
@@ -444,6 +484,7 @@ class Gate:
         self.meas: dict[str, float | None] = {}
         self.docker: dict[str, Any] = {}
         self.version: dict[str, Any] = {}
+        self.crawler: dict[str, dict[str, Any]] = {}       # state and rate at the start and the end of the run
 
     # -- plumbing ----------------------------------------------------------------------------------------------------
 
@@ -487,12 +528,14 @@ class Gate:
         if not self.stage_up():
             return self.scorecard(started, reachable=False)
         self.docker_before()
+        self._record_crawler("start")
         self.stage_consistency()
         self.stage_search()
         self.stage_sample()
         self.stage_index_state()
         self.stage_frames()
         self.stage_renders()
+        self._record_crawler("end")
         self.docker_after()
         self.stage_verdicts()
         return self.scorecard(started, reachable=True)
@@ -530,6 +573,11 @@ class Gate:
     def stage_index_state(self) -> None:
         self.run_check("indexing_notice_matches_status", self._notice)
         self.run_check("disabled_libraries_stay_out", self._disabled)
+
+    def _record_crawler(self, when: str) -> None:
+        """What the crawler was doing, because it decides what the timings of this run mean."""
+        crawler = self._status().get("crawler") or {}
+        self.crawler[when] = {"state": crawler.get("state"), "items_per_minute": crawler.get("items_per_minute")}
 
     def _status(self) -> dict[str, Any]:
         s = self.call("status", "GET", "/api/status").json()
@@ -844,30 +892,33 @@ class Gate:
             query["accurate"] = "false"
         else:
             query["accurate"] = "true"
+        # A quick picture does not wait for black-bar detection (an accurate still does), so what was known about the
+        # crop before the request decides what its repeat may answer. Reading it opens the file: see first_picture_s.
+        crop = self._crop(item["item_id"]) if kind != "still" else None
         r1 = self.call(f"frame {kind}", "GET", "/api/frame", query=query)
         rec: dict[str, Any] = {"item_id": item["item_id"], "kind": kind, "resolution": item.get("resolution"),
                                "status": r1.status, "wall_s": round(r1.wall_s, 3), "waits": r1.waits, "problems": []}
+        if crop is not None:
+            rec["crop_before"], rec["crop_read_s"] = crop[:2]
         if r1.status != 200:
             rec["problems"].append(f"status {r1.status}")
             rec["legit_4xx"] = r1.legit if 400 <= r1.status < 500 else False
             return rec, r1, query
-        info = sniff(r1.body)
+        info, problems, state = picture_problems(kind, r1.body)
         rec.update(bytes=len(r1.body), fmt=info["fmt"], w=info["w"], h=info["h"])
-        if info["fmt"] not in ("jpeg", "png", "webp", "gif"):
-            rec["problems"].append("the bytes are not a known picture format")
-        elif not info["w"] or not info["h"]:
-            rec["problems"].append("no width and height in the header")
-        elif not info["complete"]:
-            rec["problems"].append("the picture is cut short")
-        if kind == "thumb" and info["h"] and info["h"] > THUMB_H:
-            rec["problems"].append(f"a {THUMB_H} px thumbnail is {info['h']} px high")
-        if not rec["problems"]:
-            state, note = classify_frame(r1.body)
+        rec["problems"] += problems
+        if state is not _UNCHECKED:
             rec["blank"] = None if state is None else state != "ok"
             rec["state"] = state
-            if rec["blank"]:
-                rec["problems"].append(f"blank or undecodable picture ({note})")
         return rec, r1, query
+
+    def _crop(self, item_id: int) -> tuple[str, float, tuple[Any, Any]]:
+        """(what /api/items/{id}/crop says is known, how long it took, the crop's width and height); "" when it did
+        not say."""
+        r = self.call("crop", "GET", f"/api/items/{item_id}/crop")
+        data = r.json() if r.status == 200 else None
+        data = data or {}
+        return str(data.get("state") or ""), round(r.wall_s, 3), (data.get("width"), data.get("height"))
 
     def _frame_repeat(self, rec: dict[str, Any], r1: Reply, query: dict[str, Any]) -> dict[str, Any]:
         kind = rec["kind"]
@@ -875,7 +926,22 @@ class Gate:
         hit = (r2.headers.get("x-plexiac-cache") or r2.headers.get("x-cache") or "").lower()
         rec["repeat"] = {"status": r2.status, "wall_s": round(r2.wall_s, 3), "same_bytes": r2.body == r1.body,
                          "etag_same": r1.headers.get("etag") == r2.headers.get("etag"), "cache_header": hit or None}
-        rec["problems"] += repeat_problems(r1, r2)
+        # A new ETag is a new picture; different bytes under the same ETag are a fault whatever the crop does.
+        renewed = r2.status == 200 and r1.headers.get("etag") != r2.headers.get("etag")
+        state, _wall, size = self._crop(rec["item_id"]) if renewed and rec.get("crop_before") == "unknown" else ("", 0.0, (None, None))
+        if state == "cropped":
+            # Black bars were found meanwhile, so the repeat is a new, cropped picture: checked like the first one,
+            # and it must now repeat.
+            info, problems, picture = picture_problems(kind, r2.body)
+            if picture == "black" and rec.get("state") == "black":
+                problems = []                # already reported for the first picture
+            shape = crop_shape_problem(info, size, rec.get("resolution"))
+            rec["problems"] += [f"the repeat, cropped: {p}" for p in [*problems, *([shape] if shape else [])]]
+            r3 = self.call(f"frame {kind} repeat", "GET", "/api/frame", query=query)
+            rec["repeat"]["cropped_meanwhile"] = True
+            rec["problems"] += repeat_problems(r2, r3)
+        else:
+            rec["problems"] += repeat_problems(r1, r2)
         return rec
 
     def _warm_thumb(self, item: dict[str, Any], tried: list[int]) -> Reply | None:
@@ -927,7 +993,8 @@ class Gate:
             tried.append(t)
             if first_s is None:
                 if r1.status == 200:
-                    first_s = rec["wall_s"]
+                    # reading the crop opened the file before the picture did: both are the first look
+                    first_s = round(rec["wall_s"] + rec.get("crop_read_s", 0.0), 3)
             elif r1.status == 200:
                 warm_s.append(rec["wall_s"])
             if rec.get("state") != "black":
@@ -1189,6 +1256,7 @@ class Gate:
             "schema": SCHEMA_VERSION, "started_utc": started.isoformat(timespec="seconds"),
             "finished_utc": dt.datetime.now(dt.UTC).isoformat(timespec="seconds"),
             "reachable": reachable, "verdict": "pass" if reachable and not failed else "fail", "check_counts": counts,
+            "crawler": self.crawler,
             "warned": [c["name"] for c in self.checks if c["status"] == "warn"],
             "failed": [f["name"] for f in failed], "instance": self.version,
             "options": {k: v for k, v in dataclasses.asdict(self.o).items() if k not in ("base", "container")},
@@ -1257,6 +1325,9 @@ def markdown(card: dict[str, Any]) -> str:
              f"Requests {card['requests']['sent']}, 429 waits {card['requests']['waits_429']}.", ""]
     if not card["reachable"]:
         lines += ["The instance did not answer.", ""]
+    if card.get("crawler"):
+        lines += ["Crawler: " + "; ".join(f"{when} {c['state']}, {c['items_per_minute']} items per minute"
+                                          for when, c in card["crawler"].items()) + ".", ""]
     bad = [c for c in card["checks"] if c["status"] in ("fail", "warn")]
     lines.append("## Failed and warned checks" if bad else "## Failed and warned checks: none")
     for c in bad:

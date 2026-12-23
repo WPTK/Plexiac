@@ -55,9 +55,9 @@ def _owner_dump(con: sqlite3.Connection) -> dict:
     for table in ("library", "preset", "probe", "cache_entry", "saved", "link_deletes"):
         dump[table] = [tuple(r) for r in con.execute(f"SELECT * FROM {table} ORDER BY 1")]
     dump["meta"] = [tuple(r) for r in con.execute(
-        "SELECT * FROM meta WHERE key NOT IN (?, ?, ?) ORDER BY key",
+        "SELECT * FROM meta WHERE key NOT IN (?, ?, ?, ?) ORDER BY key",
         # the two counters change by design; the started flag is only written down when it was already true
-        (settings.GENERATION_KEY, store.VOCAB_GENERATION_KEY, settings.READING_STARTED_KEY))]
+        (settings.GENERATION_KEY, settings.INDEX_GENERATION_KEY, store.VOCAB_GENERATION_KEY, settings.READING_STARTED_KEY))]
     owner = ("id", "rating_key", "library_id", "kind", "title", "show_title", "season", "episode", "year", "air_date",
              "duration_ms", "added_at", "plex_updated_at", "last_viewed_at", "watched", "facets", "resolution", "hdr",
              "media", "sub_source", "sub_offset_ms", "gone")

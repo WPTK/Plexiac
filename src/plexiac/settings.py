@@ -60,7 +60,8 @@ LINK_KEYS = ("links_endpoint", "links_bucket", "links_key_id", "links_secret", "
 SECRET_KEYS = frozenset({"links_secret"})
 NETWORK_KEYS = ("allowed_hosts", "trusted_proxies", "root_path")
 
-GENERATION_KEY = "item_generation"     # bumped whenever items or the index change; caches watch it
+GENERATION_KEY = "item_generation"     # bumped when item metadata or the library selection changes
+INDEX_GENERATION_KEY = "index_generation"    # bumped when a title is indexed or removed from the index
 READING_STARTED_KEY = "reading_started"   # a meta row, not a setting: set once Start reading or Resume has been pressed
 
 
@@ -208,6 +209,24 @@ def generation(con: sqlite3.Connection) -> int:
     return int(row[0]) if row else 0
 
 
-def bump_generation(con: sqlite3.Connection) -> None:
+def generations(con: sqlite3.Connection) -> tuple[int, int]:
+    """(item generation, index generation), read in one statement."""
+    found = {k: int(v) for k, v in con.execute("SELECT key, value FROM meta WHERE key IN (?, ?)",
+                                               (GENERATION_KEY, INDEX_GENERATION_KEY))}
+    return found.get(GENERATION_KEY, 0), found.get(INDEX_GENERATION_KEY, 0)
+
+
+def _bump(con: sqlite3.Connection, key: str) -> None:
     con.execute("INSERT INTO meta(key, value) VALUES (?, '1') ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1",
-                (GENERATION_KEY,))
+                (key,))
+
+
+def bump_generation(con: sqlite3.Connection) -> None:
+    """Item metadata or the library selection changed: the search facets are loaded again."""
+    _bump(con, GENERATION_KEY)
+
+
+def bump_index_generation(con: sqlite3.Connection) -> None:
+    """A title was indexed or removed from the index: cached matches are dropped and only the columns an index write
+    changes are read again (see index/facets.py)."""
+    _bump(con, INDEX_GENERATION_KEY)

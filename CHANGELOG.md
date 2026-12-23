@@ -65,6 +65,7 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Fixed
 
+- Searching no longer stalls for a second or more while titles are being read.
 - Result cards in one row now end their title row at the same height.
 - Saving a setting now shows its words ("Libraries saved.", "Reading pace saved.", "Languages saved.", "Storage saved."
   or, under More ways to read, "Choices saved.") beside the section's heading, and removing a piece shows "Removed" above the Saved

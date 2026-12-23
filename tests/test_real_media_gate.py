@@ -74,6 +74,11 @@ class Fake:
         self.frame_seen: dict[tuple, int] = {}
         self.frame_first: set[int] = set()
         self.frame_status = 200
+        self.crop_states: list[str] = []   # what /crop says, call by call for each title; the last one stays
+        self.crop_seen: dict[int, int] = {}
+        self.crop_size = (1000, 600)
+        self.cropped_body = make_jpeg(w=300)        # what "cropped" answers from the second time on
+        self.cropped_etag = '"cropped"'
         self.frame_body = make_jpeg()
         self.frame_calls = 0
         self.black_first_n = 0         # the first N spoken lines of every title are black frames
@@ -147,7 +152,7 @@ class Fake:
         if path == "/api/status":
             lanes = {"api": {"pending": self.waiting, "running": 0, "done": self.done_jobs, "failed": 1},
                      "embedded": {"pending": 0, "running": 0, "done": 0, "failed": 0}}
-            return h._json({"crawler": {"state": self.crawler_state, "lanes": lanes}, "search_ready": True, "media_ready": True})
+            return h._json({"crawler": {"state": self.crawler_state, "lanes": lanes, "items_per_minute": 3.5}, "search_ready": True, "media_ready": True})
         if path == "/api/libraries":
             return h._json({"libraries": [
                 {"id": 1, "title": "Films", "kind": "movie", "enabled": True, "items": self.libraries_items, "indexed": 0 if self.building else 6, "path_ok": True},
@@ -164,6 +169,14 @@ class Fake:
             return h._send(200, b"<h1>Search</h1>", "text/html")
         if path == "/api/search":
             return self.search(h, q)
+        if path.startswith("/api/items/") and path.endswith("/crop"):
+            i = int(path.split("/")[3])
+            with self.lock:
+                n = self.crop_seen[i] = self.crop_seen.get(i, 0) + 1
+            states = self.crop_states or ["uncropped"]
+            state = states[min(n, len(states)) - 1]
+            w, ht = self.crop_size if state == "cropped" else (None, None)
+            return h._json({"state": state, "width": w, "height": ht})
         if path.startswith("/api/items/"):
             i = int(path.split("/")[3])
             return h._json({**self.items[i], "library_id": 3 if self.leak and i == 4 else self.items[i]["library_id"]}) \
@@ -210,7 +223,9 @@ class Fake:
         line = (t - (60_000 + item_id * 1000 + 1000)) / 10_000        # which spoken line of the title this moment is
         if self.black_first_n and line < self.black_first_n - 0.5:
             body = make_jpeg(black=True)
-        if repeat and self.frame_mode == "bytes":
+        if repeat and self.frame_mode == "cropped":        # from the second time on: the cropped picture
+            body, headers = self.cropped_body, {"ETag": self.cropped_etag}
+        elif repeat and self.frame_mode == "bytes":
             body = make_jpeg(w=321)
         elif repeat and self.frame_mode == "etag":
             headers = {"ETag": '"changed"'}
@@ -1016,3 +1031,46 @@ def test_legit_4xx_comes_from_the_call_not_from_the_shared_list(fake, tmp_path):
     gate.judge("one", a)
     gate.problems.append({"label": "another thread", "status": 404, "error": "y", "legit": False})
     assert a.legit is True and gate.problems[-1]["legit"] is False
+
+
+@pytest.mark.parametrize(("states", "passes"), [
+    (["unknown", "cropped"], True),        # black bars found between the two requests
+    (["unknown", "uncropped"], False),     # nothing to crop: the picture had no reason to change
+    (["unknown"], False),
+    (["cropped"], False),                  # known before the first request: the rule is unchanged
+    (["uncropped"], False),
+])
+def test_a_thumbnail_may_change_only_when_its_crop_was_found_meanwhile(fake, tmp_path, states, passes):
+    fake.frame_mode, fake.crop_states = "cropped", states
+    _code, card = run(fake, tmp_path, "--max-frames", "1")
+    row = check(card, "frames_repeat_from_cache")
+    assert (row["status"] == "pass") is passes, row
+
+
+def test_the_scorecard_records_what_the_crawler_was_doing(fake, tmp_path):
+    fake.crawler_state = "running"
+    _code, card = run(fake, tmp_path, "--max-frames", "1")
+    assert card["crawler"]["start"] == card["crawler"]["end"] == {"state": "running", "items_per_minute": 3.5}
+
+
+@pytest.mark.parametrize(("body", "words"), [
+    (b"not a picture" * 200, "not a known picture format"),
+    (make_jpeg(w=300)[:-2], "cut short"),
+    (make_jpeg(w=800, h=480), "px high"),
+    (make_jpeg(w=300, black=True), "blank or undecodable"),
+    (make_jpeg(w=240), "does not have the shape of the crop"),
+])
+def test_the_cropped_replacement_gets_the_same_picture_checks(fake, tmp_path, body, words):
+    if "blank" in words and rm.pillow() is None:
+        pytest.skip("Pillow is not installed")
+    fake.frame_mode, fake.crop_states, fake.cropped_body = "cropped", ["unknown", "cropped"], body
+    _code, card = run(fake, tmp_path, "--max-frames", "1")
+    row = check(card, "frames_repeat_from_cache")
+    assert row["status"] == "fail" and any(words in e for e in row["evidence"]), row
+
+
+def test_changed_bytes_under_the_same_etag_fail_even_when_the_crop_was_found(fake, tmp_path):
+    fake.frame_mode, fake.crop_states, fake.cropped_etag = "cropped", ["unknown", "cropped"], '"abc"'
+    _code, card = run(fake, tmp_path, "--max-frames", "1")
+    row = check(card, "frames_repeat_from_cache")
+    assert row["status"] == "fail" and any("different picture" in e for e in row["evidence"]), row

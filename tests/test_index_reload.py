@@ -7,9 +7,10 @@ import threading
 import numpy as np
 import pytest
 
-from plexiac import db
+from plexiac import db, settings
 from plexiac.index import store
 from plexiac.index.facets import ItemFacets
+from plexiac.index.maintenance import rebuild_index
 from plexiac.index.search import Searcher
 from plexiac.index.speller import Speller
 from plexiac.index.sqlite_engine import SqliteTextIndex
@@ -40,7 +41,7 @@ class Rig:
     """A searcher on per-thread read connections, with a controllable clock and an instrumented `ItemFacets.load`."""
 
     def __init__(self, con, path, monkeypatch):
-        self.con, self.now = con, [0.0]
+        self.con, self.path, self.now = con, path, [0.0]
         self.lib = add_library(con)
         self.engine = SqliteTextIndex(con)
         self.readers = ThreadConnections(lambda: db.connect(path, readonly=True))
@@ -78,6 +79,7 @@ class Rig:
     def film(self, title, tokens=0):
         item_id = add_item(self.con, self.lib, title, n_tokens=tokens)
         index(self.con, self.engine, item_id, say("hello world"))
+        settings.bump_generation(self.con)      # as the sync that added the title does
         return item_id
 
     def tick(self):
@@ -451,3 +453,92 @@ def test_an_empty_speller_is_reloaded_on_the_spot_and_close_stops_the_thread(rig
     rig.searcher.close()
     assert not background.is_alive()
 
+
+
+# ---- an index write patches the table instead of loading it again -------------------------------------------------
+
+def read_as(rig, item_id, source, *lines):
+    """What the crawler writes for one title, in one transaction on a connection of its own (another process)."""
+    other = db.connect(rig.path)
+    try:
+        with db.transaction(other):
+            index(other, SqliteTextIndex(other), item_id, say(*lines))
+            other.execute("UPDATE item SET sub_state = 'indexed', sub_source = ? WHERE id = ?", (source, item_id))
+    finally:
+        other.close()
+
+
+def seen(rig, searcher=None):
+    """The answer of a search: (hits in order, facet counts)."""
+    result = (searcher or rig.searcher).search("hello world", {})
+    return [h.item_id for h in result.hits], result.facets
+
+
+def settle(rig):
+    """A search after the refresh interval, then another once any background work is done."""
+    rig.tick()
+    seen(rig)
+    assert rig.searcher.wait_reload(WAIT)
+    return seen(rig)
+
+
+def test_an_index_write_shows_the_new_title_and_its_counts_without_loading_the_table_again(rig):
+    a = rig.film("A")
+    b = add_item(rig.con, rig.lib, "B")          # synced, not read yet
+    assert seen(rig)[0] == [a]
+    old = rig.searcher._facets
+    before = old.n_tokens.copy()
+    read_as(rig, b, "embedded", "hello world " + "and more words " * 20)
+    hits, facets = settle(rig)
+    assert hits == [a, b]                        # the longer text ranks second: its length was read
+    assert facets["sub_source"] == [("embedded", 1)]
+    assert rig.calls == 1
+    assert (hits, facets) == seen(rig, Searcher(rig.con, rig.engine))       # as a fresh load answers
+    assert rig.searcher._facets is not old and np.array_equal(old.n_tokens, before)     # the old table was not touched
+
+
+def test_removing_a_title_from_the_index_is_seen_without_loading_the_table_again(rig):
+    a, b = add_item(rig.con, rig.lib, "A"), add_item(rig.con, rig.lib, "B")
+    read_as(rig, a, "sidecar", "hello world")
+    read_as(rig, b, "plex", "hello world")
+    assert seen(rig)[1]["sub_source"] == [("plex", 1), ("sidecar", 1)]
+    with db.transaction(rig.con):
+        rig.con.execute("UPDATE item SET sub_source = NULL WHERE id = ?", (b,))
+        store.remove_item(rig.con, rig.engine, b)
+    hits, facets = settle(rig)
+    assert hits == [a] and facets["sub_source"] == [("sidecar", 1)]
+    assert rig.calls == 1
+    assert (hits, facets) == seen(rig, Searcher(rig.con, rig.engine))
+
+
+def test_a_rebuild_of_the_index_is_seen_without_loading_the_table_again(rig):
+    a = add_item(rig.con, rig.lib, "A")
+    read_as(rig, a, "sidecar", "hello world")
+    assert seen(rig)[0] == [a]
+    rebuild_index(rig.con)
+    assert settle(rig)[0] == []
+    assert rig.calls == 1
+
+
+@pytest.mark.parametrize("change", ["metadata", "library"])
+def test_a_metadata_or_library_change_loads_the_table_again(rig, change):
+    rig.film("A")
+    seen(rig)
+    with db.transaction(rig.con):
+        if change == "metadata":
+            rig.con.execute("UPDATE item SET year = 1999")
+        else:
+            rig.con.execute("UPDATE library SET title = 'Cinema'")
+        settings.bump_generation(rig.con)
+    facets = settle(rig)[1]
+    assert facets["year" if change == "metadata" else "library"] == [("1999" if change == "metadata" else "Cinema", 1)]
+    assert rig.calls == 2
+
+
+def test_rows_that_are_no_longer_the_same_items_are_loaded_again(rig):
+    a = rig.film("A")
+    seen(rig)
+    b = add_item(rig.con, rig.lib, "B")          # a row nobody announced
+    read_as(rig, b, "plex", "hello world")
+    assert sorted(settle(rig)[0]) == [a, b]
+    assert rig.calls == 2

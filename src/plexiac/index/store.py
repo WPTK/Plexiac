@@ -56,7 +56,7 @@ def index_item(con: sqlite3.Connection, engine: TextIndex, item_id: int, cues: l
         engine.delete(item_id)   # nothing searchable: do not count an empty document in the statistics
     con.execute("UPDATE item SET n_cues = ?, n_tokens = ?, indexed_at = ? WHERE id = ?",
                 (len(cues), n_tokens, int(time.time()), item_id))
-    settings.bump_generation(con)
+    settings.bump_index_generation(con)
 
 
 def changed_lines(con: sqlite3.Connection, item_id: int, *, gap_ms: int) -> list[Cue] | None:
@@ -85,7 +85,7 @@ def remove_item(con: sqlite3.Connection, engine: TextIndex, item_id: int) -> Non
     con.execute("DELETE FROM transcript WHERE item_id = ?", (item_id,))
     engine.delete(item_id)
     con.execute("UPDATE item SET n_cues = 0, n_tokens = 0, indexed_at = NULL WHERE id = ?", (item_id,))
-    settings.bump_generation(con)
+    settings.bump_index_generation(con)
 
 
 def refresh_vocab(con: sqlite3.Connection, engine: TextIndex) -> int:
