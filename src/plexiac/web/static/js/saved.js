@@ -16,6 +16,19 @@ if (new URLSearchParams(location.search).has("deleted")) {
   history.replaceState(history.state, "", clean);
 }
 
+// The arrow on the page of one piece is a link to Saved. When Saved is the entry just behind, going back to it keeps the
+// loads "Show more" added and the place in the list; the link would draw the first load again, from the top.
+// Without the Navigation API, or when the piece was opened from somewhere else, the link is followed.
+if (document.querySelector("[data-saved-item]")) {
+  document.querySelector(".bar a[aria-label=Back]")?.addEventListener("click", (event) => {
+    const nav = window.navigation;
+    const previous = nav?.canGoBack ? nav.entries()[nav.currentEntry.index - 1]?.url : null;
+    if (!previous || new URL(previous).pathname !== event.currentTarget.pathname) return;
+    event.preventDefault();
+    history.back();
+  });
+}
+
 // The Remove link is a page (?confirm=1) for browsers without script; with script ui.js opens its sheet instead.
 document.querySelector("a[data-open-sheet]")?.addEventListener("click", (event) => event.preventDefault());
 
