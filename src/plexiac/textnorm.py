@@ -134,6 +134,21 @@ def word_spans(text: str) -> list[tuple[str, int, int]]:
     return out
 
 
+def phrases(text: str, limit: int) -> list[str]:
+    """The first `limit` words of a query, with the characters of one Chinese or Japanese run (nothing between them)
+    kept together as one phrase. Every other word is a phrase of its own."""
+    text = text.translate(_QUOTES)
+    out: list[str] = []
+    end = 0
+    for word, a, b in word_spans(text)[:limit]:
+        if out and unspaced(word) and unspaced(out[-1][-1]) and all(unicodedata.category(c) == "Cf" for c in text[end:a]):
+            out[-1] += " " + word
+        else:
+            out.append(word)
+        end = b
+    return out
+
+
 def utf16_offset(text: str, index: int) -> int:
     """A character index as a count of UTF-16 code units, which is what JavaScript string indexes use."""
     return index if text.isascii() else len(text[:index].encode("utf-16-le")) // 2
@@ -144,18 +159,23 @@ def find_marks(cue_texts: list[str], words: list[str], *, prefix: bool = False,
     """Where the query sits in a run of neighbouring cues: per cue, a list of (start, end) offsets into that cue's text.
 
     A phrase is marked as one stretch per cue it touches (the one that starts in the first cue and ends in the last
-    is preferred); a near match marks each wanted word. Offsets are UTF-16 code units. Cues where nothing could be
+    is preferred); a near match marks each wanted word or phrase (see `phrases`). Offsets are UTF-16 code units. Cues where nothing could be
     placed get an empty list, so a caller can always show the text unmarked."""
     per_cue = [word_spans(t) for t in cue_texts]
     marks: list[list[tuple[int, int]]] = [[] for _ in cue_texts]
     if not words:
         return marks
+    stream = [(k, w, a, b) for k, spans in enumerate(per_cue) for w, a, b in spans]
     if near:
-        wanted = set(words)
-        for k, spans in enumerate(per_cue):
-            marks[k] = [(a, b) for w, a, b in spans if w in wanted]
+        for phrase in set(words):
+            parts = phrase.split(" ")
+            for i in range(len(stream) - len(parts) + 1):
+                run = stream[i:i + len(parts)]
+                if [r[1] for r in run] == parts:
+                    for k, _, a, b in _stretches(run):
+                        marks[k].append((a, b))
+        marks = [_merged(m) for m in marks]
     else:
-        stream = [(k, w, a, b) for k, spans in enumerate(per_cue) for w, a, b in spans]
         n = len(words)
         best = None
         for i in range(len(stream) - n + 1):
@@ -173,6 +193,17 @@ def find_marks(cue_texts: list[str], words: list[str], *, prefix: bool = False,
         for k, _, a, b in ([] if best is None else _stretches(best)):
             marks[k].append((a, b))
     return [[(utf16_offset(t, a), utf16_offset(t, b)) for a, b in m] for t, m in zip(cue_texts, marks, strict=True)]
+
+
+def _merged(marks: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """The marks in order, with those that overlap made one (two phrases can share characters)."""
+    out: list[tuple[int, int]] = []
+    for a, b in sorted(marks):
+        if out and a < out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
 
 
 def _stretches(run: list[tuple[int, str, int, int]]) -> list[tuple[int, str, int, int]]:

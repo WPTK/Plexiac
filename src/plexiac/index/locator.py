@@ -83,35 +83,29 @@ def locate(con: sqlite3.Connection, item_id: int, words: list[str], *, prefix: b
 
 
 def _near_windows(norm: str, words: list[str], distance: int) -> Iterator[tuple[int, int]]:
-    """The (first character, last character) of each near window in a normalised transcript, in order. Only the query
-    words and GAP tokens are visited (one regex scan), and windows are produced as they are found, so a caller that
-    needs just one stops reading there."""
-    wanted = set(words)       # a repeated query word is needed only once, as in the engine's NEAR query
-    pattern = re.compile(" (" + "|".join(map(re.escape, sorted(wanted))) + "|" + re.escape(textnorm.GAP) + ")(?= )")
-    max_tokens = distance + 2               # the near rule, FTS5's NEAR: first to last word at most distance + 2 tokens
-    hits: list[tuple[int, str, int]] = []   # in the current scene: (token index, word, first character) of each hit
-    have: dict[str, int] = {}
-    left = 0
+    """The (first character, last character) of each near window in a normalised transcript, in order. A wanted word
+    may be a phrase of several. Only the wanted ones and GAP tokens are visited (one regex scan), and windows are
+    produced as they are found, so a caller that needs just one stops reading there."""
+    wanted = sorted(set(words), key=len, reverse=True)  # a repeated one is needed only once, as in the engine's query
+    length = {w: w.count(" ") + 1 for w in wanted}
+    # the longest that starts at a place is found; the shorter ones starting there are its beginnings
+    also = {w: [v for v in wanted if (w + " ").startswith(v + " ")] for w in wanted}
+    pattern = re.compile(" (?=(" + "|".join(map(re.escape, [*wanted, textnorm.GAP])) + ") )")
+    last: dict[str, tuple[int, int, int]] = {}   # in the current scene: word -> (token index, first and last character)
     token, counted = -1, 0                  # index of the token at `counted`, kept by counting the spaces before it
     for m in pattern.finditer(norm):
         token += norm.count(" ", counted, m.start() + 1)
         counted = m.start() + 1
-        word = m.group(1)
-        if word == textnorm.GAP:
-            hits, have, left = [], {}, 0     # a window never spans a scene gap
+        if m.group(1) == textnorm.GAP:
+            last = {}                        # a window never spans a scene gap
             continue
-        hits.append((token, word, counted))
-        have[word] = have.get(word, 0) + 1
-        while len(have) == len(wanted):
-            while have[hits[left][1]] > 1:       # drop a repeat at the left edge so the window is the tightest
-                have[hits[left][1]] -= 1
-                left += 1
-            if token - hits[left][0] + 1 <= max_tokens:
-                yield hits[left][2], counted + len(word) - 1
-                have, left = {}, len(hits)       # the next window starts after this one
+        for word in also[m.group(1)]:
+            last[word] = (token, counted, counted + len(word) - 1)
+            # FTS5's NEAR rule: from the end of each to the start of the latest, at most `distance` tokens between
+            if len(last) == len(wanted) and all(token - (at + length[w]) <= distance for w, (at, _, _) in last.items()):
+                yield min(v[1] for v in last.values()), max(v[2] for v in last.values())
+                last = {}                    # the next window starts after this one
                 break
-            del have[hits[left][1]]
-            left += 1
 
 
 def items_without_near_window(con: sqlite3.Connection, item_ids: list[int], words: list[str], distance: int,

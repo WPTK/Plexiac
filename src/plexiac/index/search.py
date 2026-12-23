@@ -315,7 +315,7 @@ class Searcher:
                 if epoch != self._epoch:
                     return
                 for exact in (False, True):         # a found word is answered the same with or without `exact`
-                    self._pinned[((term,), False, near_distance, vocab_gen, exact)] = match
+                    self._pinned[((term,), (term,), False, near_distance, vocab_gen, exact)] = match
 
     def _cached(self, key: tuple, compute: Callable[[], _Match]) -> _Match:
         """The cached match for `key`, or a new one. A match is kept only when the cache was not dropped and the
@@ -359,15 +359,15 @@ class Searcher:
                 self._speller_wake.set()
             return self._speller
 
-    def _resolve(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False,
+    def _resolve(self, words: list[str], units: list[str], prefix: bool, near_distance: int, exact: bool = False,
                  stop: Stop | None = None) -> _Match:
         """Exact, then corrected (unless `exact`), then near. The outcome is cached whole, so a repeat costs no
         engine call."""
         # The vocabulary generation is part of the key: a "no correction found" outcome must not outlive a refresh.
-        key = (tuple(words), prefix, near_distance, vocab_generation(self.con), exact)
-        return self._cached(key, lambda: self._match(words, prefix, near_distance, exact, stop))
+        key = (tuple(words), tuple(units), prefix, near_distance, vocab_generation(self.con), exact)
+        return self._cached(key, lambda: self._match(words, units, prefix, near_distance, exact, stop))
 
-    def _match(self, words: list[str], prefix: bool, near_distance: int, exact: bool = False,
+    def _match(self, words: list[str], units: list[str], prefix: bool, near_distance: int, exact: bool = False,
                stop: Stop | None = None) -> _Match:
         ids, counts = self.engine.match_phrase(words, prefix)
         if len(ids):
@@ -387,9 +387,9 @@ class Searcher:
                 ids, counts = self.engine.match_phrase(fixed, False)
                 if len(ids):
                     return _Match("corrected", fixed, ids, counts, False)
-        # a Chinese or Japanese word is one character each, so "the characters, somewhere near" is no match at all
-        if len(words) >= 2 and not any(map(textnorm.unspaced, words)):
-            return self._near(words, near_distance, stop)
+        # a Chinese or Japanese word is one character each, so its run stays a phrase: near is between runs and words
+        if len(units) >= 2:
+            return self._near(units, near_distance, stop)
         return _NO_MATCH
 
     def _near(self, words: list[str], near_distance: int, stop: Stop | None) -> _Match:
@@ -403,7 +403,7 @@ class Searcher:
             return _NO_MATCH if complete else replace(_NO_MATCH, incomplete=True)
         return self._cached(("near", tuple(words), near_distance), compute)
 
-    def _match_rows(self, facets: ItemFacets, words: list[str], prefix: bool, exact: bool,
+    def _match_rows(self, facets: ItemFacets, words: list[str], units: list[str], prefix: bool, exact: bool,
                     stop: Stop | None = None) -> tuple[_Match, np.ndarray, np.ndarray, np.ndarray]:
         """What the words matched, as arrays over the facet rows: (match, matched mask, relevance score for a near
         match, engine phrase count for an exact or corrected one). With no words every row is matched."""
@@ -412,7 +412,7 @@ class Searcher:
         occurrences = np.zeros(n, np.int64)
         if not words:
             return _NO_MATCH, np.ones(n, bool), score, occurrences
-        match = self._resolve(words, prefix, settings.get(self.con, "near_distance"), exact, stop)
+        match = self._resolve(words, units, prefix, settings.get(self.con, "near_distance"), exact, stop)
         rows = facets.rows(match.ids)
         known = rows >= 0
         rows = rows[known]
@@ -428,6 +428,10 @@ class Searcher:
         words = textnorm.words(cap_query(text))
         return words[:MAX_QUERY_WORDS]
 
+    def _units(self, text: str) -> list[str]:
+        """The same words as `_words`, as the phrases a near match keeps whole."""
+        return textnorm.phrases(cap_query(text), MAX_QUERY_WORDS)
+
     def title_counts(self, text: str, filters: dict[str, list[str]], *, prefix: bool = False,
                      exact: bool = False, stop: Stop | None = None) -> dict:
         """What the filter sheet lists: every title (a show, or a film with its year) that has a matching line, with
@@ -436,7 +440,8 @@ class Searcher:
         {"unit": "lines" | "titles", "titles": [{"value", "kind", "lines"}, ...], "totals": {"all", "movie", "episode"},
         "incomplete": the near search was cut short, so titles may be missing}."""
         facets = self._refresh()
-        match, matched, _score, occurrences = self._match_rows(facets, self._words(text), prefix, exact, stop)
+        match, matched, _score, occurrences = self._match_rows(facets, self._words(text), self._units(text), prefix,
+                                                             exact, stop)
         others = facets.mask({k: v for k, v in filters.items() if k not in ("title", "kind")})
         if others is not None:
             matched = matched & others
@@ -464,7 +469,7 @@ class Searcher:
         if not words:
             return out
         near_distance = settings.get(self.con, "near_distance")
-        match = self._resolve(words, prefix, near_distance, exact, stop)
+        match = self._resolve(words, self._units(text), prefix, near_distance, exact, stop)
         if match.mode == "none":
             return {**out, "incomplete": match.incomplete}
         max_span = settings.get(self.con, "max_cue_span")
@@ -494,7 +499,7 @@ class Searcher:
 
 
         # match
-        match, matched, score, occurrences = self._match_rows(facets, words, prefix, exact, stop)
+        match, matched, score, occurrences = self._match_rows(facets, words, self._units(text), prefix, exact, stop)
         t_match = time.perf_counter()
 
         # rank

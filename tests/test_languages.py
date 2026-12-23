@@ -2,20 +2,22 @@
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import random
 import threading
+import time
 import unicodedata
 
 import httpx
 import pytest
 
 from plexiac import settings, textnorm
-from plexiac.index import store
+from plexiac.index import locator, maintenance, sqlite_engine, store
 from plexiac.index.search import Searcher
 from plexiac.index.speller import Speller
 from plexiac.index.sqlite_engine import SqliteTextIndex
-from plexiac.models import SubtitleTrack
+from plexiac.models import Cue, SubtitleTrack
 from plexiac.plex.sync import sync_library
 from plexiac.subtitles.select import choose_track
 from test_index_support import add_item, add_library, index, say
@@ -271,3 +273,102 @@ def test_decomposed_korean_is_the_same_word():
     text = unicodedata.normalize("NFD", "안녕하세요 여러분")
     assert textnorm.norm_text(text) == "안녕하세요 여러분"
     assert [text[a:b] for _, a, b in textnorm.word_spans(text)] == text.split()
+
+
+def stale(con, engine, item, norm):
+    """Leave a title as the last release indexed it."""
+    con.execute("UPDATE transcript SET norm = ? WHERE item_id = ?", (norm, item))
+    engine.replace(item, norm)
+    con.execute("DELETE FROM meta WHERE key = 'norm_version'")
+
+
+def test_the_upgrade_only_locks_the_database_for_titles_that_differ(con, monkeypatch):
+    engine = SqliteTextIndex(con)
+    lib = add_library(con)
+    for n in range(4):
+        index(con, engine, add_item(con, lib, f"Film {n}"), say("Zoë is here"))
+    for n in range(2):
+        item = add_item(con, lib, f"Old {n}")
+        index(con, engine, item, say("Søren is here"))
+        stale(con, engine, item, " sren is here ")
+    # sleeps between titles happen with no transaction open, so another writer gets in
+    turns = []
+    monkeypatch.setattr(maintenance, "HOLD_S", 0.0, raising=False)
+    monkeypatch.setattr(time, "sleep", lambda s: turns.append((s, con.in_transaction)))
+    statements = []
+    con.set_trace_callback(statements.append)
+    assert maintenance.renormalise(con, engine=engine) == 2
+    con.set_trace_callback(None)
+    assert statements.count("BEGIN IMMEDIATE") == 4          # two titles, the word list, the version
+    assert len(turns) == 2 and all(s >= 0.1 and not held for s, held in turns)
+
+
+def test_a_stopped_upgrade_still_refreshes_the_word_list_when_it_finishes(con):
+    engine = SqliteTextIndex(con)
+    lib = add_library(con)
+    first = add_item(con, lib, "First")
+    index(con, engine, first, say("Søren is here"))
+    index(con, engine, add_item(con, lib, "Second"), say("Zoë is here"))
+    stale(con, engine, first, " sren is here ")
+    store.refresh_vocab(con, engine)
+    stops = iter([False, True])
+    assert maintenance.renormalise(con, engine=engine, stop=lambda: next(stops)) == 1
+    assert maintenance.renormalise(con, engine=engine) == 0
+    terms = {r[0] for r in con.execute("SELECT term FROM vocab")}
+    assert "soren" in terms and "sren" not in terms
+
+
+@pytest.mark.parametrize(("line", "query", "marked"), [
+    ("東京の古いバス", "東京 バス", ["東京", "バス"]),
+    ("東京の古いバス", "バス、東京", ["東京", "バス"]),
+    ("We take the 東京 night bus", "東京 bus", ["東京", "bus"]),
+])
+def test_separate_japanese_words_are_found_near_each_other(con, line, query, marked):
+    engine = SqliteTextIndex(con)
+    item = add_item(con, add_library(con), "Film")
+    index(con, engine, item, say(line))
+    searcher = Searcher(con, engine)
+    result = searcher.search(query, {})
+    assert result.mode == "near" and [h.item_id for h in result.hits] == [item]
+    assert [line[a:b] for a, b in result.hits[0].best.marks] == marked
+    assert searcher.lines(query, item)["total"] == 1
+
+
+@pytest.mark.parametrize("query", ["北京 天气", "北京天气"])
+def test_the_characters_of_one_word_stay_together_in_a_near_match(con, query):
+    engine = SqliteTextIndex(con)
+    index(con, engine, add_item(con, add_library(con), "Film"), say("北方的京城天气"))
+    assert Searcher(con, engine).search(query, {}).mode == "none"
+
+
+def test_near_phrases_agree_between_the_engine_and_the_stored_lines(con, monkeypatch):
+    monkeypatch.setattr(sqlite_engine, "READ_BATCH", 0)      # every step that settles candidates runs
+    engine = SqliteTextIndex(con)
+    lib = add_library(con)
+    rng = random.Random(7)
+    items = []
+    for n in range(300):
+        item = add_item(con, lib, f"Film {n}")
+        cues = say(*(" ".join(rng.choices("abcx", k=rng.randint(1, 4))) for _ in range(3)))
+        cues[-1] = Cue(cues[-1].seq, cues[-1].start_ms + 60_000, cues[-1].end_ms + 60_000, cues[-1].text)
+        index(con, engine, item, cues)
+        items.append(item)
+    for words in (["a b", "c"], ["a b", "b c"], ["a", "b"], ["a b", "b", "c"], ["a b c", "b"]):
+        for distance in (0, 1, 3, 8):
+            want = {i for i in items if _brute(con, i, words, distance)}
+            assert set(engine.match_near(words, distance)[0].tolist()) == want, (words, distance)
+            assert {i for i in items if locator.locate_near(con, i, words, distance)[0]} == want, (words, distance)
+
+
+def _brute(con, item_id, words, distance):
+    """FTS5's NEAR rule, tried on every choice of one place per phrase inside each scene."""
+    norm = con.execute("SELECT norm FROM transcript WHERE item_id = ?", (item_id,)).fetchone()[0]
+    for scene in norm.split("_"):
+        tokens = scene.split()
+        places = [[(s, len(p)) for p in [w.split()] for s in range(len(tokens)) if tokens[s:s + len(p)] == p]
+                  for w in words]
+        for chosen in itertools.product(*places):
+            last = max(s for s, _ in chosen)
+            if all(last - (s + n) <= distance for s, n in chosen):
+                return True
+    return False

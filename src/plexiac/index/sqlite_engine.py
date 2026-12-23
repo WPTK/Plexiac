@@ -185,6 +185,7 @@ class SqliteTextIndex:
         beside it, only positions tell a match from a non-match."""
         doubtful = set(candidates)
         gap = f'"{textnorm.GAP}"'
+        single = " " not in phrases.replace('" "', "")      # no phrase of several words, which could overlap another
         for k in (distance, *(m - 2 + e for e in SLACK_ORDER if m - 2 + e < distance)):
             if len(doubtful) <= READ_BATCH:
                 break
@@ -193,7 +194,7 @@ class SqliteTextIndex:
             try:
                 if k == distance:      # every candidate is in NEAR(words, k) already: one statement, for the gap
                     doubtful &= self._ids(f"NEAR({phrases} {gap}, {k})")
-                elif k == m - 2:       # the words side by side leave no room for a gap: one statement, no gap test
+                elif k == m - 2 and single:       # the words side by side leave no room for a gap: one statement, no gap test
                     doubtful -= self._ids(f"NEAR({phrases}, {k})")
                 else:
                     doubtful -= self._ids(f"NEAR({phrases}, {k}) NOT NEAR({phrases} {gap}, {k})")

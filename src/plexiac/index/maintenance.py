@@ -26,6 +26,11 @@ CHUNK = 50
 NORM_VERSION = "2"
 NORM_KEY = "norm_version"
 
+# The update pass leaves the write lock free for TURN_S after holding it for HOLD_S in total. A writer waiting for the
+# lock looks again at least every 0.1 s (SQLite's busy handler), so it gets in during that pause.
+HOLD_S = 0.5
+TURN_S = 0.11
+
 
 def renormalise(con: sqlite3.Connection, *, engine: Any = None, stop: Callable[[], bool] = lambda: False) -> int:
     """Index again, from the stored lines, the titles whose words come out differently now. Nothing is fetched or
@@ -40,12 +45,21 @@ def renormalise(con: sqlite3.Connection, *, engine: Any = None, stop: Callable[[
     ids = [r[0] for r in con.execute("SELECT DISTINCT item_id FROM cue WHERE length(text) != length(CAST(text AS BLOB))")]
     gap_ms = int(settings.get(con, "scene_gap_ms"))
     changed = 0
+    held = 0.0
     for item_id in ids:
         if stop():
             return changed
+        # compared without the write lock: most titles come out the same
+        if store.changed_lines(con, item_id, gap_ms=gap_ms) is None:
+            continue
         with transaction(con):
-            changed += store.reindex_if_changed(con, engine, item_id, gap_ms=gap_ms)
-    if changed:
+            locked = time.monotonic()
+            changed += store.reindex_if_changed(con, engine, item_id, gap_ms=gap_ms)      # looks again under the lock
+        held += time.monotonic() - locked
+        if held >= HOLD_S:
+            time.sleep(TURN_S)
+            held = 0.0
+    if ids:      # not `changed`: a stopped run may have left the changes to this one and the word list to do
         store.refresh_vocab(con, engine)
     with transaction(con):
         con.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",

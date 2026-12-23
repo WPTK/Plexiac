@@ -59,13 +59,19 @@ def index_item(con: sqlite3.Connection, engine: TextIndex, item_id: int, cues: l
     settings.bump_generation(con)
 
 
-def reindex_if_changed(con: sqlite3.Connection, engine: TextIndex, item_id: int, *, gap_ms: int) -> bool:
-    """Index the stored lines again when they no longer give the stored words. Runs in the caller's transaction.
-    When the title was read stays as it was."""
+def changed_lines(con: sqlite3.Connection, item_id: int, *, gap_ms: int) -> list[Cue] | None:
+    """The stored lines when they no longer give the stored words, else None. Reads only."""
     stored = con.execute("SELECT norm FROM transcript WHERE item_id = ?", (item_id,)).fetchone()
     cues = [Cue(*r) for r in con.execute("SELECT seq, start_ms, end_ms, text FROM cue WHERE item_id = ? ORDER BY seq",
                                          (item_id,))]
-    if stored is None or _transcript(cues, gap_ms)[0] == stored[0]:
+    return None if stored is None or _transcript(cues, gap_ms)[0] == stored[0] else cues
+
+
+def reindex_if_changed(con: sqlite3.Connection, engine: TextIndex, item_id: int, *, gap_ms: int) -> bool:
+    """Index the stored lines again when they no longer give the stored words. Runs in the caller's transaction.
+    When the title was read stays as it was."""
+    cues = changed_lines(con, item_id, gap_ms=gap_ms)
+    if cues is None:
         return False
     read_at = con.execute("SELECT indexed_at FROM item WHERE id = ?", (item_id,)).fetchone()[0]
     index_item(con, engine, item_id, cues, gap_ms=gap_ms)
