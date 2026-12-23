@@ -55,6 +55,9 @@ plus a "Maintenance" section for upkeep that users do not see.
 ### Fixed
 
 - The Start page no longer says reading is unfinished because titles wait for a reader that is switched off.
+- A search repeated just after items were removed or changed no longer answers from the previous result while the index reloads.
+- The GIF editor no longer replaces "Making GIF" or "Cancelled" with a late length announcement for screen readers.
+- Going Back while a search is still loading no longer flashes "Could not reach the server" in Safari.
 - The server no longer keeps a database connection open for every worker thread it has retired. On a server left
   running, the count of open files and the memory in use grew with every burst of searches.
 - One damaged subtitle file can no longer freeze the whole server. Subtitle files are now read in a separate process

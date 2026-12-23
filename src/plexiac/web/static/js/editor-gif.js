@@ -281,6 +281,7 @@ export function createGif({ root, data, href, state, script, ctx, onChange, onPr
     const number = ++run;
     show("making");
     showPicture();
+    clearTimeout(lengthTimer);                         // a length still waiting to be said must not replace these words
     announce("Making GIF");
     try {
       const blob = await fetchBlob(href(request.path), { method: "POST", body: request.body, key: "clip" });
