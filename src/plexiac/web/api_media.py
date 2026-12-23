@@ -136,6 +136,10 @@ class StripIn(BaseModel):
     width: int = Field(720, ge=240, le=1440)
 
 
+class CropIn(BaseModel):
+    mode: Literal["never", "detect"]
+
+
 class ClipIn(BaseModel):
     item: int = Field(ge=1, le=MAX_INT)
     start: int = Field(ge=0, le=MAX_INT)
@@ -845,6 +849,23 @@ async def item_media(request: Request, item_id: Whole) -> Response:
         f = await probe.facts(_ctx(request), item_id)
         return JSONResponse({"item_id": item_id, "fps": round(f.fps, 3), "frame_ms": round(1000 / f.fps, 3),
                              "duration_ms": f.duration_ms})
+    return await _serve(request, work)
+
+
+@router.get("/api/items/{item_id}/crop")
+async def item_crop(request: Request, item_id: Whole) -> Response:
+    """Whether black bars were cropped from this title; starts no detection."""
+    async def work(cancel: asyncio.Event) -> Response:
+        return JSONResponse(await probe.crop_state(_ctx(request), item_id))
+    return await _serve(request, work)
+
+
+@router.put("/api/items/{item_id}/crop")
+async def item_crop_set(request: Request, item_id: Whole, body: CropIn) -> Response:
+    """The person's answer for this file version: never crop it, or detect again."""
+    async def work(cancel: asyncio.Event) -> Response:
+        await _db(request, lambda con: history.supersede(con, item_id))      # first: a cancelled detection has changed it too
+        return JSONResponse(await probe.set_crop(_ctx(request), item_id, body.mode))
     return await _serve(request, work)
 
 

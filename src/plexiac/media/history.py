@@ -93,6 +93,12 @@ def find_same(con: sqlite3.Connection, *, kind: str, item_id: int | None, params
     return _row(row) if row else None
 
 
+def supersede(con: sqlite3.Connection, item_id: int) -> None:
+    """The picture of this title has changed (its black-bar answer): what is saved stays, but no later save is answered
+    with it. The mark is an extra key in `params`, which nothing that opens an entry reads."""
+    con.execute("UPDATE saved SET params = json_set(params, '$.superseded', 1) WHERE item_id = ?", (item_id,))
+
+
 def save(con: sqlite3.Connection, cfg: Config, *, kind: str, title: str, item_id: int | None, params: dict,
          data: bytes | Path, mime: str, thumb: bytes | Path | None = None, reuse: bool = False) -> int:
     """Store a result and its thumbnail; returns the new id. When the gallery would pass its cap

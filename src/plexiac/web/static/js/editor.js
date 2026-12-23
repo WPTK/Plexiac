@@ -282,6 +282,10 @@ const options = createOptions({
     touch();
     draw();
   },
+  onCrop() {
+    kept.clear();                 // the same request now makes a different picture
+    draw({ now: true });
+  },
   onShift(delta) {
     script.shift(delta);
     if (state.mode === "gif" && state.follow === "each") {   // the made GIF shows the lines at their old times

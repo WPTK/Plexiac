@@ -8,6 +8,8 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- A GIF or video can show each subtitle line while it is spoken (Options, Captions). One caption stays the default.
+- A title's black bars can be detected again, or never cropped, from Options in the editor.
 - The Status page says which colour path Dolby Vision profile 5 titles use.
 - Captions draw Arabic, Hebrew and monochrome emoji with real glyphs, in the right reading order.
 - Captions can use font files you put in a `fonts` folder inside the data folder, so Chinese, Japanese, Korean and
