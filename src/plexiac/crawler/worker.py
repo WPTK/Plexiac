@@ -631,13 +631,15 @@ class Crawler:
             data = await self._client.subtitle_bytes(track["key"])
             source = "sidecar" if track.get("external") else "plex"
             if counts_frames(data):
-                fps = frame_rate(await self._deps.file_streams(self._local_file(row, s)))
+                # a file that states its own rate needs no video, so one that cannot be reached is not an error here
+                with contextlib.suppress(RuntimeError):
+                    fps = frame_rate(await self._deps.file_streams(self._local_file(row, s)))
         else:
             reader = READERS[lane]           # a lane without a reader is never claimed (see _lane_on)
             media = json.loads(row["media"])
+            path = self._local_file(row, s)
             track = {**track, "audio_index": media.get("audio_index"),      # the audio the speech reader listens to
                      "languages": s["subtitle_languages"], "prefer_sdh": s["prefer_sdh"]}
-            path = self._local_file(row, s)
             threads = 2 if lane in HEAVY and self._decision(s).action == "full" else 1
             # A heavy reader is slowed while it runs (`ReadOpts.live`), so its limit is the stale sweep's: the slowest pace.
             limit = lane_limit_s(lane, SLOWEST_RATE if lane in HEAVY else readrate, row["duration_ms"] or 0)

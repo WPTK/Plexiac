@@ -9,6 +9,7 @@ import contextlib
 import json
 import shutil
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from plexiac.media.runner import ffprobe_argv, spawn_low_priority
@@ -68,6 +69,11 @@ def _as_track(s: dict) -> SubtitleTrack:
                          hearing_impaired=bool(flags.get("hearing_impaired")), key=None, index=s["index"], external=False)
 
 
+def _plain(track: SubtitleTrack, prefer_sdh: bool, languages: Sequence[str]) -> bool:
+    """Text of the programme itself: not pictures, forced lines or a commentary."""
+    return choose_track([track], False, prefer_sdh, languages).state == "embedded"
+
+
 def index_in_file(track: dict, streams: list[dict], languages: Sequence[str], prefer_sdh: bool) -> int:
     """The stream number to read: the recorded one when the file agrees that it is a subtitle track in that language,
     else the one the usual choice picks among the file's own tracks in the recorded language. Raises ExtractError when
@@ -83,11 +89,14 @@ def index_in_file(track: dict, streams: list[dict], languages: Sequence[str], pr
 
     there = next((s for s in streams if s.get("index") == index), None)
     # a language tag this app does not know proves nothing: a real file has English lines under the tag "nqo"
-    if there is not None and there.get("codec_type") == "subtitle" and (
-            fits(_language(there)) or canonical(_language(there)) is None):
+    same = there is not None and there.get("codec_type") == "subtitle" and (
+        fits(_language(there)) or canonical(_language(there)) is None)
+    if there is not None and same and _plain(replace(_as_track(there), language=recorded), prefer_sdh, languages):
         return index
     tracks = [_as_track(s) for s in streams if s.get("codec_type") == "subtitle" and fits(_language(s))]
     choice = choose_track(tracks, False, prefer_sdh, languages)
     if choice.state != "embedded" or choice.track is None or choice.track.index is None:
+        if same:           # forced or commentary by its own label, but the file has nothing better in the language
+            return index
         raise ExtractError(NOT_IN_FILE)
     return choice.track.index

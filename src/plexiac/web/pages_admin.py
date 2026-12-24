@@ -683,6 +683,8 @@ async def status_sync(request: Request) -> Response:
 async def status_retry(request: Request) -> Response:
     """Queue every title that could not be read once more."""
     from plexiac.index.maintenance import retry_failed
+    if request.app.state.rebuild["running"]:
+        return await _status_answer(request, "rebuild_busy", "warn")
 
     def run() -> None:
         con = request.app.state.con_factory()

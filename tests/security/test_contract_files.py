@@ -311,7 +311,8 @@ def test_every_argv_builder_is_exercised_by_the_whitelist_test() -> None:
 def test_only_known_modules_write_an_input_flag() -> None:
     """A module that builds `-i` for the first time has to be added to the contract by hand."""
     known = {"media/chains.py", "media/clip.py", "media/probe.py", "media/selftest.py", "media/runner.py",
-             "subtitles/extract.py", "subtitles/captions.py", "subtitles/ocr.py", "subtitles/speech.py", "demo.py"}
+             "subtitles/extract.py", "subtitles/captions.py", "subtitles/ocr.py", "subtitles/speech.py",
+             "subtitles/streams.py", "demo.py"}
     flag = re.compile(r"""["']-i["']|["']-["']\s*\+\s*["']i["']|\bf["']-\{?i""")
     holders = {p.relative_to(PACKAGE).as_posix() for p in PACKAGE.rglob("*.py") if flag.search(p.read_text(encoding="utf-8"))}
     assert flag.search("['-i', x]") and flag.search('["-i"]') and flag.search('"-" + "i"')

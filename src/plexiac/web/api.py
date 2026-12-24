@@ -9,7 +9,6 @@ import json
 import logging
 import sqlite3
 import time
-from functools import partial
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
@@ -20,6 +19,7 @@ from plexiac.crawler.sync_all import sync_libraries
 from plexiac.db import transaction
 from plexiac.index import timing
 from plexiac.index.engine import Stop
+from plexiac.plex.sync import MostlyGone
 from plexiac.web import errors
 from plexiac.web.params import Whole
 
@@ -301,25 +301,37 @@ def _after_sync(app: Any) -> None:
     from plexiac.index.maintenance import retry_failed
     con = app.state.con_factory()
     try:
-        retry_failed(con, older_than_s=FAILED_AGAIN_S)
         with transaction(con):
             con.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                         (SYNCED_KEY, str(int(time.time()))))
+        try:
+            retry_failed(con, older_than_s=FAILED_AGAIN_S)
+        except Exception:          # the sync itself is done and stays recorded
+            log.exception("could not queue the failed titles again")
     finally:
         con.close()
 
 
 async def _run_sync(app: Any, client: Any, unattended: bool = False) -> None:
-    sync_library = partial(app.state.sync_library, unattended=True) if unattended else app.state.sync_library
+    kept: list[str] = []       # one library Plex emptied must not hold up the others
+
+    async def careful(con: sqlite3.Connection, client: Any, library_id: int) -> Any:
+        try:
+            return await app.state.sync_library(con, client, library_id, unattended=True)
+        except MostlyGone as e:
+            kept.append(str(e))
+            return {}
+    sync_library = careful if unattended else app.state.sync_library
     con = app.state.con_factory()   # its own connection: the sync awaits the network between writes
     try:
         while True:      # again when the languages were saved meanwhile: libraries already done used the old ones
             seen = app.state.language_changes
+            kept.clear()
             stats = await sync_libraries(con, client, sync_library)
             if seen == app.state.language_changes:
                 break
         await asyncio.to_thread(_after_sync, app)
-        app.state.sync = {"running": False, "error": None, "stats": stats}
+        app.state.sync = {"running": False, "error": " ".join(kept) or None, "stats": stats}
     except Exception as e:
         app.state.sync = {"running": False, "error": f"The sync failed: {e}", "stats": None}
     finally:

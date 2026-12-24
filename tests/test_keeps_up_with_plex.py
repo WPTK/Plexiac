@@ -58,6 +58,12 @@ def test_a_track_that_is_gone_is_an_error_and_never_another_language():
         pick([stream(2, language="ger"), stream(3, language="fre")])
 
 
+def test_a_number_that_now_points_at_forced_or_commentary_lines_moves():
+    for wrong in (stream(2, forced=1), stream(2, title="Commentary"), stream(2, codec="hdmv_pgs_subtitle")):
+        assert pick([wrong, stream(3)]) == 3
+        assert pick([wrong]) == 2                 # nothing better in the file: read as before
+
+
 def test_a_file_that_cannot_be_examined_is_read_as_recorded():
     assert pick([]) == 2
 
@@ -129,6 +135,21 @@ async def test_the_crawler_asks_the_video_for_the_rate(tmp_path, con):
     row = con.execute("SELECT media, sub_detail, duration_ms, '[]' AS locations FROM item").fetchone()
     await crawler._fetch("api", row, None, settings.all(con))
     assert seen["fps"] == 25.0
+
+
+async def test_a_frame_timed_file_needs_no_reachable_video(con):
+    from plexiac.crawler.worker import Crawler
+    fake = FakeDeps()
+    fake.local_path = lambda *a, **k: None
+
+    class Client(FakeClient):
+        async def subtitle_bytes(self, key):
+            return b"{1}{1}25\r\n" + FRAMES
+    add_item(con, add_library(con), "Example")
+    crawler = Crawler(None, lambda: con, Client, deps=fake.deps())
+    crawler._client = Client()
+    row = con.execute("SELECT media, sub_detail, duration_ms, '[]' AS locations FROM item").fetchone()
+    assert (await crawler._fetch("api", row, None, settings.all(con)))[0] == fake.cues
 
 
 # ---- trying again ----
@@ -222,6 +243,25 @@ async def test_an_unattended_sync_keeps_a_library_that_vanished(con):
     assert con.execute(kept).fetchone()[0] == MANY_GONE + 5
     await sync_library(con, Empty(), lib)              # a person pressed the button
     assert con.execute(kept).fetchone()[0] == 0
+
+
+async def test_a_library_that_vanished_does_not_hold_up_the_others(site):  # noqa: F811
+    app, done = site.app, []
+    for title in ("A gone", "B fine"):
+        add_library(app.state.con, title)
+    app.state.con.commit()
+
+    async def sync(con, client, library_id, *, unattended=False):
+        if con.execute("SELECT title FROM library WHERE id = ?", (library_id,)).fetchone()[0] == "A gone":
+            raise MostlyGone(500)
+        done.append(library_id)
+        return {"added": 0}
+    app.state.sync_library = sync
+    started(app)
+    api.begin_sync(app, unattended=True)
+    await app.state.sync_task
+    assert done and "more than half" in app.state.sync["error"]
+    assert not api.sync_due(app, time.time() + api.SYNC_RETRY_S + 1)      # looked at again at the usual time
 
 
 async def test_a_sync_tries_old_failures_again(site):  # noqa: F811
