@@ -171,3 +171,33 @@ async def test_token_not_in_logs(caplog):
     c, _ = client({"/": {"MediaContainer": {}}})
     await c.identity()
     assert TOKEN not in caplog.text
+
+
+async def test_titles_listed_without_streams_are_asked_for_many_at_a_time():
+    listed, full = [], []
+    for n in range(1000, 1250):
+        full.append(episode(n))
+        listed.append({**episode(n), "Media": [media(file=f"/f/{n}.mkv")]})
+        for part in listed[-1]["Media"][0]["Part"]:
+            part.pop("Stream", None)
+    parent = str(full[0]["grandparentRatingKey"])
+    by_key = {str(m["ratingKey"]): m for m in [*full, show(int(parent))]}
+
+    def answer(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        asked.append(path)
+        if path.startswith("/library/metadata/"):
+            metas = [by_key[k] for k in path.rsplit("/", 1)[1].split(",") if k != "1007"]      # one was just removed
+        else:
+            rows = [show(int(parent))] if request.url.params["type"] == "2" else listed
+            start = int(request.url.params["X-Plex-Container-Start"])
+            metas = rows[start:start + int(request.url.params["X-Plex-Container-Size"])]
+            return httpx.Response(200, json={"MediaContainer": {"totalSize": len(rows), "Metadata": metas}})
+        return httpx.Response(200, json={"MediaContainer": {"Metadata": metas}})
+    asked: list[str] = []
+    c = PlexClient("http://plex.example:32400/", TOKEN, CLIENT_ID, transport=httpx.MockTransport(answer))
+    items = await collect(c.items("2", "episode"))
+    assert [i.rating_key for i in items] == [str(n) for n in range(1000, 1250)]
+    assert all(i.media.get("video_codec") for i in items) and items[0].library_key == "2"
+    assert "Comedy" in items[0].genres
+    assert len([p for p in asked if p.startswith("/library/metadata/")]) == 4      # three batches and one for the show
