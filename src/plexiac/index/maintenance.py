@@ -106,6 +106,34 @@ def requeue_lane(item: sqlite3.Row, job_lane: str | None) -> str | None:
     return job_lane or ("embedded" if item["sub_source"] == "embedded" else "api")
 
 
+def _queue(con: sqlite3.Connection, item_id: int, item: sqlite3.Row, lane: str, now: int) -> None:
+    """Put one title back in the queue of its lane with a clean count of attempts (inside the caller's transaction)."""
+    detail = json.loads(item["sub_detail"])
+    # a title waiting for a reader is shown in the state it was decided to have, as the sync leaves it
+    state = READER_STATE.get(lane, "pending")
+    detail["state"] = READER_STATE.get(lane, lane)
+    if lane not in READER_STATE:
+        detail.pop("reason", None)
+    con.execute("UPDATE item SET sub_state = ?, sub_detail = ? WHERE id = ?", (state, json.dumps(detail), item_id))
+    con.execute("INSERT INTO job(item_id, lane, state, attempts, last_error, updated_at) VALUES (?, ?, 'pending', 0, NULL, ?) "
+                "ON CONFLICT(item_id) DO UPDATE SET lane = excluded.lane, state = 'pending', attempts = 0, "
+                "last_error = NULL, updated_at = excluded.updated_at", (item_id, lane, now))
+
+
+def retry_failed(con: sqlite3.Connection, *, older_than_s: float = 0) -> int:
+    """Queue the titles that could not be read once more. Returns how many. `older_than_s` leaves out the ones whose
+    last attempt is more recent than that."""
+    now = int(time.time())
+    with transaction(con):
+        rows = con.execute("SELECT i.id, i.gone, i.sub_state, i.sub_source, i.sub_detail, j.lane FROM job j "
+                           "JOIN item i ON i.id = j.item_id WHERE j.state = 'failed' AND i.sub_state = 'failed' "
+                           "AND i.gone = 0 AND j.updated_at <= ?", (now - older_than_s,)).fetchall()
+        lanes = [(r, lane) for r in rows if (lane := requeue_lane(r, r["lane"]))]
+        for r, lane in lanes:
+            _queue(con, r["id"], r, lane, now)
+    return len(lanes)
+
+
 def _reset_chunk(con: sqlite3.Connection, engine: Any, ids: list[int]) -> int:
     """One transaction. Returns how many items were queued to be read again."""
     queued = 0
@@ -117,16 +145,7 @@ def _reset_chunk(con: sqlite3.Connection, engine: Any, ids: list[int]) -> int:
             job = con.execute("SELECT lane, state FROM job WHERE item_id = ?", (item_id,)).fetchone()
             lane = requeue_lane(item, job[0] if job else None)
             if lane:
-                detail = json.loads(item["sub_detail"])
-                # a title waiting for a reader is shown in the state it was decided to have, as the sync leaves it
-                state = READER_STATE.get(lane, "pending")
-                detail["state"] = READER_STATE.get(lane, lane)
-                if lane not in READER_STATE:
-                    detail.pop("reason", None)
-                con.execute("UPDATE item SET sub_state = ?, sub_detail = ? WHERE id = ?", (state, json.dumps(detail), item_id))
-                con.execute("INSERT INTO job(item_id, lane, state, attempts, last_error, updated_at) VALUES (?, ?, 'pending', 0, NULL, ?) "
-                            "ON CONFLICT(item_id) DO UPDATE SET lane = excluded.lane, state = 'pending', attempts = 0, "
-                            "last_error = NULL, updated_at = excluded.updated_at", (item_id, lane, now))
+                _queue(con, item_id, item, lane, now)
                 queued += 1
             elif not item["gone"] and (item["sub_state"] == "indexed" or (item["sub_state"] == "pending" and not (job and job[1] in ("pending", "running")))):
                 # Marked as read, or waiting, but nothing recorded says how to read it, so no job can. Not left

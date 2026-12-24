@@ -114,7 +114,7 @@ async def test_the_crawler_survives_a_full_database_and_finishes_after_space_ret
         store.index_item(c, engine, item_id, cues, gap_ms=gap_ms)
 
     fake = FakeDeps(cues=big)
-    deps = Deps(fake.parse, fake.extract_embedded, index_item, fake.refresh_vocab, SqliteTextIndex, fake.local_path)
+    deps = Deps(fake.parse, fake.extract_embedded, index_item, fake.refresh_vocab, SqliteTextIndex, fake.local_path, fake.file_streams)
     crawler = Crawler(None, factory, lambda: FakeClient(), deps=deps, tick_s=0.01, backoff=(0.0, 0.0))
     async with running(crawler):
         await until(lambda: states(path)[item] == "done", timeout=10)

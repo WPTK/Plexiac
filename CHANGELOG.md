@@ -8,6 +8,13 @@ plus a "Maintenance" section for upkeep that users do not see.
 
 ### Added
 
+- Plexiac asks Plex for new, changed and removed titles by itself every 6 hours. Before, that happened only during setup
+  and when you pressed Sync libraries, although the guide said otherwise. Status shows when the last sync was.
+- Titles that could not be read are tried again a week after their last attempt, and at once with Try again on Status.
+- Files whose path is longer than 260 characters on Windows can be read.
+- Subtitle files timed in picture frames (MicroDVD) can be read when they do not state their frame rate.
+- Before reading subtitles inside a video, Plexiac checks that the track Plex listed is really that track, and finds the
+  right one when the file was replaced.
 - On a tall enough phone held upright, the picture, the caption box and the buttons stay above the keyboard while you type a
   caption. The frame strip is hidden until you leave the box, so fewer lines of the script show.
 - Subtitles in other languages can be searched: choose them under Settings, Languages, which shows how many titles each

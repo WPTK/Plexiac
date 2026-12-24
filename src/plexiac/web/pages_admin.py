@@ -12,6 +12,7 @@ import csv
 import io
 import json
 import re
+import time
 from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
@@ -448,7 +449,7 @@ STATE_COUNT = {
 }
 DONE_TEXT = {"started": "Reading started.", "paused": "Paused.", "resumed": "Reading again.",
              "synced": "Syncing with Plex.", "cleared": "Cache cleared.", "busy": "Already syncing.",
-             "rebuilding": "Reading all titles again.", "rebuild_busy": "Already busy."}
+             "rebuilding": "Reading all titles again.", "retried": "Trying the failed titles again.", "rebuild_busy": "Already busy."}
 FIND_LIMIT = 8
 
 
@@ -582,13 +583,26 @@ async def _status_ctx(request: Request, flash: str | None = None, flash_tone: st
         saved = {"used": _size(used["bytes"]), "cap": _size(used["cap"]), "entries": _number(used["entries"])}
     sync = dict(app.state.sync)
     failed = ctx.pop("failed_rows")
-    return {**ctx, "sync": sync, "rebuild": dict(app.state.rebuild), "synced_libraries": len(sync.get("stats") or {}),
+    return {**ctx, "sync": sync, "rebuild": dict(app.state.rebuild), "last_sync": await run_in_threadpool(lambda: _last_sync(api._read(request))),
             "search_ready": app.state.search_ready.is_set(),
             "media_ready": bool(getattr(app.state, "media_ready", False)),
             "cache": cache, "saved": saved, "encoder": encoder, "dv5": dv5, "decoding": decoding,
             "failed": [{**f, **_title_line(f)} for f in failed],
             "error_count": int(crawler.get("errors") or 0),
             "rate": crawler.get("items_per_minute"), "current": _current_line(crawler)}
+
+
+def _ago(seconds: float) -> str:
+    """How long ago, in the largest whole unit."""
+    for size, unit in ((86400, "day"), (3600, "hour"), (60, "minute")):
+        if (n := int(seconds // size)) > 0:
+            return f"{n} {unit}{'' if n == 1 else 's'} ago"
+    return "Just now"
+
+
+def _last_sync(con: Any) -> str | None:
+    row = con.execute("SELECT value FROM meta WHERE key = ?", (api.SYNCED_KEY,)).fetchone()
+    return _ago(max(0.0, time.time() - float(row[0]))) if row else None
 
 
 def _decoding_line(hw: Any) -> str:
@@ -663,6 +677,21 @@ async def status_sync(request: Request) -> Response:
             return render(request, "_status_live.html", oob=True, **await _status_counts_ctx(request, flash=e.message, flash_tone="danger"))
         raise HTTPException(e.status, e.message) from None
     return await _status_answer(request, "synced")
+
+
+@router.post("/status/retry")
+async def status_retry(request: Request) -> Response:
+    """Queue every title that could not be read once more."""
+    from plexiac.index.maintenance import retry_failed
+
+    def run() -> None:
+        con = request.app.state.con_factory()
+        try:
+            retry_failed(con)
+        finally:
+            con.close()
+    await run_in_threadpool(run)
+    return await _status_answer(request, "retried")
 
 
 @router.get("/status/rebuild", response_class=HTMLResponse)

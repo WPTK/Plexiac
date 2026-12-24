@@ -116,8 +116,8 @@ docker compose start
 
 ## Rebuild the index
 
-You rarely need this. When titles are added or changed in Plex, press **Sync libraries** on the **Status** page:
-Plexiac reads only what is new or changed.
+You rarely need this. Plexiac asks Plex for new and changed titles every 6 hours and reads only those. To have it look
+now, press **Sync libraries** on the **Status** page.
 
 If search itself seems broken, rebuild the index. This throws away everything Plexiac read from subtitles and reads
 every title again. Everything in Settings, Saved and Options stays, and so do your Plex sign-in, each title's timing

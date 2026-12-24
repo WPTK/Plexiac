@@ -19,6 +19,7 @@ _FORMATS = {"srt": "srt", "subrip": "srt", "ass": "ass", "ssa": "ass", "webvtt":
 _BOMS = ((codecs.BOM_UTF32_LE, "utf-32"), (codecs.BOM_UTF32_BE, "utf-32"), (codecs.BOM_UTF8, "utf-8-sig"),
          (codecs.BOM_UTF16_LE, "utf-16"), (codecs.BOM_UTF16_BE, "utf-16"))
 
+_MICRODVD = re.compile(rb"^(?:\xef\xbb\xbf)?\s*\{\d+\}\{\d*\}")
 _MARKUP = re.compile(r"</?[A-Za-z][^>]*>|<\d\d:\d\d[^>]*>")
 _P_ON = re.compile(r"\\p[1-9]")      # a drawing block starts
 _P_OFF = re.compile(r"\\p0")         # and ends
@@ -128,7 +129,13 @@ if _LIBRARY_HEADING_SEEN == r"^.{,3}\[[^]]*[a-z][^]]*]":
 _NOT_THIS_FORMAT = (pysubs2.exceptions.Pysubs2Error, ET.ParseError, KeyError, NotImplementedError)
 
 
-def _load(text: str, codec_hint: str | None) -> pysubs2.SSAFile:
+def counts_frames(data: bytes) -> bool:
+    """MicroDVD text, whatever the file is called: its lines are timed in picture frames, so reading it takes the
+    video's frame rate."""
+    return _MICRODVD.match(data) is not None
+
+
+def _load(text: str, codec_hint: str | None, fps: float | None = None) -> pysubs2.SSAFile:
     """Parse as the hint says; if that finds nothing (a wrong hint), detect the format from the content."""
     fmt = _FORMATS.get((codec_hint or "").lower())
     if fmt is not None:
@@ -140,22 +147,26 @@ def _load(text: str, codec_hint: str | None) -> pysubs2.SSAFile:
             return subs
     try:
         return pysubs2.SSAFile.from_string(text)
+    except pysubs2.exceptions.UnknownFPSError:       # MicroDVD whose first line does not say the rate
+        if not fps:
+            raise ValueError("the lines are timed in frames and the video's frame rate is not known") from None
+        return pysubs2.SSAFile.from_string(text, format_="microdvd", fps=fps)
     except _NOT_THIS_FORMAT:
         raise ValueError("unrecognised subtitle format") from None
 
 
-def parse(data: bytes, codec_hint: str | None = None, *, strip_sdh: bool = False) -> list[Cue]:
+def parse(data: bytes, codec_hint: str | None = None, *, strip_sdh: bool = False, fps: float | None = None) -> list[Cue]:
     """Parse SRT, ASS/SSA, WebVTT, MicroDVD and other timed text into cues.
 
     Comments, drawings and markup are removed; cues are sorted by start; empty cues are dropped; an identical
     line that follows without a break is merged into the previous cue; negative times are clamped to zero and a
     cue that is partly overlapped by the next one ends where the next starts. Raises ValueError when the format
-    is not recognised; empty input gives no cues."""
+    is not recognised; empty input gives no cues. `fps` times a MicroDVD file that does not state its own rate."""
     text = decode(data)
     if not text.strip():
         return []
     raw: list[tuple[int, int, str]] = []
-    for ev in _load(text, codec_hint):
+    for ev in _load(text, codec_hint, fps):
         if ev.is_comment:
             continue
         body = _clean(ev.text)

@@ -17,6 +17,7 @@ from plexiac.media.admission import DEFAULT_BUDGET_MB, Admission
 from plexiac.models import READER_SETTING
 from plexiac.subtitles.captions import read_captions
 from plexiac.subtitles.ocr import read_pictures
+from plexiac.subtitles.streams import index_in_file
 
 # lane -> the setting that switches it on. The embedded lane keeps its older name; the others are in models.
 LANE_SETTING: dict[str, str] = {"embedded": "embedded_lane_enabled", **READER_SETTING}
@@ -67,7 +68,8 @@ Reader = Callable[[Any, Path, dict, ReadOpts], Awaitable[bytes]]     # (deps, fi
 
 
 async def read_embedded(deps: Any, path: Path, track: dict, opts: ReadOpts) -> bytes:
-    return await deps.extract_embedded(path, track["index"], readrate=opts.readrate, timeout_s=opts.timeout_s)
+    index = index_in_file(track, await deps.file_streams(path), track["languages"], track["prefer_sdh"])
+    return await deps.extract_embedded(path, index, readrate=opts.readrate, timeout_s=opts.timeout_s)
 
 
 from plexiac.subtitles.speech import read_speech  # noqa: E402  (that module only names ReadOpts for typing)

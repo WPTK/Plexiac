@@ -90,6 +90,15 @@ def _version_rank(media: dict) -> tuple[bool, bool, int]:
     return (_hdr(_video(media)) != "SDR", _resolution(media.get("videoResolution")) != "1080p", size)
 
 
+def plain_path(path: str | None) -> str | None:
+    r"""A path without the prefix Windows puts before a long one (`\\?\D:\...`, `\\?\UNC\server\share\...`). Plex
+    reports it for files whose path passes 260 characters, and no folder mapping or library folder starts with it."""
+    if path and path.startswith("\\\\?\\"):
+        rest = path[4:]
+        return "\\\\" + rest[4:] if rest[:4].upper() == "UNC\\" else rest
+    return path
+
+
 def _track(s: dict) -> SubtitleTrack:
     key, index = s.get("key"), s.get("index")
     return SubtitleTrack(
@@ -121,7 +130,7 @@ def parse_item(meta: dict, library_key: str, show: dict | None = None) -> PlexIt
         directors=list(dict.fromkeys(show.get("directors", []) + _tags(meta, "Director"))),
         collections=list(dict.fromkeys(show.get("collections", []) + _tags(meta, "Collection"))),
         studio=meta.get("studio") or show.get("studio"), resolution=_resolution(media.get("videoResolution")),
-        hdr=_hdr(video), file=part.get("file"), file_size=part.get("size") or 0)  # pyright: ignore[reportArgumentType] - _hdr returns only these words
+        hdr=_hdr(video), file=plain_path(part.get("file")), file_size=part.get("size") or 0)  # pyright: ignore[reportArgumentType] - _hdr returns only these words
     v = video or {}
     facts = {"container": media.get("container"), "video_codec": media.get("videoCodec") or v.get("codec"),
              "scan_type": v.get("scanType"), "pixel_aspect": v.get("pixelAspectRatio"),
