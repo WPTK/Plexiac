@@ -157,7 +157,7 @@ def serve(target: str) -> None:
         if req["trace"]:
             tracemalloc.start()
         try:
-            cues = reader(data, req["codec"], strip_sdh=req["strip_sdh"])
+            cues = reader(data, req["codec"], strip_sdh=req["strip_sdh"], **({"fps": req["fps"]} if req.get("fps") else {}))
             body = json.dumps([[c.seq, c.start_ms, c.end_ms, c.text] for c in cues],
                               ensure_ascii=False).encode("utf-8", "surrogatepass")
         except MemoryError:
@@ -190,11 +190,12 @@ class ParseWorker:
     def pid(self) -> int | None:
         return self._proc.pid if self._proc is not None else None
 
-    def parse(self, data: bytes, codec_hint: str | None = None, *, strip_sdh: bool = False) -> list[Cue]:
-        return self.run(data, codec_hint, strip_sdh)[0]
+    def parse(self, data: bytes, codec_hint: str | None = None, *, strip_sdh: bool = False,
+              fps: float | None = None) -> list[Cue]:
+        return self.run(data, codec_hint, strip_sdh, fps=fps)[0]
 
     def run(self, data: bytes, codec_hint: str | None, strip_sdh: bool, *, trace: bool = False,
-            limit_s: float | None = None) -> tuple[list[Cue], int | None]:
+            limit_s: float | None = None, fps: float | None = None) -> tuple[list[Cue], int | None]:
         """(cues, peak bytes allocated when `trace`). Raises ValueError for a format nobody recognises, a SubtitleReadError
         for a file that is too large, took too long or broke the reader."""
         if len(data) > MAX_INPUT_BYTES:
@@ -207,7 +208,8 @@ class ParseWorker:
             timer.daemon = True
             timer.start()
             try:
-                request = json.dumps({"codec": codec_hint, "strip_sdh": strip_sdh, "trace": trace, "limit": limit}).encode()
+                request = json.dumps({"codec": codec_hint, "strip_sdh": strip_sdh, "trace": trace, "limit": limit,
+                                      "fps": fps}).encode()
                 _send(proc.stdin, request, data)
                 head, body = _recv(proc.stdout, 1 << 16), _recv(proc.stdout, MAX_REPLY_BYTES)
                 if head is None or body is None:
@@ -295,7 +297,8 @@ _shared: ParseWorker | None = None
 _shared_lock = threading.Lock()
 
 
-def parse_isolated(data: bytes, codec_hint: str | None = None, *, strip_sdh: bool = False) -> list[Cue]:
+def parse_isolated(data: bytes, codec_hint: str | None = None, *, strip_sdh: bool = False,
+                   fps: float | None = None) -> list[Cue]:
     """`parse`, run in the server's one kept reader process. The crawler's default `Deps.parse`."""
     global _shared
     if _shared is None:
@@ -303,4 +306,4 @@ def parse_isolated(data: bytes, codec_hint: str | None = None, *, strip_sdh: boo
             if _shared is None:
                 _shared = ParseWorker()
                 atexit.register(_shared.close)
-    return _shared.parse(data, codec_hint, strip_sdh=strip_sdh)
+    return _shared.parse(data, codec_hint, strip_sdh=strip_sdh, fps=fps)

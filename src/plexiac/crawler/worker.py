@@ -25,6 +25,8 @@ from plexiac.db import connect, transaction
 from plexiac.media.admission import DEFAULT_BUDGET_MB, Admission
 from plexiac.models import READER_LANES, READER_STATE
 from plexiac.subtitles.isolated import ReaderFailed
+from plexiac.subtitles.parse import counts_frames
+from plexiac.subtitles.streams import frame_rate
 
 log = logging.getLogger(__name__)
 
@@ -131,6 +133,7 @@ class Deps:
     refresh_vocab: Callable[..., int]
     engine_factory: Callable[[sqlite3.Connection], Any]
     local_path: Callable[..., Path | None]   # (cfg, mappings, plex path, library folders); None: not allowed
+    file_streams: Callable[[Path], Awaitable[list[dict]]]     # what ffprobe finds in the file; empty: it could not tell
 
     @classmethod
     def default(cls) -> Deps:
@@ -139,7 +142,9 @@ class Deps:
         from plexiac.plex.sync import local_path
         from plexiac.subtitles.extract import extract_embedded
         from plexiac.subtitles.isolated import parse_isolated
-        return cls(parse_isolated, extract_embedded, index_item, refresh_vocab, SqliteTextIndex, local_path)
+        from plexiac.subtitles.streams import file_streams
+        return cls(parse_isolated, extract_embedded, index_item, refresh_vocab, SqliteTextIndex, local_path,
+                   file_streams)
 
 
 def default_client_factory(cfg: Config, con_factory: Callable[[], sqlite3.Connection]) -> Callable[[], Any]:
@@ -621,19 +626,20 @@ class Crawler:
     async def _fetch(self, lane: str, row: sqlite3.Row, readrate: float | None, s: dict[str, Any],
                      wanted: Callable[[], bool] = lambda: True) -> tuple[list, str]:
         track = (json.loads(row["sub_detail"]) if row["sub_detail"] else {}).get("track") or {}
+        fps = None
         if lane == "api":
             data = await self._client.subtitle_bytes(track["key"])
             source = "sidecar" if track.get("external") else "plex"
+            if counts_frames(data):
+                # a file that states its own rate needs no video, so one that cannot be reached is not an error here
+                with contextlib.suppress(RuntimeError):
+                    fps = frame_rate(await self._deps.file_streams(self._local_file(row, s)))
         else:
             reader = READERS[lane]           # a lane without a reader is never claimed (see _lane_on)
             media = json.loads(row["media"])
-            track = {**track, "audio_index": media.get("audio_index")}      # the audio the speech reader listens to
-            mappings = [tuple(m) for m in s["path_mappings"]]
-            locations = json.loads(row["locations"] or "[]")
-            path = self._deps.local_path(self._cfg, mappings, media["file"], locations)
-            if path is None:
-                from plexiac.plex.sync import path_failure_reason
-                raise RuntimeError(path_failure_reason(self._cfg, mappings, locations))
+            path = self._local_file(row, s)
+            track = {**track, "audio_index": media.get("audio_index"),      # the audio the speech reader listens to
+                     "languages": s["subtitle_languages"], "prefer_sdh": s["prefer_sdh"]}
             threads = 2 if lane in HEAVY and self._decision(s).action == "full" else 1
             # A heavy reader is slowed while it runs (`ReadOpts.live`), so its limit is the stale sweep's: the slowest pace.
             limit = lane_limit_s(lane, SLOWEST_RATE if lane in HEAVY else readrate, row["duration_ms"] or 0)
@@ -641,8 +647,18 @@ class Crawler:
             source = lane
         codec = track.get("codec") if lane == "api" else "srt"        # every other reader hands back SRT
         # off the loop, and in the reader process: a file that hangs the parser fails this job, not the server
-        cues = await asyncio.to_thread(self._deps.parse, data, codec, strip_sdh=bool(s["strip_sdh"]))
+        cues = await asyncio.to_thread(self._deps.parse, data, codec, strip_sdh=bool(s["strip_sdh"]),
+                                       **({"fps": fps} if fps else {}))
         return cues, source
+
+    def _local_file(self, row: sqlite3.Row, s: dict[str, Any]) -> Path:
+        mappings = [tuple(m) for m in s["path_mappings"]]
+        locations = json.loads(row["locations"] or "[]")
+        path = self._deps.local_path(self._cfg, mappings, json.loads(row["media"])["file"], locations)
+        if path is None:
+            from plexiac.plex.sync import path_failure_reason
+            raise RuntimeError(path_failure_reason(self._cfg, mappings, locations))
+        return path
 
     @staticmethod
     def _fail(con: sqlite3.Connection, claim: Claim, exc: Exception) -> tuple[bool, int] | None:

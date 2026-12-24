@@ -355,7 +355,8 @@ Open **Status** from the menu. What you see:
   *Reading slowly while the machine is busy*, *Paused by you*, *Switched off*,
   or *Idle* (everything that can be read has been). *Reading now* names the title. *Speed* is titles a minute.
 - **Check of Plex.** Whether Plexiac is asking Plex about new and changed titles. **Sync now** starts a check
-  immediately; otherwise it checks from time to time.
+  immediately; otherwise it checks every 6 hours, and again half an hour after a check that failed.
+  A check it makes by itself never removes more than half of a library: Plex drops the titles of a drive that is offline.
 - **Library coverage.** For each library, how many titles are in each state:
   - **Indexed**: searchable now.
   - **Waiting to be read**: in the queue; the crawl has not reached them yet.
@@ -376,7 +377,8 @@ Open **Status** from the menu. What you see:
   the image has a software Vulkan device and the filter that handles these files runs. *Basic conversion, colours
   may be off* means it does not, so these pictures are made without tone mapping and are labelled approximate. This
   is decided once when Plexiac starts. The Vulkan path needs about 1 GB of memory at 2160p, so it runs mostly alone.
-- **Recent problems**: files that could not be read, and errors since start.
+- **Recent problems**: files that could not be read, and errors since start. **Try again** reads those files once more;
+  a title is also tried again by itself a week after its last attempt.
 
 ### Titles with no subtitles
 
@@ -389,7 +391,7 @@ the list and give it to a separate tool you run yourself (Bazarr is one well-kno
    `Films/Some Film (1999).en.srt`, with the code of your first chosen language), the show, the title, the season and the episode.
 2. Use the list as the scope for that tool. It writes each subtitle file into the same folder as the video, under the
    name in the *sidecar* column. Plex reads a file named like the video, then `.en`, then `.srt`.
-3. Ask Plex to scan the library, then choose **Sync now** on Status. Plexiac sees the new subtitle track and reads it.
+3. Ask Plex to scan the library, then choose **Sync now** on Status (or wait for the next check, at most 6 hours). Plexiac sees the new subtitle track and reads it.
 
 The list is your own data. It is answered only on the addresses Plexiac is set up to answer on, and no share link reaches it. A file name can still name a title, so check a saved list before you pass it on.
 

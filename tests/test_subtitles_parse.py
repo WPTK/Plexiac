@@ -102,7 +102,7 @@ def test_nested_cue_keeps_outer_end():
 def test_negative_times_clamped(monkeypatch):
     subs = pysubs2.SSAFile()
     subs.append(pysubs2.SSAEvent(start=-500, end=-100, text="Early"))
-    monkeypatch.setattr(parse_module, "_load", lambda text, hint: subs)
+    monkeypatch.setattr(parse_module, "_load", lambda text, hint, fps: subs)
     cues = parse(b"x")
     assert (cues[0].start_ms, cues[0].end_ms) == (0, 0)
 

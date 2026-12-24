@@ -32,6 +32,17 @@ _META = ("library_id", "kind", "title", "show_title", "season", "episode", "year
 _WINDOWS_PATH = re.compile(r"^(?:[A-Za-z]:|[\\/]{2})")
 
 
+MANY_GONE = 20     # a small library may be emptied on purpose; reading a few titles again costs little
+
+
+class MostlyGone(Exception):
+    """Plex drops the titles of a drive that is offline. Removing them here would throw away days of reading."""
+
+    def __init__(self, n: int):
+        super().__init__(f"Plex no longer lists {n:,} titles of one library, more than half of it. They were kept. "
+                         "If that is right, press Sync libraries.")
+
+
 @dataclass
 class SyncStats:
     added: int = 0
@@ -73,11 +84,12 @@ def _priority(item: PlexItem) -> int:
 
 
 async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: int, *, engine=None, remove=None,
-                       choose=None) -> SyncStats:
+                       choose=None, unattended: bool = False) -> SyncStats:
     """Bring one library's item rows in line with Plex.
 
     `engine`, `remove` and `choose` default to the real search engine, `index.store.remove_item` and
     `subtitles.select.choose_track`; they are imported here, not at module load, and tests inject fakes.
+    An `unattended` sync stops with MostlyGone instead of removing more than half of a library.
     """
     if choose is None:
         from plexiac.subtitles.select import choose_track
@@ -124,6 +136,8 @@ async def sync_library(con: sqlite3.Connection, client: PlexClient, library_id: 
                 _decide(con, item_id, item, choice, fingerprint)
             settings.bump_generation(con)
     gone_rows = [r for k, r in existing.items() if k not in seen and not r["gone"]]
+    if unattended and len(gone_rows) > MANY_GONE and 2 * len(gone_rows) > sum(not r["gone"] for r in existing.values()):
+        raise MostlyGone(len(gone_rows))
     if gone_rows:
         engine = engine if engine is not None else _default_engine(con)
     for row in gone_rows:

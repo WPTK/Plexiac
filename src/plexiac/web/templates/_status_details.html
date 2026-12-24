@@ -4,7 +4,7 @@
   {% if rate is not none %}<dt>Speed</dt><dd class="num">{{ rate }} titles a minute</dd>{% endif %}
   {% if sync.running %}<dt>Sync</dt><dd>Running</dd>
   {% elif sync.error %}<dt>Sync</dt><dd>{{ sync.error }}</dd>
-  {% elif synced_libraries %}<dt>Sync</dt><dd>{{ synced_libraries }} {{ "library" if synced_libraries == 1 else "libraries" }} read</dd>{% endif %}
+  {% elif last_sync %}<dt>Sync</dt><dd>{{ last_sync }}</dd>{% endif %}
   {% if rebuild.running %}<dt>Reading again</dt><dd class="num">{{ rebuild.done }} of {{ rebuild.total }}</dd>
   {% elif rebuild.error %}<dt>Reading again</dt><dd>{{ rebuild.error }}</dd>{% endif %}
   <dt>Search</dt><dd>{% if search_ready %}Searchable{% else %}Starting{% endif %}</dd>
@@ -28,6 +28,7 @@
 <ul class="facts finds">
   {% for f in failed %}<li><span class="who">{{ f.name }}{% if f.episode %} <span class="num">{{ f.episode }}</span>{% endif %}{% if f.sub %} <span class="dim">{{ f.sub }}</span>{% endif %}</span>{% if f.reason %}<span class="why">{{ f.reason }}</span>{% endif %}</li>{% endfor %}
 </ul>
+<form method="post" action="{{ url('/status/retry') }}" hx-post="{{ url('/status/retry') }}" hx-target="#status-live" hx-swap="innerHTML"><button class="btn" id="btn-retry" type="submit">Try again</button></form>
 {% endif %}
 {% endif %}
 <dl class="keys">

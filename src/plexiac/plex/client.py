@@ -90,6 +90,18 @@ def _version_rank(media: dict) -> tuple[bool, bool, int]:
     return (_hdr(_video(media)) != "SDR", _resolution(media.get("videoResolution")) != "1080p", size)
 
 
+DETAIL_BATCH = 100     # titles asked for in one request: about a second on a real server; 200 took three
+
+
+def plain_path(path: str | None) -> str | None:
+    r"""A path without the prefix Windows puts before a long one (`\\?\D:\...`, `\\?\UNC\server\share\...`). Plex
+    reports it for files whose path passes 260 characters, and no folder mapping or library folder starts with it."""
+    if path and path.startswith("\\\\?\\"):
+        rest = path[4:]
+        return "\\\\" + rest[4:] if rest[:4].upper() == "UNC\\" else rest
+    return path
+
+
 def _track(s: dict) -> SubtitleTrack:
     key, index = s.get("key"), s.get("index")
     return SubtitleTrack(
@@ -121,7 +133,7 @@ def parse_item(meta: dict, library_key: str, show: dict | None = None) -> PlexIt
         directors=list(dict.fromkeys(show.get("directors", []) + _tags(meta, "Director"))),
         collections=list(dict.fromkeys(show.get("collections", []) + _tags(meta, "Collection"))),
         studio=meta.get("studio") or show.get("studio"), resolution=_resolution(media.get("videoResolution")),
-        hdr=_hdr(video), file=part.get("file"), file_size=part.get("size") or 0)  # pyright: ignore[reportArgumentType] - _hdr returns only these words
+        hdr=_hdr(video), file=plain_path(part.get("file")), file_size=part.get("size") or 0)  # pyright: ignore[reportArgumentType] - _hdr returns only these words
     v = video or {}
     facts = {"container": media.get("container"), "video_codec": media.get("videoCodec") or v.get("codec"),
              "scan_type": v.get("scanType"), "pixel_aspect": v.get("pixelAspectRatio"),
@@ -193,14 +205,42 @@ class PlexClient:
     async def items(self, library_key: str, kind: str, page_size: int = 500) -> AsyncIterator[PlexItem]:
         shows = await self.shows(library_key) if kind == "episode" else {}
         plex_type = 4 if kind == "episode" else 1
+        full_shows: dict[str, dict] = {}
+        batch: list[dict] = []
+
+        async def finish() -> list[PlexItem]:
+            """The batch as items. Some servers leave streams out of list responses: those titles, and the shows they
+            belong to, are asked for by number, many at a time (one by one, a big library takes over an hour)."""
+            full = await self._by_key([str(m["ratingKey"]) for m in batch if m.get("Media") and not _has_streams(m)])
+            parents = {str(m["grandparentRatingKey"]) for m in full.values() if m.get("grandparentRatingKey")}
+            found = await self._by_key(sorted(parents - full_shows.keys()))
+            full_shows.update({key: _show_facts(m) for key, m in found.items()})
+            out = []
+            for m in batch:
+                detail, parent = full.get(str(m["ratingKey"])), str(m.get("grandparentRatingKey"))
+                out.append(parse_item(detail or m, library_key, (detail and full_shows.get(parent)) or shows.get(parent)))
+            return out
+
         async for meta in self._paged(f"/library/sections/{library_key}/all", page_size, type=plex_type):
-            if meta.get("Media") and not _has_streams(meta):   # some servers leave streams out of list responses
-                full = await self.item(str(meta["ratingKey"]))
-                if full is not None:
-                    full.library_key = str(library_key)
-                    yield full
-                    continue
-            yield parse_item(meta, library_key, shows.get(str(meta.get("grandparentRatingKey"))))
+            batch.append(meta)
+            if len(batch) == DETAIL_BATCH:
+                for item in await finish():
+                    yield item
+                batch.clear()
+        for item in await finish():
+            yield item
+
+    async def _by_key(self, keys: list[str]) -> dict[str, dict]:
+        """Metadata entries by rating key; a title removed meanwhile is not in the answer."""
+        if not keys:
+            return {}
+        try:
+            box = await self._get(f"/library/metadata/{','.join(keys)}")
+        except PlexError as e:
+            if e.status == 404:       # none of them is there any more
+                return {}
+            raise
+        return {str(m["ratingKey"]): m for m in box.get("Metadata") or []}
 
     async def item(self, rating_key: str) -> PlexItem | None:
         try:

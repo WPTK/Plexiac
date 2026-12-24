@@ -71,6 +71,9 @@ class FakeDeps:
         self.extract_calls.append((path, index, readrate))
         return b"data"
 
+    async def file_streams(self, path):
+        return []
+
     def index_item(self, con, engine, item_id, cues, *, gap_ms):
         self.indexed.append(item_id)
 
@@ -85,4 +88,4 @@ class FakeDeps:
     def deps(self):
         from plexiac.crawler.worker import Deps
         return Deps(self.parse, self.extract_embedded, self.index_item, self.refresh_vocab,
-                    lambda con: FakeEngine(), self.local_path)
+                    lambda con: FakeEngine(), self.local_path, self.file_streams)

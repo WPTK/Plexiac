@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import json
+import logging
 import sqlite3
 import time
 from typing import Any
@@ -18,10 +19,12 @@ from plexiac.crawler.sync_all import sync_libraries
 from plexiac.db import transaction
 from plexiac.index import timing
 from plexiac.index.engine import Stop
+from plexiac.plex.sync import MostlyGone
 from plexiac.web import errors
 from plexiac.web.params import Whole
 
 router = APIRouter()
+log = logging.getLogger(__name__)
 
 
 class ApiError(Exception):
@@ -249,29 +252,86 @@ async def start_sync(request: Request) -> dict:
     return begin_sync(request.app)
 
 
-def begin_sync(app: Any) -> dict:
+SYNC_EVERY_S = 6 * 3600        # a sync of a library that has not changed writes nothing
+SYNC_RETRY_S = 1800            # after one that failed (Plex was restarting, say)
+SYNC_LOOK_S = 60
+FAILED_AGAIN_S = 7 * 86400     # a title that could not be read is tried again this long after its last attempt
+SYNCED_KEY = "synced_at"       # a meta row: when a sync last finished, so a restart does not start one
+
+
+def sync_due(app: Any, now: float) -> bool:
+    con = app.state.con
+    if app.state.sync["running"] or app.state.rebuild["running"] or not settings.reading_started(con):
+        return False
+    row = con.execute("SELECT value FROM meta WHERE key = ?", (SYNCED_KEY,)).fetchone()
+    # a time in the future (the clock was set back) does not count
+    fresh = row is not None and 0 <= now - float(row[0]) < SYNC_EVERY_S
+    return not fresh and not 0 <= now - app.state.sync_tried < SYNC_RETRY_S
+
+
+async def keep_synced(app: Any) -> None:
+    """Ask Plex for new, changed and removed titles every few hours, for as long as the app runs."""
+    while True:
+        await asyncio.sleep(SYNC_LOOK_S)
+        try:
+            if sync_due(app, time.time()):
+                begin_sync(app, unattended=True)
+        except ApiError as e:          # Plex is not connected, or something else got in first
+            log.info("no sync now: %s", e.message)
+        except Exception:
+            log.exception("could not start the regular sync")
+
+
+def begin_sync(app: Any, *, unattended: bool = False) -> dict:
     if app.state.sync["running"]:
         raise ApiError(409, "A sync is already running.")
     if app.state.rebuild["running"]:
         raise ApiError(409, "Plexiac is reading every title again.")
+    app.state.sync_tried = time.time()
     try:
         client = app.state.client_factory()
     except Exception as e:
         raise ApiError(400, str(e) or "Plex is not set up yet.") from None
     app.state.sync = {"running": True, "error": None, "stats": None}
-    app.state.sync_task = asyncio.create_task(_run_sync(app, client))
+    app.state.sync_task = asyncio.create_task(_run_sync(app, client, unattended))
     return app.state.sync
 
 
-async def _run_sync(app: Any, client: Any) -> None:
+def _after_sync(app: Any) -> None:
+    from plexiac.index.maintenance import retry_failed
+    con = app.state.con_factory()
+    try:
+        with transaction(con):
+            con.execute("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                        (SYNCED_KEY, str(int(time.time()))))
+        try:
+            retry_failed(con, older_than_s=FAILED_AGAIN_S)
+        except Exception:          # the sync itself is done and stays recorded
+            log.exception("could not queue the failed titles again")
+    finally:
+        con.close()
+
+
+async def _run_sync(app: Any, client: Any, unattended: bool = False) -> None:
+    kept: list[str] = []       # one library Plex emptied must not hold up the others
+
+    async def careful(con: sqlite3.Connection, client: Any, library_id: int) -> Any:
+        try:
+            return await app.state.sync_library(con, client, library_id, unattended=True)
+        except MostlyGone as e:
+            kept.append(str(e))
+            return {}
+    sync_library = careful if unattended else app.state.sync_library
     con = app.state.con_factory()   # its own connection: the sync awaits the network between writes
     try:
         while True:      # again when the languages were saved meanwhile: libraries already done used the old ones
             seen = app.state.language_changes
-            stats = await sync_libraries(con, client, app.state.sync_library)
+            kept.clear()
+            stats = await sync_libraries(con, client, sync_library)
             if seen == app.state.language_changes:
                 break
-        app.state.sync = {"running": False, "error": None, "stats": stats}
+        await asyncio.to_thread(_after_sync, app)
+        app.state.sync = {"running": False, "error": " ".join(kept) or None, "stats": stats}
     except Exception as e:
         app.state.sync = {"running": False, "error": f"The sync failed: {e}", "stats": None}
     finally:

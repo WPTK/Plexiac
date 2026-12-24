@@ -20,7 +20,7 @@ from plexiac import db, settings, sysinfo
 from plexiac.config import Config
 from plexiac.crawler.worker import WAITING_FOR_START, Crawler, Deps, default_client_factory, open_connection
 from plexiac.web import errors, pages_admin, pages_make, pages_network, pages_saved, pages_search
-from plexiac.web.api import ApiError, router
+from plexiac.web.api import ApiError, keep_synced, router
 from plexiac.web.api_media import router as media_router
 from plexiac.web.api_plex import router as plex_router
 from plexiac.web.media_wiring import start_media, stop_media
@@ -41,9 +41,9 @@ def _default_searcher(con: sqlite3.Connection, readers: ThreadConnections) -> An
                     warm_common=COMMON_WARM_WORDS)
 
 
-async def _default_sync_library(con: sqlite3.Connection, client: Any, library_id: int) -> Any:
+async def _default_sync_library(con: sqlite3.Connection, client: Any, library_id: int, **options: Any) -> Any:
     from plexiac.plex.sync import sync_library
-    return await sync_library(con, client, library_id)
+    return await sync_library(con, client, library_id, **options)
 
 
 def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[sqlite3.Connection], Any] | None = None,
@@ -75,6 +75,7 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
         app.state.sync_library = sync_library or _default_sync_library
         app.state.sync = {"running": False, "error": None, "stats": None}
         app.state.sync_task = None
+        app.state.sync_tried = 0.0
         app.state.language_changes = 0
         app.state.rebuild = {"running": False, "done": 0, "total": 0, "error": None, "stop": False}
         app.state.rebuild_task = None
@@ -94,7 +95,7 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
                 ready.set()
         warm_thread = threading.Thread(target=warm, name="search-warmup", daemon=True)
         warm_thread.start()
-        crawler_task = None
+        crawler_task = regular_sync = None
         media_started = False
         stopping = threading.Event()
 
@@ -121,12 +122,13 @@ def create_app(cfg: Config, *, crawler: Any = None, searcher_factory: Callable[[
             if not settings.reading_started(app.state.con):       # a fresh install reads only once the person says so
                 app.state.crawler.pause(WAITING_FOR_START)
             crawler_task = asyncio.create_task(app.state.crawler.run())
+            regular_sync = asyncio.create_task(keep_synced(app))
             yield
         finally:
             app.state.media_ready = False
             app.state.rebuild["stop"] = True          # the rebuild stops at its next chunk; running it again finishes it
             stopping.set()                            # likewise: the next start carries on
-            for task in (crawler_task, app.state.sync_task, app.state.rebuild_task):
+            for task in (regular_sync, crawler_task, app.state.sync_task, app.state.rebuild_task):
                 if task is not None:
                     task.cancel()
                     with contextlib.suppress(asyncio.CancelledError):
