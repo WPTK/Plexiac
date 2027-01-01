@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 # Debian 13 base: its SQLite (3.46) has the FTS5 features the index needs, and its FFmpeg has zscale and libplacebo.
-FROM python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS build
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS build
 WORKDIR /src
 COPY pyproject.toml README.md LICENSE ./
 COPY src ./src
@@ -9,7 +9,7 @@ RUN pip install --no-cache-dir --prefix=/install .
 # The speech reader's program (whisper.cpp) and its two model files. Everything is fetched here, when the image is built,
 # and checked against the digests below; the app downloads nothing when it runs. One set of processor variants is built
 # and the program picks one at start, so the same image runs on old and new processors.
-FROM python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534 AS whisper-build
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a AS whisper-build
 ARG WHISPER_TAG=v1.9.6
 ARG WHISPER_SHA256=7ab15dc88022d2425ad94dcffd8abbf1b6d7018089b4e48d6b40780738e0b445
 ARG MODEL_REV=5359861c739e955e79d9a303bcbc70fb988958b1
@@ -34,7 +34,7 @@ RUN curl -fsSL -o src.tar.gz "https://github.com/ggml-org/whisper.cpp/archive/re
     && curl -fsSL -o /out/models/ggml-silero-v5.1.2.bin "https://huggingface.co/ggml-org/whisper-vad/resolve/${VAD_REV}/ggml-silero-v5.1.2.bin" \
     && echo "${VAD_SHA256}  /out/models/ggml-silero-v5.1.2.bin" | sha256sum -c -
 
-FROM python:3.13-slim-trixie@sha256:608ead88b4be5e5f73e861b3fc7cc07076c9565a907051140a252e4d7be36534
+FROM python:3.15-slim-trixie@sha256:0f67aa500f18586fe4e9bb124c4431661e28e5254fddab76027fc8b8fc751b8a
 ARG PLEXIAC_VERSION=dev
 ENV PLEXIAC_VERSION=${PLEXIAC_VERSION} \
     PLEXIAC_DATA_DIR=/data \
